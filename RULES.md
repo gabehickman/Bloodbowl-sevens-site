@@ -40,6 +40,7 @@ The tables below are the **Official Sevens** preset. Every value can be changed 
 | Sevens advancement | one skill per team per game; Primary (3 named skills, D3) or random Secondary (choose category, roll 2, keep 1); no Leader or Pro | high |
 | Sevens value increases | +10k first Primary, +20k later; +20k first Secondary, +30k later | **low** |
 | Pro-team offers (optional) | D6 ≤ skills gained; pay current value to keep (+15k) | **low** |
+| Advancements per player | ruleset setting (default 6, as in the core rules), applied to both SPP and Sevens advancement; the Sevens Primary route needs three different skills | league choice |
 | SPP mode (optional) | core BB2025: TD 3, CAS 2, INT 2, CMP 1, TTM 1, MVP 4; costs 3/6/10/14 … 15/30/34/38 | high |
 | Characteristic table (SPP mode) | D8 | medium (rows 2–7 not double-checked) |
 | Firing players or staff | ruleset setting; a fan summary says Sevens forbids it | **low** |

@@ -11,7 +11,7 @@ import {
 import { applyMatch, sppFor, validateReport, type MatchReport } from '../shared/postgame.ts';
 import { DEFAULT_RULESET, PRESETS, PRESET_IDS, sanitizeRuleset, type PresetId, type Ruleset, type RulesetData } from '../shared/ruleset.ts';
 import {
-  DEFAULT_SETTINGS, knockoutFirstRound, teamsPerCoachLimit, roundRobin, standings, type CompetitionFormat, type CompetitionSettings, type ResultRow,
+  DEFAULT_SETTINGS, knockoutFirstRound, teamsPerCoachLimit, cleanSettings, roundRobin, standings, type CompetitionFormat, type CompetitionSettings, type ResultRow,
 } from '../shared/competition.ts';
 import { getRoster } from '../shared/rules.ts';
 import { BoardError, applyBoardAction, newBoard, type BoardAction, type BoardState, type Side } from '../shared/board.ts';
@@ -33,12 +33,8 @@ const cleanColors = (c: unknown): Team['colors'] => {
 };
 
 /** Settings as stored, filled with defaults and with the teams-per-coach limit as a number. */
-const compSettings = (raw: string | Partial<CompetitionSettings> | undefined): CompetitionSettings => {
-  const v = (typeof raw === 'string' ? JSON.parse(raw) : raw ?? {}) as Partial<CompetitionSettings>;
-  const s = { ...DEFAULT_SETTINGS, ...v, maxTeamsPerCoach: teamsPerCoachLimit(v) };
-  delete s.oneTeamPerCoach;
-  return s;
-};
+const compSettings = (raw: string | Partial<CompetitionSettings> | undefined): CompetitionSettings =>
+  cleanSettings(typeof raw === 'string' ? JSON.parse(raw) : raw);
 
 const wrap = (fn: (req: Request, res: Response) => unknown) => (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -751,10 +747,12 @@ export function createApp(db: DB) {
     const sides = boardSides(req, m);
     if (!sides.length) return res.status(403).json({ error: 'Only the two coaches can use this pitch.' });
     const as = req.body.as as Side | undefined;
-    const side: Side = as && sides.includes(as) ? as : sides[0];
+    if (as != null && !sides.includes(as)) return res.status(403).json({ error: `You don't coach the ${as} team.` });
+    const side: Side = as ?? sides[0];
     const action = req.body.action as BoardAction;
     if (!action || typeof action.type !== 'string') return res.status(400).json({ error: 'Missing action.' });
-    const roster = (id: number) => parseTeam(getTeamRow(id)!).players.filter((p) => p.status === 'active')
+    // players due to miss this game (Seriously Hurt etc.) cannot be put on the pitch
+    const roster = (id: number) => parseTeam(getTeamRow(id)!).players.filter((p) => p.status === 'active' && !p.missNextGame)
       .map((p) => ({ id: p.id, label: `#${p.number} ${p.name}` }));
     const result = tx(() => {
       const { state } = loadBoard(m);

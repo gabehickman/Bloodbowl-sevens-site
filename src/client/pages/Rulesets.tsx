@@ -264,7 +264,8 @@ export function RulesetPage() {
 
         <Section title="Player progression" editing={editing} view={[
           ['System', PROGRESSION_LABEL[r.progression]],
-          ...(r.progression === 'spp' ? [['SPP awards', `TD ${r.sppAwards.td} · CAS ${r.sppAwards.cas} · CMP ${r.sppAwards.cmp} · INT ${r.sppAwards.int} · TTM ${r.sppAwards.ttm} · MVP ${r.sppAwards.mvp}`], ['Max advancements', String(r.maxAdvancements)]] as [string, string][] : []),
+          ...(r.progression === 'spp' ? [['SPP awards', `TD ${r.sppAwards.td} · CAS ${r.sppAwards.cas} · CMP ${r.sppAwards.cmp} · INT ${r.sppAwards.int} · TTM ${r.sppAwards.ttm} · MVP ${r.sppAwards.mvp}`]] as [string, string][] : []),
+          ...(r.progression !== 'none' ? [['Max advancements per player', String(r.maxAdvancements)]] as [string, string][] : []),
           ...(r.progression === 'sevens' ? [['Pro-team offers', r.proTeamOffers ? 'on' : 'off']] as [string, string][] : []),
           ['Banned skills', r.bannedSkills.length ? r.bannedSkills.join(', ') : 'none'],
         ]}>
@@ -280,9 +281,9 @@ export function RulesetPage() {
               {(['td', 'cas', 'cmp', 'int', 'ttm', 'mvp'] as const).map((k) => (
                 <Field key={k} label={`SPP per ${k.toUpperCase()}`}><Num value={draft.sppAwards[k]} min={0} max={20} onChange={(v) => set('sppAwards', { ...draft.sppAwards, [k]: v })} /></Field>
               ))}
-              <Field label="Max advancements"><Num value={draft.maxAdvancements} min={0} max={6} onChange={(v) => set('maxAdvancements', v)} /></Field>
             </>
           )}
+          {draft.progression !== 'none' && <Field label="Max advancements per player"><Num value={draft.maxAdvancements} min={0} max={6} onChange={(v) => set('maxAdvancements', v)} /></Field>}
           {draft.progression === 'sevens' && <Toggle label="Pro-team offers after advancement" value={draft.proTeamOffers} onChange={(v) => set('proTeamOffers', v)} />}
           <div style={{ gridColumn: '1 / -1' }}><BannedSkills value={draft.bannedSkills} onChange={(v) => set('bannedSkills', v)} /></div>
         </Section>

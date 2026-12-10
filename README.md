@@ -46,7 +46,23 @@ npm run build      # builds the client into dist/client
 npm start          # serves the API and the built client on $PORT (default 3000)
 ```
 
-Other scripts: `npm test` (Vitest: rules engine plus a full API league flow) and `npm run typecheck`.
+Other scripts: `npm test` (all Vitest suites), `npm run test:acceptance` (the season-long acceptance test only) and `npm run typecheck`.
+
+### Testing everything
+
+```bash
+npm run test:full                   # on your machine
+docker compose exec dev npm run test:full   # inside the running Docker dev container
+```
+
+This runs four steps and prints a summary:
+
+1. **Type check** of the whole code base.
+2. **Rules, API and acceptance tests.** The acceptance test (`test/acceptance.test.ts`) plays a full season through the real server and database: accounts and PIN lockout, commissioner powers, rulesets, team building, hiring and staff, team images, competitions with every setting, match reports with confirmation, rejection and revert, injuries and deaths, winnings and fans, SPP level-ups, the Sevens Primary and Secondary routes and pro-team offers, re-drafts, knockouts, open play, friendlies, the virtual pitch, and the history (including a server restart on the same database). At every step it also tries to break the rules (over budget, too many Big Guys, a fifth non-Lineman, levelling up without SPP, reporting someone else's game, moving the opponent's pieces, ending a turn that isn't yours, and so on) and checks that the site refuses with the right message.
+3. **Production build** of the site.
+4. **Browser click-through**: opens every screen at desktop and phone sizes, clicks through a whole league and two coaches playing on the virtual pitch, and flags any text or panel that spills off the screen. Screenshots go to `e2e-shots/`. This step needs Playwright with Chromium (`npm i -D playwright && npx playwright install chromium`); without it, it is skipped. Add `-- --no-browser` to skip it on purpose.
+
+It never touches your league database: the browser step runs its own server on port 3999 (`TEST_PORT` to change) with a temporary database.
 
 ### Environment variables
 
@@ -114,7 +130,8 @@ src/shared/     rules engine shared by server and client
 src/server/     Express API, SQLite, PIN auth
 src/client/     React UI
   art/          original SVG art: team crests, icons, stadium hero, textures (open /art for the gallery)
-test/           Vitest suites
+test/           Vitest suites (engine, virtual pitch, API, season-long acceptance test)
+scripts/        test-all.mjs (npm run test:full) and e2e.cjs (browser click-through)
 ```
 
 The server always re-validates using the shared engine, so the client cannot submit an illegal roster or report.

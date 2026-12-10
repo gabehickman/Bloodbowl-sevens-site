@@ -411,6 +411,7 @@ let browser;
 
   console.log(JSON.stringify({ errors, overflow: overflowReport, visited: [...visited] }, null, 1));
   await browser.close();
+  if (errors.length || overflowReport.length) process.exitCode = 1;
 })().catch(async (e) => {
   for (const ctx of browser?.contexts() ?? []) for (const pg of ctx.pages()) await pg.screenshot({ path: `${S}FAIL-${Math.random().toString(36).slice(2, 6)}.png`, fullPage: true }).catch(() => {});
   console.log('FAILED', e.message, JSON.stringify({ errors, overflow: overflowReport }, null, 1));

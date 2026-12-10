@@ -39,6 +39,31 @@ export function teamsPerCoachLimit(s: Partial<CompetitionSettings>): number {
   return s.oneTeamPerCoach === false ? 0 : 1;
 }
 
+const wholeNumber = (v: unknown, fallback: number, max = Number.MAX_SAFE_INTEGER) =>
+  typeof v === 'number' && Number.isInteger(v) && v >= 0 ? Math.min(v, max) : fallback;
+
+/**
+ * Settings as stored, with every field checked: anything missing or nonsensical falls back to the
+ * default, and settings saved before the teams-per-coach limit was a number are converted.
+ */
+export function cleanSettings(raw: unknown): CompetitionSettings {
+  const v = (raw && typeof raw === 'object' ? raw : {}) as Partial<Record<keyof CompetitionSettings, unknown>>;
+  const d = DEFAULT_SETTINGS;
+  const pts = (v.points && typeof v.points === 'object' ? v.points : {}) as Record<string, unknown>;
+  const perCoach = typeof v.maxTeamsPerCoach === 'number' ? wholeNumber(v.maxTeamsPerCoach, d.maxTeamsPerCoach, 99)
+    : v.oneTeamPerCoach === false ? 0 : d.maxTeamsPerCoach;
+  return {
+    points: { win: wholeNumber(pts.win, d.points.win, 99), draw: wholeNumber(pts.draw, d.points.draw, 99), loss: wholeNumber(pts.loss, d.points.loss, 99) },
+    rounds: v.rounds === 2 ? 2 : 1,
+    maxTeams: wholeNumber(v.maxTeams, d.maxTeams, 999),
+    maxTeamsPerCoach: perCoach,
+    allowedRosters: Array.isArray(v.allowedRosters) ? v.allowedRosters.filter((x): x is string => typeof x === 'string').slice(0, 100) : [],
+    maxTeamValue: wholeNumber(v.maxTeamValue, d.maxTeamValue),
+    requireConfirmation: typeof v.requireConfirmation === 'boolean' ? v.requireConfirmation : d.requireConfirmation,
+    description: typeof v.description === 'string' ? v.description.slice(0, 2000) : d.description,
+  };
+}
+
 export interface Fixture { round: number; home: number; away: number }
 
 /** Circle-method round robin. Returns fixtures for every round (byes dropped). */

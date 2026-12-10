@@ -231,7 +231,8 @@ export function buildNewTeam(req: NewTeamRequest, rules: Ruleset = DEFAULT_RULES
   }
   const cost = creationCost(req, rules);
   if (cost.total > rules.budget) errors.push(`Over budget: ${k(cost.total)} of ${k(rules.budget)} spent.`);
-  if (errors.length) throw new RuleError('This roster is not legal.', errors);
+  const unknownPositions = req.players.some((p) => !getPosition(roster.id, p.positionId));
+  if (errors.length && unknownPositions) throw new RuleError('This roster is not legal.', errors);
 
   const team: Team = {
     name,
@@ -254,8 +255,9 @@ export function buildNewTeam(req: NewTeamRequest, rules: Ruleset = DEFAULT_RULES
     team.players.push(np);
     if (rules.veteranRequired && i === req.veteranIndex) team.veteranId = np.id;
   });
-  const comp = compositionErrors(team, rules);
-  if (comp.length) throw new RuleError('This roster is not legal.', comp);
+  // every problem at once, so the coach can fix the roster in one go
+  const all = [...errors, ...compositionErrors(team, rules).filter((e) => !e.startsWith('Treasury'))];
+  if (all.length) throw new RuleError('This roster is not legal.', all);
   return team;
 }
 
@@ -388,6 +390,7 @@ export function applyTeamAction(
   if (SPP_ONLY.has(action.type) && rules.progression !== 'spp') throw new RuleError(`"${rules.name}" does not use SPP advancement.`);
   if ((action.type.startsWith('sevens_') || action.type === 'pro_offer') && rules.progression !== 'sevens') throw new RuleError(`"${rules.name}" does not use Sevens advancement.`);
   const banned = rules.bannedSkills;
+  const atMaxAdvancements = (p: Player) => p.advancements.length >= Math.min(MAX_ADVANCEMENTS, rules.maxAdvancements);
   const token = () => {
     const t = team.sevensTokens?.[0];
     if (!t) throw new RuleError('No Sevens advancement is waiting for this team.');
@@ -417,6 +420,11 @@ export function applyTeamAction(
     case 'hire': {
       const pos = getPosition(team.rosterId, action.positionId);
       if (!pos) throw new RuleError('Unknown position.');
+      if (action.number != null) {
+        const n = Math.trunc(Number(action.number));
+        if (!(n >= 1 && n <= 99)) throw new RuleError('Shirt numbers run from 1 to 99.');
+        if (activePlayers(team).some((x) => x.number === n)) throw new RuleError(`Number ${n} is already taken.`);
+      }
       spend(pos.cost, pos.name);
       const p = newPlayer(team, pos.id, action.name, action.number, pos.cost);
       team.players.push(p);
@@ -529,8 +537,10 @@ export function applyTeamAction(
       if (t.secondaryPlayerId) throw new RuleError('You already started the Secondary route for this advancement.');
       const p = findPlayer(action.playerId);
       if (p.status !== 'active' || !t.eligible.includes(p.id)) throw new RuleError('That player is not eligible (must have played and not ended the game as a Casualty).');
+      if (atMaxAdvancements(p)) throw new RuleError(`#${p.number} ${p.name} has reached the maximum of ${rules.maxAdvancements} advancements.`);
       const names = action.skills ?? [];
       if (names.length !== 3) throw new RuleError('Name three skills: yours, your opponent\'s, and your second.');
+      if (new Set(names).size !== 3) throw new RuleError('Name three different skills.');
       const pool = eligibleSkills(team, p, 'primary', { banned: banned });
       const defs = names.map((n) => pool.find((s) => s.name === n));
       const bad = names.filter((_, i) => !defs[i]);
@@ -545,7 +555,7 @@ export function applyTeamAction(
       if (t.secondaryPlayerId) throw new RuleError('A player has already been selected.');
       const candidates = t.eligible.filter((id) => {
         const p = team.players.find((x) => x.id === id);
-        return p && p.status === 'active' && eligibleSkills(team, p, 'secondary', { banned: banned }).length > 0;
+        return p && p.status === 'active' && !atMaxAdvancements(p) && eligibleSkills(team, p, 'secondary', { banned: banned }).length > 0;
       });
       if (!candidates.length) throw new RuleError('No eligible player can take a Secondary skill. Use the Primary route.');
       t.secondaryPlayerId = candidates[Math.floor(rng() * candidates.length)];
