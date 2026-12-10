@@ -1,0 +1,40 @@
+# Fly.io deployment for the league. Step-by-step guide: README, "Deploying to Fly.io".
+# Change `app` to a name of your own: it becomes https://<app>.fly.dev and must be unique on Fly.
+app = "bb7-sevens-league"
+primary_region = "iad"   # Ashburn, Virginia: closest to the US East Coast
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  NODE_ENV = "production"
+  PORT = "3000"
+  DB_PATH = "/app/data/league.db"
+
+# The whole league lives in one SQLite file on this volume. Create it once with:
+#   fly volumes create league_data --region iad --size 1
+[mounts]
+  source = "league_data"
+  destination = "/app/data"
+
+[http_service]
+  internal_port = 3000
+  force_https = true
+  # Stop the machine when nobody is using the site and start it on the next visit (a few seconds).
+  # You only pay for running time. For a site that never pauses, set auto_stop_machines = "off"
+  # and min_machines_running = 1.
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+
+  [[http_service.checks]]
+    grace_period = "20s"
+    interval = "30s"
+    method = "GET"
+    path = "/api/auth/status"
+    timeout = "5s"
+
+# About 85 MB is used in practice, so the smallest machine is plenty.
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"

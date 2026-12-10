@@ -103,8 +103,51 @@ docker build -t bb7 .
 docker run -p 3000:3000 -v bb7data:/app/data -e INVITE_CODE=letmein bb7
 ```
 
-On Fly.io or Railway, mount a volume at `/app/data` and set `INVITE_CODE`.
+On Railway or Render, mount a volume at `/app/data` and set `INVITE_CODE`.
 The commissioner can download a full JSON backup from the **Commissioner** page at any time.
+
+### Deploying to Fly.io
+
+`fly.toml` is ready: one small machine in Ashburn, Virginia (`iad`, closest to the US East Coast), the league database on a 1 GB volume, HTTPS, and a health check. Fly stops the machine when nobody is using the site and starts it again on the next visit, which takes a few seconds, so you only pay for the time it runs. Expect a few dollars a month at most.
+
+**First time (about 30 minutes):**
+
+1. Install the Fly command-line tool. On Windows, in PowerShell: `iwr https://fly.io/install.ps1 -useb | iex` (macOS/Linux: `curl -L https://fly.io/install.sh | sh`). Then open a new terminal.
+2. `fly auth signup`, or `fly auth login` if you already have an account. Fly asks for a card.
+3. Pick a name for the app. It becomes `https://<name>.fly.dev` and must be unique on Fly. Put it on the `app = "…"` line of `fly.toml`, then create it:
+   ```bash
+   fly apps create <name>
+   ```
+4. Create the disk for the database (Fly warns that a single volume has no copy on another machine; answer yes):
+   ```bash
+   fly volumes create league_data --region iad --size 1
+   ```
+5. Set an invite code, so only people you give it to can register:
+   ```bash
+   fly secrets set INVITE_CODE=pick-something
+   ```
+6. Deploy. Fly builds the Dockerfile on its own servers, so this works from Windows without anything else:
+   ```bash
+   fly deploy --ha=false
+   ```
+   `--ha=false` keeps it to **one machine**. That matters: the league is one database file, and a second machine would have its own separate copy.
+7. Open `https://<name>.fly.dev` and **register yourself first**: the first coach to register becomes the commissioner.
+
+**Your own domain (optional):** `fly certs add league.yourdomain.com`, then add the DNS record it prints at your domain registrar. HTTPS for it is set up automatically.
+
+**Day to day:**
+
+| Task | Command |
+| --- | --- |
+| Update after `git pull` | `fly deploy` |
+| Is it running? | `fly status` |
+| Server log | `fly logs` |
+| Copy the database to your PC | `fly ssh sftp get /app/data/league.db league-copy.db` |
+| List Fly's automatic daily snapshots of the volume | `fly volumes list`, then `fly volumes snapshots list <volume id>` |
+
+Deploying restarts the machine, so the site is down for a few seconds: deploy when nobody is mid-game. Games on the virtual pitch are saved after every move, so nothing is lost if it happens anyway.
+
+For a site that never pauses, set `auto_stop_machines = "off"` and `min_machines_running = 1` in `fly.toml` and deploy again; it then runs (and is billed) around the clock.
 
 ## How a league runs
 
