@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api } from '../api.ts';
 import { useAuth } from '../main.tsx';
 import { Loading, gp, useApi } from '../util.tsx';
-import type { CompetitionSettings, Standing } from '../../shared/competition.ts';
+import { teamsPerCoachLimit, type CompetitionSettings, type Standing } from '../../shared/competition.ts';
 import type { Ruleset } from '../../shared/ruleset.ts';
 import { Empty, Fixture, PageHeader, TeamCrest, type MatchSummary, type TeamSummary } from '../components/Ui.tsx';
 import { CompetitionForm, FORMAT_LABEL, STATUS_LABEL } from './Competitions.tsx';
@@ -38,6 +38,8 @@ export function CompetitionPage() {
   const joinable = mine.filter((t) => t.rulesetId === data.rulesetId && (!data.settings.allowedRosters.length || data.settings.allowedRosters.includes(t.rosterId)));
   const wrongRuleset = mine.filter((t) => t.rulesetId !== data.rulesetId);
   const myInComp = data.teams.filter((t) => t.coachId === me?.id);
+  const perCoach = teamsPerCoachLimit(data.settings);
+  const atLimit = perCoach > 0 && myInComp.length >= perCoach;
   const rounds = [...new Set(data.matches.map((m) => m.round ?? 0))].sort((a, b) => a - b);
   const canJoin = data.status === 'signup' || (data.format === 'open' && data.status !== 'finished');
   const played = data.matches.filter((m) => m.status === 'confirmed').length;
@@ -63,6 +65,7 @@ export function CompetitionPage() {
             <span className="badge">{data.teams.length}{data.settings.maxTeams ? `/${data.settings.maxTeams}` : ''} teams</span>
             <span className="badge">W/D/L {data.settings.points.win}/{data.settings.points.draw}/{data.settings.points.loss} pts</span>
             {data.settings.maxTeamValue ? <span className="badge">TV cap {gp(data.settings.maxTeamValue)}</span> : null}
+            <span className="badge">{perCoach ? `Max ${perCoach} team${perCoach > 1 ? 's' : ''} per coach` : 'Any number of teams per coach'}</span>
           </>
         }
         actions={me?.is_admin ? (
@@ -87,7 +90,7 @@ export function CompetitionPage() {
       {champion && (
         <div className="champion-banner">
           <IconTrophy size={46} />
-          <TeamCrest rosterId={champion.rosterId} colors={champion.colors} size={54} />
+          <TeamCrest rosterId={champion.rosterId} colors={champion.colors} image={champion.image} size={54} />
           <div style={{ minWidth: 0 }}>
             <div className="kicker">Champions</div>
             <Link to={`/teams/${champion.id}`} className="champ-name">{champion.name}</Link>
@@ -101,7 +104,9 @@ export function CompetitionPage() {
       {canJoin && (joinable.length > 0 || wrongRuleset.length > 0) && (
         <section className="panel join-panel">
           <h2>Enter a team</h2>
-          {joinable.length > 0 ? (
+          {atLimit ? (
+            <p className="muted" style={{ margin: 0 }}>You have entered {myInComp.length} team{myInComp.length > 1 ? 's' : ''}, the most this competition allows per coach.</p>
+          ) : joinable.length > 0 ? (
             <div className="row">
               <select value={joinId} onChange={(e) => setJoinId(e.target.value)} style={{ flex: '1 1 220px', width: 'auto', minWidth: 0 }}>
                 <option value="">— choose your team —</option>
@@ -144,7 +149,7 @@ export function CompetitionPage() {
                         <td className="num">{i + 1}</td>
                         <td style={{ minWidth: 180 }}>
                           <div className="row" style={{ flexWrap: 'nowrap', gap: '0.55rem' }}>
-                            {t && <TeamCrest rosterId={t.rosterId} colors={t.colors} size={30} />}
+                            {t && <TeamCrest rosterId={t.rosterId} colors={t.colors} image={t.image} size={30} />}
                             <div style={{ minWidth: 0 }}>
                               <Link to={`/teams/${s.teamId}`} className="pname">{t?.name}</Link>
                               <div className="ppos">{t?.rosterName} · {t?.coachName}</div>

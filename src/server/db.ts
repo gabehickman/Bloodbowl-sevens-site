@@ -88,8 +88,21 @@ function migrate(db: DB) {
       created_by INTEGER REFERENCES coaches(id),
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+    CREATE TABLE IF NOT EXISTS team_images (
+      team_id INTEGER PRIMARY KEY REFERENCES teams(id) ON DELETE CASCADE,
+      mime TEXT NOT NULL,
+      data BLOB NOT NULL,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE TABLE IF NOT EXISTS boards (
+      match_id INTEGER PRIMARY KEY REFERENCES matches(id) ON DELETE CASCADE,
+      state TEXT NOT NULL,
+      version INTEGER NOT NULL DEFAULT 1,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
   `);
   addColumn(db, 'teams', 'ruleset_id', 'INTEGER REFERENCES rulesets(id)');
+  addColumn(db, 'teams', 'image_v', 'INTEGER NOT NULL DEFAULT 0');
   addColumn(db, 'competitions', 'ruleset_id', 'INTEGER REFERENCES rulesets(id)');
   seedRulesets(db);
 }

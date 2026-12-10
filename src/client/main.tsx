@@ -19,6 +19,7 @@ import { TeamPage } from './pages/Team.tsx';
 import { CompetitionsPage } from './pages/Competitions.tsx';
 import { CompetitionPage } from './pages/Competition.tsx';
 import { MatchPage } from './pages/Match.tsx';
+import { BoardPage } from './pages/Board.tsx';
 import { RulesPage } from './pages/Rules.tsx';
 import { AdminPage } from './pages/Admin.tsx';
 import ArtGallery from './art/ArtGallery.tsx';
@@ -113,6 +114,7 @@ function App() {
             <Route path="/competitions" element={<RequireAuth><CompetitionsPage /></RequireAuth>} />
             <Route path="/competitions/:id" element={<RequireAuth><CompetitionPage /></RequireAuth>} />
             <Route path="/matches/:id" element={<RequireAuth><MatchPage /></RequireAuth>} />
+            <Route path="/matches/:id/board" element={<RequireAuth><BoardPage /></RequireAuth>} />
             <Route path="/rules" element={<RequireAuth><RulesPage /></RequireAuth>} />
             <Route path="/rules/:tab" element={<RequireAuth><RulesPage /></RequireAuth>} />
             <Route path="/admin" element={<RequireAuth><AdminPage /></RequireAuth>} />

@@ -11,12 +11,13 @@ import {
 import { applyMatch, sppFor, validateReport, type MatchReport } from '../shared/postgame.ts';
 import { DEFAULT_RULESET, PRESETS, PRESET_IDS, sanitizeRuleset, type PresetId, type Ruleset, type RulesetData } from '../shared/ruleset.ts';
 import {
-  DEFAULT_SETTINGS, knockoutFirstRound, roundRobin, standings, type CompetitionFormat, type CompetitionSettings, type ResultRow,
+  DEFAULT_SETTINGS, knockoutFirstRound, teamsPerCoachLimit, roundRobin, standings, type CompetitionFormat, type CompetitionSettings, type ResultRow,
 } from '../shared/competition.ts';
 import { getRoster } from '../shared/rules.ts';
+import { BoardError, applyBoardAction, newBoard, type BoardAction, type BoardState, type Side } from '../shared/board.ts';
 import { DEFAULT_LEAGUE_SETTINGS, type LeagueSettings } from '../shared/config.ts';
 
-interface TeamRow { id: number; coach_id: number; name: string; roster_id: string; status: string; data: string; ruleset_id: number | null; created_at: string; updated_at: string; coach_name?: string }
+interface TeamRow { id: number; coach_id: number; name: string; roster_id: string; status: string; data: string; ruleset_id: number | null; image_v: number; created_at: string; updated_at: string; coach_name?: string }
 interface RulesetRow { id: number; name: string; data: string; archived: number; created_by: number | null; created_at: string }
 interface MatchRow {
   id: number; competition_id: number | null; round: number | null; home_team_id: number; away_team_id: number; status: string;
@@ -29,6 +30,14 @@ const cleanColors = (c: unknown): Team['colors'] => {
   const v = c as { primary?: unknown; secondary?: unknown } | undefined;
   return v && typeof v.primary === 'string' && HEX.test(v.primary) && typeof v.secondary === 'string' && HEX.test(v.secondary)
     ? { primary: v.primary, secondary: v.secondary } : undefined;
+};
+
+/** Settings as stored, filled with defaults and with the teams-per-coach limit as a number. */
+const compSettings = (raw: string | Partial<CompetitionSettings> | undefined): CompetitionSettings => {
+  const v = (typeof raw === 'string' ? JSON.parse(raw) : raw ?? {}) as Partial<CompetitionSettings>;
+  const s = { ...DEFAULT_SETTINGS, ...v, maxTeamsPerCoach: teamsPerCoachLimit(v) };
+  delete s.oneTeamPerCoach;
+  return s;
 };
 
 const wrap = (fn: (req: Request, res: Response) => unknown) => (req: Request, res: Response, next: NextFunction) => {
@@ -79,6 +88,7 @@ export function createApp(db: DB) {
   };
   const log = (teamId: number, coachId: number | null, kind: string, text: string) =>
     db.prepare('INSERT INTO team_log (team_id, coach_id, kind, text) VALUES (?, ?, ?, ?)').run(teamId, coachId, kind, text);
+  const teamImageUrl = (row: Pick<TeamRow, 'id' | 'image_v'>) => (row.image_v ? `/api/teams/${row.id}/image?v=${row.image_v}` : null);
   const teamSummary = (row: TeamRow) => {
     const t = parseTeam(row);
     const rules = rulesFor(row);
@@ -88,7 +98,7 @@ export function createApp(db: DB) {
       coachId: row.coach_id, coachName: row.coach_name, status: row.status, tv: v.tv, ctv: v.ctv,
       record: t.record, treasury: t.treasury, players: t.players.filter((p) => p.status === 'active').length,
       rulesetId: row.ruleset_id, rulesetName: rules.name, pending: row.status === 'active' ? pendingAdvancements(t, rules) : 0,
-      colors: t.colors ?? null,
+      colors: t.colors ?? null, image: teamImageUrl(row),
     };
   };
   const canEditTeam = (req: Request, row: TeamRow) => req.coach!.is_admin === 1 || row.coach_id === req.coach!.id;
@@ -100,8 +110,8 @@ export function createApp(db: DB) {
     const comp = m.competition_id ? (db.prepare('SELECT id, name FROM competitions WHERE id = ?').get(m.competition_id) as { id: number; name: string }) : null;
     return {
       id: m.id, competitionId: m.competition_id, competitionName: comp?.name ?? null, round: m.round, status: m.status,
-      home: home ? { id: home.id, name: home.name, coachId: home.coach_id, coachName: home.coach_name, rosterId: home.roster_id, colors: parseTeam(home).colors ?? null } : null,
-      away: away ? { id: away.id, name: away.name, coachId: away.coach_id, coachName: away.coach_name, rosterId: away.roster_id, colors: parseTeam(away).colors ?? null } : null,
+      home: home ? { id: home.id, name: home.name, coachId: home.coach_id, coachName: home.coach_name, rosterId: home.roster_id, colors: parseTeam(home).colors ?? null, image: teamImageUrl(home) } : null,
+      away: away ? { id: away.id, name: away.name, coachId: away.coach_id, coachName: away.coach_name, rosterId: away.roster_id, colors: parseTeam(away).colors ?? null, image: teamImageUrl(away) } : null,
       score: outcome ? outcome.score : null, cas: outcome ? outcome.cas : null, winnerId: outcome ? outcome.winner : null, playedAt: m.played_at, submittedBy: m.submitted_by,
     };
   };
@@ -324,11 +334,50 @@ export function createApp(db: DB) {
     res.json({ team: { ...team, rulesetId: row.ruleset_id }, value: teamValue(team, rules), message });
   }));
 
+  // ---------- team images ----------
+  const IMAGE_MAX = 400 * 1024;
+  api.get('/teams/:id/image', wrap((req, res) => {
+    const img = db.prepare('SELECT mime, data FROM team_images WHERE team_id = ?').get(Number(req.params.id)) as { mime: string; data: Uint8Array } | undefined;
+    if (!img) return res.status(404).json({ error: 'No image.' });
+    res.setHeader('Content-Type', img.mime);
+    res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.end(Buffer.from(img.data));
+  }));
+
+  api.put('/teams/:id/image', wrap((req, res) => {
+    const row = getTeamRow(Number(req.params.id));
+    if (!row) return res.status(404).json({ error: 'Team not found.' });
+    if (!canEditTeam(req, row)) return res.status(403).json({ error: 'Not your team.' });
+    const m = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/.exec(String(req.body.dataUrl ?? ''));
+    if (!m) return res.status(400).json({ error: 'Upload a PNG, JPEG or WebP image.' });
+    const buf = Buffer.from(m[2], 'base64');
+    if (buf.length === 0 || buf.length > IMAGE_MAX) return res.status(400).json({ error: `Images must be under ${IMAGE_MAX / 1024} KB.` });
+    tx(() => {
+      db.prepare(`INSERT INTO team_images (team_id, mime, data) VALUES (?, ?, ?)
+        ON CONFLICT(team_id) DO UPDATE SET mime = excluded.mime, data = excluded.data, updated_at = datetime('now')`).run(row.id, m[1], buf);
+      db.prepare('UPDATE teams SET image_v = image_v + 1 WHERE id = ?').run(row.id);
+      log(row.id, req.coach!.id, 'image', 'Team image updated.');
+    });
+    res.json({ image: teamImageUrl(getTeamRow(row.id)!) });
+  }));
+
+  api.delete('/teams/:id/image', wrap((req, res) => {
+    const row = getTeamRow(Number(req.params.id));
+    if (!row) return res.status(404).json({ error: 'Team not found.' });
+    if (!canEditTeam(req, row)) return res.status(403).json({ error: 'Not your team.' });
+    tx(() => {
+      db.prepare('DELETE FROM team_images WHERE team_id = ?').run(row.id);
+      db.prepare('UPDATE teams SET image_v = 0 WHERE id = ?').run(row.id);
+    });
+    res.json({ image: null });
+  }));
+
   // ---------- competitions ----------
   api.get('/competitions', wrap((_req, res) => {
     const rows = db.prepare('SELECT * FROM competitions ORDER BY status = \'finished\', id DESC').all() as unknown as CompRow[];
     res.json(rows.map((c) => ({
-      id: c.id, name: c.name, format: c.format, status: c.status, settings: JSON.parse(c.settings),
+      id: c.id, name: c.name, format: c.format, status: c.status, settings: compSettings(c.settings),
       rulesetId: c.ruleset_id, rulesetName: getRuleset(c.ruleset_id)?.name ?? null,
       teams: (db.prepare('SELECT COUNT(*) AS n FROM competition_teams WHERE competition_id = ?').get(c.id) as { n: number }).n,
     })));
@@ -342,7 +391,7 @@ export function createApp(db: DB) {
     const rules = getRuleset(Number(req.body.rulesetId));
     if (!rules) return res.status(400).json({ error: 'Choose the ruleset for this competition.' });
     if (rules.archived) return res.status(400).json({ error: `"${rules.name}" is archived.` });
-    const settings: CompetitionSettings = { ...DEFAULT_SETTINGS, ...(req.body.settings ?? {}) };
+    const settings = compSettings(req.body.settings);
     const r = db.prepare('INSERT INTO competitions (name, format, settings, created_by, ruleset_id) VALUES (?, ?, ?, ?, ?)').run(name, format, JSON.stringify(settings), req.coach!.id, rules.id);
     res.json({ id: Number(r.lastInsertRowid) });
   }));
@@ -352,7 +401,7 @@ export function createApp(db: DB) {
   api.get('/competitions/:id', wrap((req, res) => {
     const c = getComp(Number(req.params.id));
     if (!c) return res.status(404).json({ error: 'Competition not found.' });
-    const settings = JSON.parse(c.settings) as CompetitionSettings;
+    const settings = compSettings(c.settings);
     const teamRows = db.prepare(`SELECT t.*, cc.name AS coach_name FROM competition_teams ct JOIN teams t ON t.id = ct.team_id JOIN coaches cc ON cc.id = t.coach_id WHERE ct.competition_id = ? ORDER BY ct.joined_at`).all(c.id) as unknown as TeamRow[];
     const teams = teamRows.map(teamSummary);
     const matches = (db.prepare('SELECT * FROM matches WHERE competition_id = ? ORDER BY round, id').all(c.id) as unknown as MatchRow[]).map(matchSummary);
@@ -364,7 +413,7 @@ export function createApp(db: DB) {
   api.put('/competitions/:id', requireAdmin, wrap((req, res) => {
     const c = getComp(Number(req.params.id));
     if (!c) return res.status(404).json({ error: 'Competition not found.' });
-    const settings = { ...JSON.parse(c.settings), ...(req.body.settings ?? {}) };
+    const settings = compSettings({ ...compSettings(c.settings), ...(req.body.settings ?? {}) });
     const name = String(req.body.name ?? c.name).trim() || c.name;
     let rulesetId = c.ruleset_id;
     if (req.body.rulesetId != null && Number(req.body.rulesetId) !== c.ruleset_id) {
@@ -390,7 +439,7 @@ export function createApp(db: DB) {
   api.post('/competitions/:id/join', wrap((req, res) => {
     const c = getComp(Number(req.params.id));
     if (!c) return res.status(404).json({ error: 'Competition not found.' });
-    const settings = JSON.parse(c.settings) as CompetitionSettings;
+    const settings = compSettings(c.settings);
     const row = getTeamRow(Number(req.body.teamId));
     if (!row) return res.status(404).json({ error: 'Team not found.' });
     if (!canEditTeam(req, row)) return res.status(403).json({ error: 'Not your team.' });
@@ -403,7 +452,10 @@ export function createApp(db: DB) {
       return res.status(400).json({ error: `This competition uses the "${rulesFor(c).name}" ruleset; ${row.name} was built under "${rulesFor(row).name}".` });
     }
     if (settings.maxTeams && current.length >= settings.maxTeams) return res.status(400).json({ error: 'Competition is full.' });
-    if (settings.oneTeamPerCoach && current.some((t) => t.coach_id === row.coach_id)) return res.status(400).json({ error: 'You already have a team in this competition.' });
+    const perCoach = teamsPerCoachLimit(settings);
+    if (perCoach > 0 && current.filter((t) => t.coach_id === row.coach_id).length >= perCoach) {
+      return res.status(400).json({ error: perCoach === 1 ? 'You already have a team in this competition.' : `Each coach may enter at most ${perCoach} teams in this competition.` });
+    }
     if (settings.allowedRosters.length && !settings.allowedRosters.includes(row.roster_id)) return res.status(400).json({ error: 'That team type is not allowed in this competition.' });
     const v = teamValue(parseTeam(row), rulesFor(row));
     if (settings.maxTeamValue && v.tv > settings.maxTeamValue) return res.status(400).json({ error: `Team Value ${v.tv / 1000}k exceeds the cap of ${settings.maxTeamValue / 1000}k.` });
@@ -427,7 +479,7 @@ export function createApp(db: DB) {
     const c = getComp(Number(req.params.id));
     if (!c) return res.status(404).json({ error: 'Competition not found.' });
     if (c.status !== 'signup') return res.status(400).json({ error: 'Already started.' });
-    const settings = JSON.parse(c.settings) as CompetitionSettings;
+    const settings = compSettings(c.settings);
     let ids = (db.prepare('SELECT team_id FROM competition_teams WHERE competition_id = ? ORDER BY joined_at').all(c.id) as { team_id: number }[]).map((r) => r.team_id);
     if (c.format !== 'open' && ids.length < 2) return res.status(400).json({ error: 'Need at least 2 teams.' });
     if (req.body.shuffle !== false) ids = ids.map((v) => [Math.random(), v] as const).sort((a, b) => a[0] - b[0]).map((x) => x[1]);
@@ -657,11 +709,71 @@ export function createApp(db: DB) {
     res.json(dump);
   }));
 
+  // ---------- virtual pitch ----------
+  const boardSides = (req: Request, m: MatchRow): Side[] => {
+    const sides: Side[] = [];
+    if (canEditTeam(req, getTeamRow(m.home_team_id)!)) sides.push('home');
+    if (canEditTeam(req, getTeamRow(m.away_team_id)!)) sides.push('away');
+    return sides;
+  };
+  const loadBoard = (m: MatchRow): { state: BoardState; version: number } => {
+    const row = db.prepare('SELECT state, version FROM boards WHERE match_id = ?').get(m.id) as { state: string; version: number } | undefined;
+    if (row) return { state: JSON.parse(row.state), version: row.version };
+    const home = parseTeam(getTeamRow(m.home_team_id)!);
+    const away = parseTeam(getTeamRow(m.away_team_id)!);
+    const state = newBoard(matchRules(m).playersOnPitch, { home: home.rerolls, away: away.rerolls });
+    db.prepare('INSERT OR IGNORE INTO boards (match_id, state) VALUES (?, ?)').run(m.id, JSON.stringify(state));
+    return { state, version: 1 };
+  };
+  const boardPayload = (req: Request, m: MatchRow, state: BoardState, version: number) => {
+    const rules = matchRules(m);
+    const { undo, ...rest } = state;
+    return {
+      version, state: { ...rest, undoSide: undo.length ? undo[undo.length - 1].side : null },
+      match: matchSummary(m), homeTeam: parseTeam(getTeamRow(m.home_team_id)!), awayTeam: parseTeam(getTeamRow(m.away_team_id)!),
+      sides: boardSides(req, m), readOnly: m.status === 'confirmed' || m.status === 'void',
+      rules: { name: rules.name, playersOnPitch: rules.playersOnPitch },
+    };
+  };
+
+  api.get('/boards/:matchId', wrap((req, res) => {
+    const m = getMatch(Number(req.params.matchId));
+    if (!m) return res.status(404).json({ error: 'Match not found.' });
+    const { state, version } = loadBoard(m);
+    if (req.query.v != null && Number(req.query.v) === version) return res.json({ version, unchanged: true });
+    res.json(boardPayload(req, m, state, version));
+  }));
+
+  api.post('/boards/:matchId/action', wrap((req, res) => {
+    const m = getMatch(Number(req.params.matchId));
+    if (!m) return res.status(404).json({ error: 'Match not found.' });
+    if (m.status === 'confirmed' || m.status === 'void') return res.status(400).json({ error: 'This match is finished; the pitch is read-only.' });
+    const sides = boardSides(req, m);
+    if (!sides.length) return res.status(403).json({ error: 'Only the two coaches can use this pitch.' });
+    const as = req.body.as as Side | undefined;
+    const side: Side = as && sides.includes(as) ? as : sides[0];
+    const action = req.body.action as BoardAction;
+    if (!action || typeof action.type !== 'string') return res.status(400).json({ error: 'Missing action.' });
+    const roster = (id: number) => parseTeam(getTeamRow(id)!).players.filter((p) => p.status === 'active')
+      .map((p) => ({ id: p.id, label: `#${p.number} ${p.name}` }));
+    const result = tx(() => {
+      const { state } = loadBoard(m);
+      const next = applyBoardAction(state, action, {
+        side, who: req.coach!.name, roster: { home: roster(m.home_team_id), away: roster(m.away_team_id) },
+      });
+      db.prepare(`UPDATE boards SET state = ?, version = version + 1, updated_at = datetime('now') WHERE match_id = ?`).run(JSON.stringify(next), m.id);
+      const v = (db.prepare('SELECT version FROM boards WHERE match_id = ?').get(m.id) as { version: number }).version;
+      return { next, v };
+    });
+    res.json(boardPayload(req, m, result.next, result.v));
+  }));
+
   app.use('/api', api);
 
   // error handler
   app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     if (err instanceof RuleError) return res.status(400).json({ error: err.message, details: err.details });
+    if (err instanceof BoardError) return res.status(400).json({ error: err.message });
     console.error(err);
     res.status(500).json({ error: 'Server error.' });
   });

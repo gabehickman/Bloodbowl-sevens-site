@@ -8,7 +8,7 @@ import {
 } from '../../shared/engine.ts';
 import { randomPlayerName, randomTeamName } from '../../shared/names.ts';
 import { PositionStats, Skills, cats } from '../components/Bits.tsx';
-import { PageHeader, TeamCrest, teamColors } from '../components/Ui.tsx';
+import { PageHeader, PriceTag, TeamCrest, teamColors } from '../components/Ui.tsx';
 import { RulesetFacts } from './Rulesets.tsx';
 import { IconDice, IconScroll } from '../art/Icons.tsx';
 
@@ -178,9 +178,8 @@ function Draft({ rules, rosterId, onBack }: { rules: RulesetInfo; rosterId: stri
               return (
                 <div key={p.id} className="market-row">
                   <div style={{ minWidth: 0 }}>
-                    <div className="name">{p.name}</div>
+                    <div className="name-line"><span className="name">{p.name}</span><PriceTag cost={p.cost} /></div>
                     <div className="row" style={{ gap: '0.25rem' }}>
-                      <span className="badge dark">{gp(p.cost)}</span>
                       <span className="badge">0–{max}</span>
                       {!isLinemanType(p) && rules.maxNonLinemen != null && <span className="badge">non-Lineman</span>}
                       {p.bigGuy && <span className="badge red">Big Guy</span>}

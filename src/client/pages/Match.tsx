@@ -12,7 +12,7 @@ import {
 } from '../../shared/postgame.ts';
 import type { Team } from '../../shared/types.ts';
 import { TeamCrest, teamColors, type MatchSide, type MatchSummary } from '../components/Ui.tsx';
-import { IconDice, IconStar } from '../art/Icons.tsx';
+import { IconDice, IconPitch, IconStar } from '../art/Icons.tsx';
 
 interface MatchDetail extends MatchSummary {
   report: MatchReport | null;
@@ -61,6 +61,21 @@ export function MatchPage() {
       )}
 
       {data.status === 'void' && <div className="alert">This fixture was voided.</div>}
+
+      {data.status !== 'void' && (
+        <div className="pitch-cta">
+          <IconPitch size={36} />
+          <div style={{ minWidth: 0, flex: '1 1 220px' }}>
+            <b>{data.status === 'scheduled' ? "Can't meet in person?" : 'Virtual pitch'}</b>
+            <div className="muted">
+              {data.status === 'scheduled'
+                ? 'Play this match on the shared online pitch: move your pieces, roll dice and track turns together. Enter the result here afterwards.'
+                : 'Look back at the online pitch for this match.'}
+            </div>
+          </div>
+          <Link className="btn primary" to={`/matches/${id}/board`}>{data.status === 'scheduled' ? 'Play online' : 'Open pitch'}</Link>
+        </div>
+      )}
 
       {data.status === 'submitted' && data.report && (
         <>
@@ -378,7 +393,7 @@ function ScoreSide({ side, value, away }: { side: MatchSide | null; value: numbe
   if (!side) return <div className="sb-side" />;
   return (
     <Link to={`/teams/${side.id}`} className={`sb-side${away ? ' away' : ''}`}>
-      <TeamCrest rosterId={side.rosterId} colors={side.colors} size={64} />
+      <TeamCrest rosterId={side.rosterId} colors={side.colors} image={side.image} size={64} />
       <div style={{ minWidth: 0 }}>
         <div className="sb-name">{side.name}</div>
         <div className="sb-coach">coach {side.coachName} · CTV {gp(value)}</div>

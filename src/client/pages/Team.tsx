@@ -14,7 +14,7 @@ import { randomPlayerName } from '../../shared/names.ts';
 import { ProOffers, RedraftModal, SevensPanel, VeteranPicker, type Act } from '../components/TeamPanels.tsx';
 import type { Player, Team } from '../../shared/types.ts';
 import { Skill, StatHeader, Statline, PositionStats, Skills, cats } from '../components/Bits.tsx';
-import { Empty, Fixture, PageHeader, TeamCrest, Tile, teamColors, type MatchSummary, type TeamSummary } from '../components/Ui.tsx';
+import { Empty, Fixture, PageHeader, PriceTag, TeamCrest, Tile, teamColors, type MatchSummary, type TeamSummary } from '../components/Ui.tsx';
 import {
   IconApothecary, IconBall, IconCoin, IconDice, IconFans, IconHelmet, IconLevelUp, IconMegaphone, IconPlus, IconReroll,
   IconScroll, IconShield, IconSkull, IconStar, IconSwords, IconTrophy, IconWhistle,
@@ -82,7 +82,7 @@ export function TeamPage() {
   return (
     <div className="team-page" style={{ '--team-primary': colors.primary, '--team-secondary': colors.secondary } as CSSProperties}>
       <PageHeader
-        crest={<TeamCrest rosterId={team.rosterId} colors={team.colors} size={84} title={`${team.name} crest`} />}
+        crest={<TeamCrest rosterId={team.rosterId} colors={team.colors} image={summary.image} size={84} title={`${team.name} crest`} />}
         kicker={<>{roster.name} · <Link to={`/rulesets/${summary.rulesetId ?? ''}`}>{summary.rulesetName}</Link>{team.season && team.season > 1 ? ` · season ${team.season}` : ''}</>}
         title={team.name}
         sub={
@@ -262,10 +262,10 @@ export function TeamPage() {
       {modal?.kind === 'hire' && <HireModal team={team} rules={rules} onClose={() => setModal(null)} act={act} />}
       {modal?.kind === 'advance' && <AdvanceModal team={team} rules={rules} player={playerById(modal.playerId)} onClose={() => setModal(null)} act={act} />}
       {modal?.kind === 'edit' && <EditPlayerModal team={team} player={playerById(modal.playerId)} onClose={() => setModal(null)} act={act} canRelease={rules.allowFiring} rulesName={rules.name} />}
-      {modal?.kind === 'player' && <PlayerCard team={team} rules={rules} player={playerById(modal.playerId)} onClose={() => setModal(null)} />}
+      {modal?.kind === 'player' && <PlayerCard team={team} rules={rules} player={playerById(modal.playerId)} image={summary.image} onClose={() => setModal(null)} />}
       {modal?.kind === 'friendly' && <FriendlyModal teamId={Number(id)} rulesetId={summary.rulesetId} onClose={() => setModal(null)} />}
       {modal?.kind === 'adjust' && <AdjustModal team={team} rules={rules} onClose={() => setModal(null)} act={act} />}
-      {modal?.kind === 'identity' && <IdentityModal team={team} onClose={() => setModal(null)} act={act} />}
+      {modal?.kind === 'identity' && <IdentityModal team={team} teamId={Number(id)} image={summary.image} onImage={reload} onClose={() => setModal(null)} act={act} />}
       {modal?.kind === 'redraft' && <RedraftModal team={team} rules={rules} onClose={() => setModal(null)} act={act} />}
     </div>
   );
@@ -365,8 +365,8 @@ function HireModal({ team, rules, onClose, act }: { team: Team; rules: Ruleset; 
         return (
           <div key={p.id} className="market-row hire-row">
             <div style={{ minWidth: 0 }}>
-              <div className="name">{p.name}</div>
-              <small className="muted">{have}/{max} · {gp(p.cost)}</small>
+              <div className="name-line"><span className="name">{p.name}</span><PriceTag cost={p.cost} short={team.treasury < p.cost} /></div>
+              <small className="muted">{have} of {max} on the roster</small>
             </div>
             <div className="stats"><PositionStats p={p} /></div>
             <div className="skills"><Skills list={p.skills} />{!p.skills.length && <span className="muted">No skills</span>}</div>
@@ -524,7 +524,7 @@ function EditPlayerModal({ team, player, onClose, act, canRelease, rulesName }: 
   );
 }
 
-function PlayerCard({ team, rules, player, onClose }: { team: Team; rules: Ruleset; player: Player; onClose: () => void }) {
+function PlayerCard({ team, rules, player, image, onClose }: { team: Team; rules: Ruleset; player: Player; image?: string | null; onClose: () => void }) {
   const prof = playerProfile(team, player);
   const pos = getRoster(team.rosterId)!.positions.find((x) => x.id === player.positionId)!;
   const c = player.career;
@@ -533,7 +533,7 @@ function PlayerCard({ team, rules, player, onClose }: { team: Team; rules: Rules
   return (
     <Modal title="Player card" onClose={onClose} wide>
       <div className="player-head">
-        <TeamCrest rosterId={team.rosterId} colors={team.colors} size={54} />
+        <TeamCrest rosterId={team.rosterId} colors={team.colors} image={image} size={54} />
         <span className="num-big">{player.number}</span>
         <div style={{ minWidth: 0, flex: '1 1 200px' }}>
           <div className="pname" style={{ fontSize: '1.4rem' }}>{player.name}</div>
@@ -610,11 +610,13 @@ function FriendlyModal({ teamId, rulesetId, onClose }: { teamId: number; ruleset
   );
 }
 
-function IdentityModal({ team, onClose, act }: { team: Team; onClose: () => void; act: Act }) {
+function IdentityModal({ team, teamId, image, onImage, onClose, act }: { team: Team; teamId: number; image?: string | null; onImage: () => void; onClose: () => void; act: Act }) {
   const init = teamColors(team.rosterId, team.colors);
   const [name, setName] = useState(team.name);
   const [primary, setPrimary] = useState(init.primary);
   const [secondary, setSecondary] = useState(init.secondary);
+  const [preview, setPreview] = useState<string | null>(null);
+  const [imgErr, setImgErr] = useState('');
   const save = async () => {
     let ok = true;
     if (name.trim() && name.trim() !== team.name) ok = await act({ type: 'rename_team', name: name.trim() });
@@ -624,7 +626,7 @@ function IdentityModal({ team, onClose, act }: { team: Team; onClose: () => void
   return (
     <Modal title="Team name & colours" onClose={onClose}>
       <div className="row" style={{ alignItems: 'center', gap: '1rem', flexWrap: 'nowrap' }}>
-        <TeamCrest rosterId={team.rosterId} colors={{ primary, secondary }} size={76} />
+        <TeamCrest rosterId={team.rosterId} colors={{ primary, secondary }} image={preview ?? image} size={76} />
         <div style={{ flex: 1, minWidth: 0 }}>
           <div className="field"><label>Team name</label><input value={name} onChange={(e) => setName(e.target.value)} maxLength={60} /></div>
           <div className="color-row">
@@ -632,6 +634,30 @@ function IdentityModal({ team, onClose, act }: { team: Team; onClose: () => void
             <label className="check" style={{ alignItems: 'center' }}><input type="color" value={secondary} onChange={(e) => setSecondary(e.target.value)} aria-label="Secondary colour" /> <span>Secondary</span></label>
           </div>
         </div>
+      </div>
+      <div className="card" style={{ marginTop: '0.9rem' }}>
+        <div className="section-mini">Team image</div>
+        <p className="muted" style={{ margin: '0 0 0.5rem' }}>Replaces the crest everywhere on the site. Any picture works; it is cropped to a square and shrunk to 256 px.</p>
+        <div className="btn-row">
+          <label className="btn small">
+            {image ? 'Replace image' : 'Upload image'}
+            <input type="file" accept="image/*" aria-label="Team image file" style={{ display: 'none' }}
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (!file) return;
+                setImgErr('');
+                try {
+                  const dataUrl = await squareImage(file, 256);
+                  setPreview(dataUrl);
+                  await api.put(`/teams/${teamId}/image`, { dataUrl });
+                  onImage();
+                } catch (err) { setPreview(null); setImgErr((err as Error).message); }
+              }} />
+          </label>
+          {(image || preview) && <button className="small ghost" onClick={async () => { await api.del(`/teams/${teamId}/image`); setPreview(null); onImage(); }}>Remove image</button>}
+        </div>
+        {imgErr && <div className="alert error" style={{ marginTop: '0.5rem' }}>{imgErr}</div>}
       </div>
       <button className="primary" style={{ marginTop: '0.8rem' }} onClick={save}>Save</button>
     </Modal>
@@ -702,4 +728,27 @@ function Notes({ team, canEdit, save }: { team: Team; canEdit: boolean; save: (n
       ) : <div className="rule-text">{team.notes || <span className="muted">No notes.</span>}</div>}
     </section>
   );
+}
+
+/** Crop an uploaded picture to a centred square and shrink it, so uploads stay small. */
+async function squareImage(file: File, size: number): Promise<string> {
+  if (!file.type.startsWith('image/')) throw new Error('That file is not an image.');
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((ok, fail) => {
+      const i = new Image();
+      i.onload = () => ok(i);
+      i.onerror = () => fail(new Error('Could not read that image.'));
+      i.src = url;
+    });
+    const side = Math.min(img.naturalWidth, img.naturalHeight);
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = Math.min(size, side);
+    const ctx = canvas.getContext('2d')!;
+    ctx.drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, canvas.width, canvas.height);
+    const webp = canvas.toDataURL('image/webp', 0.85);
+    return webp.startsWith('data:image/webp') ? webp : canvas.toDataURL('image/png');
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }

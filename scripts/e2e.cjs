@@ -105,12 +105,13 @@ async function draft(page, { ruleset, roster, name, hires, rerolls = 0, tag }) {
   return Number(page.url().split('/').pop());
 }
 
-async function newComp(page, { name, format, ruleset, tag }) {
+async function newComp(page, { name, format, ruleset, tag, perCoach }) {
   await page.goto(B + '/competitions');
   await page.click('button:has-text("New competition")');
   await page.fill('.modal input >> nth=0', name);
   await pick(page.locator('.modal'), new RegExp(format));
   await pick(page.locator('.modal'), new RegExp(`^${ruleset.replace(/[+()]/g, '\\$&')}`));
+  if (perCoach != null) await page.locator('.modal .field', { hasText: 'Teams per coach' }).locator('input').fill(String(perCoach));
   if (tag) await snap(page, `${tag}-comp-form`, false);
   await page.click('.modal button:has-text("Create competition")');
   await page.waitForURL(/\/competitions\/\d+$/);
@@ -192,7 +193,7 @@ let browser;
 
   const compSpp = await newComp(a, { name: 'Winter Sevens League', format: 'League', ruleset: 'Sevens + BB2025 progression', tag: 'c1' });
   await snap(a, 'comp-new');
-  const compOff = await newComp(a, { name: 'Official Sevens Cup', format: 'Knockout', ruleset: 'Official Sevens' });
+  const compOff = await newComp(a, { name: 'Official Sevens Cup', format: 'Knockout', ruleset: 'Official Sevens', perCoach: 2 });
   await join(a, compSpp, /Reikland/);
   await join(a, compOff, /Grudgebearers/);
 
@@ -278,6 +279,80 @@ let browser;
   if (await a.locator('button:has-text("Buy"):not([disabled])').count()) await a.click('button:has-text("Buy")');
   await a.waitForTimeout(300);
   await snap(a, 'team-final');
+
+  // ---------------------------------------------------------- team image upload
+  const img = S + 'upload-src.png';
+  await a.screenshot({ path: img, clip: { x: 40, y: 60, width: 320, height: 240 } });
+  await a.click('button:has-text("Name & colours")');
+  await a.setInputFiles('.modal input[type=file]', img);
+  await a.waitForSelector('.modal .crest-img img');
+  await a.waitForTimeout(600);
+  await snap(a, 'identity-image', false);
+  await a.click('.modal button[aria-label="Close"]');
+  await a.waitForSelector('.page-head .crest-img img');
+  await snap(a, 'team-with-image', false);
+
+  // ---------------------------------------------------------- virtual pitch (friendly, two coaches)
+  await a.click('button:has-text("Friendly")');
+  await pick(a.locator('.modal'), /Gouged Eye/);
+  await a.click('.modal button:has-text("Create match")');
+  await a.waitForURL(/\/matches\/\d+$/);
+  await snap(a, 'friendly-match');
+  await a.click('a:has-text("Play online")');
+  await a.waitForSelector('.pitch .piece');
+  const boardUrl = a.url();
+  await snap(a, 'board-start');
+  await a.click('button:has-text("Fill in roster order")');
+  await a.waitForTimeout(300);
+  await a.locator('.piece.mine').first().click();
+  await a.waitForSelector('.piece-panel');
+  await snap(a, 'board-selected', false);
+  await a.locator('.sq[aria-label="Square 9, 6"]').click({ force: true });
+  await a.waitForTimeout(400);
+  await a.locator('.piece.mine').first().hover();
+  await snap(a, 'board-hover', false);
+  await a.click('.dice-buttons button:has-text("2 Block")');
+  await a.click('.dice-buttons button:has-text("D6") >> nth=0');
+  await a.waitForTimeout(300);
+  const b2 = await mk();
+  await login(b2, 'Sam', '5678');
+  await b2.goto(boardUrl);
+  await b2.waitForSelector('.pitch .piece');
+  await b2.click('button:has-text("Fill in roster order")');
+  if (await b2.locator('button:has-text("End turn")').count()) errors.push('Away coach can end the home turn');
+  await a.click('button:has-text("End turn")');
+  await b2.waitForSelector('button:has-text("End turn")', { timeout: 6000 });
+  await b2.locator('.piece.mine').nth(2).click();
+  await b2.click('.piece-panel button:has-text("Prone")');
+  await b2.locator('.piece.mine').nth(1).click();
+  await b2.click('.piece-panel button:has-text("To KO")');
+  await b2.click('.piece-panel button[aria-label="Deselect"]').catch(() => {});
+  await b2.click('.dice-buttons button:has-text("Scatter")');
+  await b2.fill('input[aria-label="Message"]', 'Your Blitzer is going down.');
+  await b2.click('.board-log button:has-text("Send")');
+  await b2.click('button:has-text("End turn")');
+  await a.waitForSelector('button:has-text("End turn")', { timeout: 6000 });
+  // ball: hand it to a home player, then move the carrier
+  await a.locator('.piece.mine').nth(3).click();
+  await a.click('.piece-panel button:has-text("Give ball")');
+  await a.waitForSelector('.piece .carry');
+  await a.locator('.sq[aria-label="Square 8, 2"]').click({ force: true });
+  await a.click('button[aria-label="Home touchdown"]');
+  await a.click('button[aria-label="Use a home re-roll"]');
+  await a.waitForTimeout(1800);
+  await snap(a, 'board-home');
+  await b2.waitForTimeout(1800);
+  await snap(b2, 'board-away');
+  const score = await b2.locator('.bh-score span').innerText();
+  if (!score.replace(/\s/g, '').startsWith('1')) errors.push(`Away coach does not see the home TD (score "${score}")`);
+  if (!(await b2.locator('.log-list li', { hasText: 'Your Blitzer is going down' }).count())) errors.push('Chat message missing');
+  // phone view of the pitch
+  const ph = await mk({ ...devices['iPhone 13'] });
+  await login(ph, 'Sam', '5678');
+  await ph.goto(boardUrl);
+  await ph.waitForSelector('.pitch .piece');
+  await overflow(ph, 'phone board');
+  await ph.screenshot({ path: `${S}m-board.png`, fullPage: true });
 
   // ---------------------------------------------------------- Official Sevens knockout
   await a.goto(`${B}/competitions/${compOff}`);

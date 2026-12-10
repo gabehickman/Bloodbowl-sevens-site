@@ -3,6 +3,7 @@ import type { CSSProperties, ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { Crest, ROSTER_COLORS } from '../art/Crest.tsx';
 import { gp } from '../util.tsx';
+import { IconCoin } from '../art/Icons.tsx';
 
 export type Colors = { primary: string; secondary: string } | null | undefined;
 
@@ -10,8 +11,15 @@ export function teamColors(rosterId: string, colors?: Colors): { primary: string
   return colors ?? ROSTER_COLORS[rosterId] ?? { primary: '#8f1414', secondary: '#d6a83a' };
 }
 
-export function TeamCrest({ rosterId, colors, size = 48, title }: { rosterId: string; colors?: Colors; size?: number; title?: string }) {
+export function TeamCrest({ rosterId, colors, size = 48, title, image }: { rosterId: string; colors?: Colors; size?: number; title?: string; image?: string | null }) {
   const c = teamColors(rosterId, colors);
+  if (image) {
+    return (
+      <span className="crest-wrap crest-img" style={{ width: size, height: size, flex: 'none', '--team-primary': c.primary, '--team-secondary': c.secondary } as CSSProperties}>
+        <img src={image} alt={title ?? 'Team image'} loading="lazy" />
+      </span>
+    );
+  }
   return (
     <span className="crest-wrap" style={{ display: 'inline-flex', width: size, height: size * 1.15, flex: 'none' }}>
       <Crest rosterId={rosterId} primary={c.primary} secondary={c.secondary} size={size} title={title} />
@@ -62,14 +70,14 @@ export function Empty({ icon, children, action }: { icon?: ReactNode; children: 
 export interface TeamSummary {
   id: number; name: string; rosterId: string; rosterName: string; coachId: number; coachName: string; status: string;
   tv: number; ctv: number; record: { w: number; d: number; l: number }; treasury: number; players: number;
-  rulesetId: number | null; rulesetName: string; pending: number; colors: Colors;
+  rulesetId: number | null; rulesetName: string; pending: number; colors: Colors; image?: string | null;
 }
 
 export function TeamCard({ t, showCoach = true }: { t: TeamSummary; showCoach?: boolean }) {
   const c = teamColors(t.rosterId, t.colors);
   return (
     <Link to={`/teams/${t.id}`} className="card team-card" style={{ '--team-primary': c.primary, '--team-secondary': c.secondary } as CSSProperties}>
-      <TeamCrest rosterId={t.rosterId} colors={t.colors} size={56} />
+      <TeamCrest rosterId={t.rosterId} colors={t.colors} image={t.image} size={56} />
       <div style={{ minWidth: 0 }}>
         <div className="title">{t.name}</div>
         <div className="sub">{t.rosterName}{showCoach ? ` · coach ${t.coachName}` : ''}</div>
@@ -86,7 +94,7 @@ export function TeamCard({ t, showCoach = true }: { t: TeamSummary; showCoach?: 
   );
 }
 
-export interface MatchSide { id: number; name: string; coachId: number; coachName: string; rosterId: string; colors: Colors }
+export interface MatchSide { id: number; name: string; coachId: number; coachName: string; rosterId: string; colors: Colors; image?: string | null }
 export interface MatchSummary {
   id: number; competitionId: number | null; competitionName: string | null; round: number | null; status: string;
   home: MatchSide | null; away: MatchSide | null; score: [number, number] | null; cas: [number, number] | null;
@@ -98,12 +106,12 @@ const STATUS_LABEL: Record<string, string> = { scheduled: 'vs', submitted: 'awai
 export function Fixture({ m, showComp = false }: { m: MatchSummary; showComp?: boolean }) {
   const side = (s: MatchSide | null, away = false) => (
     <div className={`side${away ? ' away' : ''}`}>
-      {!away && s && <TeamCrest rosterId={s.rosterId} colors={s.colors} size={30} />}
+      {!away && s && <TeamCrest rosterId={s.rosterId} colors={s.colors} image={s.image} size={30} />}
       <div style={{ minWidth: 0 }}>
         <div className="tname">{s?.name ?? '—'}</div>
         <div className="coach">{s?.coachName}</div>
       </div>
-      {away && s && <TeamCrest rosterId={s.rosterId} colors={s.colors} size={30} />}
+      {away && s && <TeamCrest rosterId={s.rosterId} colors={s.colors} image={s.image} size={30} />}
     </div>
   );
   return (
@@ -118,5 +126,14 @@ export function Fixture({ m, showComp = false }: { m: MatchSummary; showComp?: b
       </div>
       {side(m.away, true)}
     </Link>
+  );
+}
+
+/** A gold price plaque for hiring screens; turns red when the team can't afford it. */
+export function PriceTag({ cost, short = false }: { cost: number; short?: boolean }) {
+  return (
+    <span className={`price-tag${short ? ' short' : ''}`} title={short ? 'Not enough gold in the treasury' : `Costs ${gp(cost)} gold`}>
+      <IconCoin size={18} /><b>{gp(cost)}</b>
+    </span>
   );
 }

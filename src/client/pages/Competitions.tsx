@@ -4,7 +4,7 @@ import { api } from '../api.ts';
 import { useAuth } from '../main.tsx';
 import { Loading, Modal, gp, useApi, useRulesets } from '../util.tsx';
 import { ROSTERS } from '../../shared/rules.ts';
-import { DEFAULT_SETTINGS, type CompetitionSettings } from '../../shared/competition.ts';
+import { DEFAULT_SETTINGS, teamsPerCoachLimit, type CompetitionSettings } from '../../shared/competition.ts';
 import { Empty, PageHeader, TeamCrest } from '../components/Ui.tsx';
 import { IconCalendar, IconFlag, IconPlus, IconScroll, IconSwords, IconTrophy } from '../art/Icons.tsx';
 
@@ -64,6 +64,7 @@ export function CompetitionsPage() {
                   <span className={`badge ${c.status === 'signup' ? 'green' : c.status === 'active' ? 'gold' : 'dark'}`}>{STATUS_LABEL[c.status] ?? c.status}</span>
                   <span className="badge">{c.teams}{c.settings.maxTeams ? `/${c.settings.maxTeams}` : ''} teams</span>
                   {c.settings.maxTeamValue ? <span className="badge">TV ≤ {gp(c.settings.maxTeamValue)}</span> : null}
+                  <span className="badge">{teamsPerCoachLimit(c.settings) ? `${teamsPerCoachLimit(c.settings)} per coach` : 'Any number per coach'}</span>
                 </div>
               </div>
             </Link>
@@ -85,7 +86,7 @@ export function CompetitionForm({ onClose, existing, teamsJoined = 0 }: {
   const [name, setName] = useState(existing?.name ?? '');
   const [format, setFormat] = useState(existing?.format ?? 'league');
   const [pickedRuleset, setRulesetId] = useState<string>(existing?.rulesetId ? String(existing.rulesetId) : '');
-  const [s, setS] = useState<CompetitionSettings>(existing?.settings ?? DEFAULT_SETTINGS);
+  const [s, setS] = useState<CompetitionSettings>({ ...DEFAULT_SETTINGS, ...existing?.settings, maxTeamsPerCoach: teamsPerCoachLimit(existing?.settings ?? DEFAULT_SETTINGS) });
   const [err, setErr] = useState('');
   if (!rulesets) return null;
   const usable = rulesets.filter((r) => !r.archived || String(r.id) === pickedRuleset);
@@ -151,10 +152,14 @@ export function CompetitionForm({ onClose, existing, teamsJoined = 0 }: {
               </select>
             </div>
           )}
+          <div className="field">
+            <label>Teams per coach (0 = no limit)</label>
+            <input className="num" type="number" min={0} max={20} value={s.maxTeamsPerCoach}
+              onChange={(e) => setS({ ...s, maxTeamsPerCoach: Math.max(0, Math.floor(+e.target.value || 0)) })} />
+          </div>
           <div className="field"><label>Max teams (0 = any)</label><input className="num" type="number" min={0} value={s.maxTeams} onChange={(e) => setS({ ...s, maxTeams: +e.target.value })} /></div>
           <div className="field"><label>Max TV in k (0 = none)</label><input className="num" type="number" min={0} step={10} value={s.maxTeamValue / 1000} onChange={(e) => setS({ ...s, maxTeamValue: +e.target.value * 1000 })} /></div>
         </div>
-        <label className="check"><input type="checkbox" checked={s.oneTeamPerCoach} onChange={(e) => setS({ ...s, oneTeamPerCoach: e.target.checked })} /> <span>One team per coach</span></label>
         <label className="check"><input type="checkbox" checked={s.requireConfirmation} onChange={(e) => setS({ ...s, requireConfirmation: e.target.checked })} /> <span>Opponent must confirm submitted results</span></label>
         <details style={{ marginTop: '0.4rem' }}>
           <summary><IconFlag size={14} /> Restrict team types ({s.allowedRosters.length ? `${s.allowedRosters.length} allowed` : `all ${rosterChoices.length} the ruleset allows`})</summary>

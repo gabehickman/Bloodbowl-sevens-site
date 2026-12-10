@@ -203,3 +203,69 @@ describe('commissioner playing in their own league', () => {
     expect(r.data.status).toBe('submitted');
   });
 });
+
+describe('team images, teams per coach and the virtual pitch', () => {
+  const cara = new Client();
+  const dan = new Client();
+  const ids: number[] = [];
+
+  it('sets up two coaches with two teams each', async () => {
+    await cara.call('POST', '/auth/register', { name: 'Cara', pin: '1111' });
+    await dan.call('POST', '/auth/register', { name: 'Dan', pin: '2222' });
+    for (const [c, n, r] of [[cara, 'Cara A', orc], [cara, 'Cara B', human], [dan, 'Dan A', human], [dan, 'Dan B', orc]] as const) {
+      const t = await c.call('POST', '/teams', teamBody(n, r));
+      expect(t.status).toBe(200);
+      ids.push(t.data.id);
+    }
+  });
+
+  it('stores, serves and removes a team image', async () => {
+    const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    expect((await dan.call('PUT', `/teams/${ids[0]}/image`, { dataUrl: png })).status).toBe(403);
+    expect((await cara.call('PUT', `/teams/${ids[0]}/image`, { dataUrl: 'data:text/html;base64,PGI+' })).status).toBe(400);
+    const up = await cara.call('PUT', `/teams/${ids[0]}/image`, { dataUrl: png });
+    expect(up.data.image).toMatch(/\/api\/teams\/\d+\/image\?v=1/);
+    const res = await fetch(base + up.data.image, { headers: { Cookie: cara.cookie } });
+    expect(res.headers.get('content-type')).toBe('image/png');
+    expect((await res.arrayBuffer()).byteLength).toBeGreaterThan(50);
+    const list = (await dan.call('GET', '/teams')).data as { id: number; image: string | null }[];
+    expect(list.find((t) => t.id === ids[0])!.image).toBe(up.data.image);
+    await cara.call('DELETE', `/teams/${ids[0]}/image`);
+    expect((await cara.call('GET', `/teams/${ids[0]}`)).data.summary.image).toBeNull();
+  });
+
+  it('limits how many teams one coach can enter', async () => {
+    const admin = new Client();
+    await admin.call('POST', '/auth/login', { name: 'Ana', pin: '1234' });
+    const one = (await admin.call('POST', '/competitions', { name: 'One each', format: 'league', rulesetId: HYBRID, settings: { maxTeamsPerCoach: 1 } })).data.id;
+    expect((await cara.call('POST', `/competitions/${one}/join`, { teamId: ids[0] })).status).toBe(200);
+    expect((await cara.call('POST', `/competitions/${one}/join`, { teamId: ids[1] })).data.error).toMatch(/already have a team/);
+    const two = (await admin.call('POST', '/competitions', { name: 'Two each', format: 'league', rulesetId: HYBRID, settings: { maxTeamsPerCoach: 2 } })).data.id;
+    expect((await cara.call('POST', `/competitions/${two}/join`, { teamId: ids[0] })).status).toBe(200);
+    expect((await cara.call('POST', `/competitions/${two}/join`, { teamId: ids[1] })).status).toBe(200);
+    const any = (await admin.call('POST', '/competitions', { name: 'Open', format: 'league', rulesetId: HYBRID, settings: { maxTeamsPerCoach: 0 } })).data.id;
+    expect((await dan.call('POST', `/competitions/${any}/join`, { teamId: ids[2] })).status).toBe(200);
+    expect((await dan.call('POST', `/competitions/${any}/join`, { teamId: ids[3] })).status).toBe(200);
+    const legacy = (await admin.call('GET', `/competitions/${one}`)).data.settings;
+    expect(legacy.maxTeamsPerCoach).toBe(1);
+  });
+
+  it('plays a match on the shared pitch', async () => {
+    const m = (await cara.call('POST', '/matches', { homeTeamId: ids[0], awayTeamId: ids[2] })).data.id;
+    const b = await cara.call('GET', `/boards/${m}`);
+    expect(b.data.sides).toEqual(['home']);
+    expect(b.data.state.pieces).toHaveLength(14);
+    expect((await cara.call('GET', `/boards/${m}?v=${b.data.version}`)).data.unchanged).toBe(true);
+    const outsider = new Client();
+    await outsider.call('POST', '/auth/register', { name: 'Eve', pin: '3333' });
+    expect((await outsider.call('POST', `/boards/${m}/action`, { action: { type: 'end_turn' } })).status).toBe(403);
+    expect((await dan.call('POST', `/boards/${m}/action`, { action: { type: 'end_turn' } })).data.error).toMatch(/your turn/);
+    const filled = await cara.call('POST', `/boards/${m}/action`, { action: { type: 'auto_assign' } });
+    expect(filled.data.state.pieces.filter((p: { side: string; playerId: string | null }) => p.side === 'home' && p.playerId)).toHaveLength(7);
+    const rolled = await dan.call('POST', `/boards/${m}/action`, { action: { type: 'roll', kind: 'block', count: 2 } });
+    expect(rolled.data.state.log.at(-1).who).toBe('Dan');
+    const ended = await cara.call('POST', `/boards/${m}/action`, { action: { type: 'end_turn' } });
+    expect(ended.data.state.active).toBe('away');
+    expect(ended.data.version).toBeGreaterThan(b.data.version);
+  });
+});

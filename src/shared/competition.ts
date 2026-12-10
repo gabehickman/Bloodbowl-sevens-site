@@ -9,8 +9,10 @@ export interface CompetitionSettings {
   rounds: 1 | 2;
   /** Max number of teams allowed to join (0 = unlimited). */
   maxTeams: number;
-  /** Only one team per coach may join. */
-  oneTeamPerCoach: boolean;
+  /** How many teams one coach may enter (0 = no limit). */
+  maxTeamsPerCoach: number;
+  /** Legacy (before maxTeamsPerCoach): true meant one team per coach. */
+  oneTeamPerCoach?: boolean;
   /** Restrict joining to these roster ids (empty = all). */
   allowedRosters: string[];
   /** Max Team Value allowed to join/play (0 = unlimited). */
@@ -24,12 +26,18 @@ export const DEFAULT_SETTINGS: CompetitionSettings = {
   points: { win: 3, draw: 1, loss: 0 },
   rounds: 1,
   maxTeams: 0,
-  oneTeamPerCoach: true,
+  maxTeamsPerCoach: 1,
   allowedRosters: [],
   maxTeamValue: 0,
   requireConfirmation: true,
   description: '',
 };
+
+/** Teams-per-coach limit, honouring settings saved before the limit was a number. */
+export function teamsPerCoachLimit(s: Partial<CompetitionSettings>): number {
+  if (typeof s.maxTeamsPerCoach === 'number' && Number.isFinite(s.maxTeamsPerCoach)) return Math.max(0, Math.floor(s.maxTeamsPerCoach));
+  return s.oneTeamPerCoach === false ? 0 : 1;
+}
 
 export interface Fixture { round: number; home: number; away: number }
 

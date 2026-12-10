@@ -1,7 +1,7 @@
 # Blood Bowl Sevens League
 
 A small web app for running in-person Blood Bowl leagues with friends: Sevens, classic 11-a-side, or your own mix of the two.
-Games are played on the table; everything else happens here:
+Games are played on the table (or on the site's virtual pitch when you can't meet); everything else happens here:
 
 - **Rulesets**: the commissioner builds rule combinations from presets: **Official Sevens**, **Sevens + BB2025 progression** (Sevens team building with core SPP level-ups and injuries), and **Classic BB2025 (11s)**. Every value is editable: budget, roster size, non-Lineman cap, Big Guy limits, Veteran, re-roll pricing, staff costs and caps, fans, re-draft budget, SPP awards, max advancements, banned skills, injury table, firing, Expensive Mistakes, winnings and allowed teams. Each team is built under one ruleset for life, and each competition accepts only teams of its ruleset, so one site can host several leagues with different formats.
 
@@ -9,7 +9,9 @@ Games are played on the table; everything else happens here:
 - **Roster manager** in the style of the BB2 video game: team crest and colours, glowing **Level up** buttons, SPP progress bars, player cards with advancement history and career stats, a team Stats tab with leaders, hire players (with random names), buy re-rolls and staff, release players (if the ruleset allows it), re-draft between seasons and retire teams.
 - **Match reports**: either coach enters the result. The opponent confirms it, then the whole post-game sequence runs automatically: winnings, Dedicated Fans, SPP or Sevens advancement, injuries, missed games, Expensive Mistakes and records.
 - **Level-ups**: the official Sevens rule (one skill per team per game, Primary D3 route or random Secondary route), the core BB2025 SPP rules, or none, set per ruleset.
-- **Competitions**: round-robin leagues (single or double), knockouts or open play, each tied to a ruleset, with standings, fixtures, leaderboards (TD, CAS, SPP, completions, interceptions, MVPs) and points settings.
+- **Team images**: upload a picture or logo for each team (PNG, JPEG or WebP). It is cropped to a square and replaces the drawn crest everywhere.
+- **Virtual pitch** for playing online: a checkerboard pitch where each team is a set of circles in its colours. See [Playing online](#playing-online).
+- **Competitions**: round-robin leagues (single or double), knockouts or open play, each tied to a ruleset, with a limit on teams per coach (1 by default, 0 for no limit), standings, fixtures, leaderboards (TD, CAS, SPP, completions, interceptions, MVPs) and points settings.
 - **Rules reference**: Sevens rules, all 31 rosters, skills and traits, advancement and injury tables, and the latest FAQs, each with its source and a confidence level. See [RULES.md](RULES.md).
 - **PIN login**: coaches pick their name and enter a 4–8 digit PIN. The first coach to register becomes the **commissioner** (admin).
 
@@ -73,7 +75,7 @@ The commissioner can download a full JSON backup from the **Commissioner** page 
 
 1. The first person to register is the commissioner. The three preset rulesets exist from the start. On the **Rulesets** page the commissioner can edit them or create new ones, from a preset or as a copy of another ruleset. A ruleset in use can be archived but not deleted.
 2. Everyone registers with a PIN and drafts a team with **Draft a team**, choosing the ruleset first.
-3. The commissioner creates a **competition** and picks its ruleset. Coaches join with a team built under that ruleset, then the commissioner starts it, which generates fixtures. Friendlies are only possible between teams of the same ruleset.
+3. The commissioner creates a **competition** and picks its ruleset. Coaches join with a team built under that ruleset (up to the competition's teams-per-coach limit), then the commissioner starts it, which generates fixtures. Friendlies are only possible between teams of the same ruleset.
 4. After a tabletop game, either coach opens the fixture and enters the report. The report covers fan rolls, TDs, casualties, completions, interceptions, MVP, injuries, stalling, concessions and Expensive Mistakes rolls. Dice can be rolled in-app or typed in from the table.
 5. The **opponent confirms** the report, which applies it to both teams. If a coach owns both teams, the report applies at once. The commissioner can revert a confirmed report as long as neither team has changed since.
 6. Coaches spend their advancements on the team page with **Level up**.
@@ -81,6 +83,20 @@ The commissioner can download a full JSON backup from the **Commissioner** page 
 The commissioner can also reset PINs, promote other commissioners, transfer teams and use **Adjust** on any team. Adjust fixes treasury, fans, re-rolls, SPP and injuries, and grants Sevens advancements; every change is logged.
 
 A database from an earlier version is migrated automatically: the three presets are created, and existing teams and competitions are given the preset that matches the old league settings.
+
+## Playing online
+
+When you can't meet, open any fixture or friendly and press **Play online**. Both coaches open the same page; each sees the other's changes within a couple of seconds. Nothing is automated and there is no timer: you know the rules, and the site is a shared table.
+
+- **Set-up**: each team starts with one circle per player on the pitch (7 for Sevens, 11 for classic) in a kick-off formation. Use **Your line-up** to assign a roster player to each circle, or **Fill in roster order**. Once assigned, both coaches can hover a circle to see the player's name, position, stats, skills and injuries.
+- **Moving**: click one of your circles, then an empty square. Click the ball, then a square or a player, to place or hand it off. Selected circles can be set Standing, Prone or Stunned, moved to the Reserves, KO'd or Casualties box, or removed.
+- **Turns**: the header shows the half, turn and active team. Only the active coach can press **End turn**; stunned players of that team then turn prone. Turn and half controls let you correct the counter. The score and re-rolls have their own +/− buttons.
+- **Dice**: D6, 2 × D6, 2D6, D3, D8, D16, scatter and 1–3 block dice, rolled on the server and shown to both coaches with the roller's name.
+- **Log and chat**: every move, roll and change is logged, and there is a message box to talk to your opponent. **Undo** reverses your own last change.
+- If you coach both teams, chips let you choose which side you act as, or follow the active turn.
+- The pitch is read-only once the match result is confirmed. Enter the result as usual from the match page.
+
+Colours: each team plays in its primary colour. If the two primaries are too close, the away team switches to its secondary colour.
 
 ## Project layout
 
@@ -90,6 +106,7 @@ src/shared/     rules engine shared by server and client
   engine.ts     team building, validation, TV, all roster actions and level-ups
   postgame.ts   match report validation and the post-game sequence
   competition.ts schedules and standings
+  board.ts      the virtual pitch: state, actions, dice and colours
   ruleset.ts    ruleset model, the three presets and validation
   names.ts      random player and team names per race
   config.ts     shared tables (advancement costs, characteristic table, Expensive Mistakes)
