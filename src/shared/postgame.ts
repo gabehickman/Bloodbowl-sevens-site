@@ -1,7 +1,8 @@
 /** Match report validation and the post-game sequence. */
 import { LASTING_INJURIES, POSTGAME } from './config.ts';
 import { DEFAULT_RULESET, type Ruleset, type SppAwards } from './ruleset.ts';
-import { activePlayers, RuleError } from './engine.ts';
+import { activePlayers, playerProfile, positionFor, RuleError } from './engine.ts';
+import { getRoster } from './rules.ts';
 import type { Player, StatKey, Team } from './types.ts';
 
 export type InjuryCode = 'none' | 'bh' | 'sh' | 'si' | 'li-AV' | 'li-MA' | 'li-PA' | 'li-AG' | 'li-ST' | 'dead';
@@ -41,11 +42,11 @@ export interface PlayerLine {
 
 export interface SideReport {
   players: Record<string, PlayerLine>;
-  /** Fan Factor rolled at kick-off (D6 + Dedicated Fans), used for fan attendance. */
+  /** Fan Factor rolled before the game (D3 + Dedicated Fans), used for fan attendance. */
   fanFactor?: number;
   /** True if any player of this team was found Stalling (loses the +1 winnings bonus). */
   stalled?: boolean;
-  /** D6 rolled for the Dedicated Fans update. */
+  /** D6 rolled for the Dedicated Fans update (a conceding team rolls a D3 and loses that many). */
   fansRoll?: number | null;
   /** If set, overrides the computed winnings. */
   winningsOverride?: number | null;
@@ -53,8 +54,11 @@ export interface SideReport {
   mistakesRoll?: number | null;
   mistakesLoss?: number;
   mistakesLabel?: string;
-  /** Casualties not credited to a player (crowd, secret weapons...) — counts for CAS difference only. */
+  /** Casualties not credited to a player (crowd, secret weapons...): shown in the report, but league
+   * tables count only casualties that earned SPP, as the league rules say. */
   otherCas?: number;
+  /** A conceding team's quit rolls (D6 per player with 3+ advancements; 1-3 quits). Rolled for you if missing. */
+  quitRolls?: Record<string, number>;
   /** Journeymen used this game (not tracked on the roster). */
   journeymen?: number;
 }
@@ -65,6 +69,8 @@ export interface MatchReport {
   /** Total fan attendance = both teams' Fan Factor. */
   fanAttendance: number;
   conceded?: 'home' | 'away' | null;
+  /** The concession was "without penalty" (the team could not field 3 players): 2-0 loss, nothing else. */
+  concededWithoutPenalty?: boolean;
   /** For knockout draws: who advanced (e.g. after a penalty shoot-out). */
   knockoutWinner?: 'home' | 'away' | null;
   notes?: string;
@@ -75,8 +81,32 @@ const nn = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
 export function sideScore(side: SideReport) {
   return Object.values(side.players).reduce((s, l) => s + nn(l.td), 0);
 }
+/** Casualties for the league table: only those that earned Star Player Points. */
 export function sideCas(side: SideReport) {
-  return Object.values(side.players).reduce((s, l) => s + nn(l.cas), 0) + nn(side.otherCas);
+  return Object.values(side.players).reduce((s, l) => s + nn(l.cas), 0);
+}
+
+/** SPP awards for a team: Brawlin' Brutes teams get +1 SPP per casualty and -1 per touchdown. */
+export function teamAwards(rosterId: string, awards: SppAwards): SppAwards {
+  if (!getRoster(rosterId)?.specialRules?.includes("Brawlin' Brutes")) return awards;
+  return { ...awards, td: Math.max(0, awards.td - 1), cas: awards.cas + 1 };
+}
+
+/** The final score: a team whose opponent concedes wins 2-0 unless it had already scored more. */
+export function finalScore(report: MatchReport): [number, number] {
+  const tds: [number, number] = [sideScore(report.home), sideScore(report.away)];
+  if (!report.conceded) return tds;
+  const winner = report.conceded === 'home' ? 1 : 0;
+  if (tds[winner] > 2) return tds;
+  return winner === 0 ? [2, 0] : [0, 2];
+}
+
+/** Penalties for conceding apply unless the concession was "without penalty". */
+const penalised = (report: MatchReport, side: 'home' | 'away') => report.conceded === side && !report.concededWithoutPenalty;
+/** MVPs each side may name: 1 normally; after a concession the conceding team names none and its opponent two. */
+export function mvpAllowance(report: MatchReport, side: 'home' | 'away'): number {
+  if (!report.conceded || report.concededWithoutPenalty) return POSTGAME.mvpPerTeam;
+  return report.conceded === side ? 0 : POSTGAME.mvpAfterConcession;
 }
 
 export function sppFor(line: PlayerLine, awards: SppAwards = DEFAULT_RULESET.sppAwards) {
@@ -99,13 +129,15 @@ const hasStats = (line: PlayerLine) => !!(nn(line.td) || nn(line.cas) || nn(line
 export function computeWinnings(report: MatchReport, side: 'home' | 'away', rules: Pick<Ruleset, 'winningsPerUnit'> = DEFAULT_RULESET): number {
   const mine = report[side];
   if (mine.winningsOverride != null) return mine.winningsOverride;
-  if (report.conceded === side) return 0;
   const tds = sideScore(mine);
-  if (report.conceded) return (nn(report.fanAttendance) + tds) * rules.winningsPerUnit;
+  if (report.conceded && !report.concededWithoutPenalty) {
+    if (report.conceded === side) return 0;
+    return (nn(report.fanAttendance) + tds) * rules.winningsPerUnit;
+  }
   return (nn(report.fanAttendance) / 2 + tds + (mine.stalled ? 0 : 1)) * rules.winningsPerUnit;
 }
 
-function validateSide(team: Team, side: SideReport, label: string, rules: Ruleset): string[] {
+function validateSide(team: Team, side: SideReport, label: string, rules: Ruleset, mvpMax: number, concededWithPenalty: boolean): string[] {
   const errors: string[] = [];
   if (!side || typeof side.players !== 'object') return [`${label}: missing player lines.`];
   const allowed = new Set(injuryOptions(rules).map((o) => o.code));
@@ -127,9 +159,13 @@ function validateSide(team: Team, side: SideReport, label: string, rules: Rulese
     if (line.injury && !allowed.has(line.injury)) errors.push(`${label}: injury "${line.injury}" is not used under "${rules.name}".`);
     if (p.missNextGame && line.played) errors.push(`${label}: ${p.name} was due to miss this game.`);
   }
-  if (mvps > POSTGAME.mvpPerTeam) errors.push(`${label}: only ${POSTGAME.mvpPerTeam} MVP allowed.`);
-  for (const [k, v] of [['Dedicated Fans roll', side.fansRoll], ['Expensive Mistakes roll', side.mistakesRoll]] as const) {
-    if (v != null && !(Number.isInteger(v) && v >= 1 && v <= 6)) errors.push(`${label}: ${k} must be 1–6.`);
+  if (mvps > mvpMax) errors.push(mvpMax === 0 ? `${label}: a team that concedes names no MVP.` : `${label}: only ${mvpMax} MVP${mvpMax > 1 ? 's' : ''} allowed.`);
+  const fansMax = concededWithPenalty ? 3 : 6;
+  for (const [k, v, max] of [['Dedicated Fans roll', side.fansRoll, fansMax], ['Expensive Mistakes roll', side.mistakesRoll, 6]] as const) {
+    if (v != null && !(Number.isInteger(v) && v >= 1 && v <= max)) errors.push(`${label}: ${k} must be 1–${max}${max === 3 ? ' (a D3 after conceding)' : ''}.`);
+  }
+  for (const [id, v] of Object.entries(side.quitRolls ?? {})) {
+    if (!team.players.some((p) => p.id === id) || !(Number.isInteger(v) && v >= 1 && v <= 6)) errors.push(`${label}: invalid quit roll.`);
   }
   if (side.mistakesLoss != null && (!Number.isFinite(side.mistakesLoss) || side.mistakesLoss < 0)) errors.push(`${label}: invalid Expensive Mistakes amount.`);
   if (side.otherCas != null && (!Number.isInteger(side.otherCas) || side.otherCas < 0)) errors.push(`${label}: invalid other casualties.`);
@@ -138,7 +174,11 @@ function validateSide(team: Team, side: SideReport, label: string, rules: Rulese
 
 export function validateReport(home: Team, away: Team, report: MatchReport, rules: Ruleset = DEFAULT_RULESET): string[] {
   if (!report || typeof report !== 'object') return ['Missing report.'];
-  const errors = [...validateSide(home, report.home, home.name, rules), ...validateSide(away, report.away, away.name, rules)];
+  if (!report.home || !report.away) return ['Missing a team in the report.'];
+  const errors = [
+    ...validateSide(home, report.home, home.name, rules, mvpAllowance(report, 'home'), penalised(report, 'home')),
+    ...validateSide(away, report.away, away.name, rules, mvpAllowance(report, 'away'), penalised(report, 'away')),
+  ];
   if (!Number.isInteger(report.fanAttendance) || report.fanAttendance < 0 || report.fanAttendance > 40) errors.push('Fan attendance must be a whole number (0–40).');
   if (report.conceded && !['home', 'away'].includes(report.conceded)) errors.push('Invalid concession.');
   return errors;
@@ -158,10 +198,11 @@ const k = (n: number) => `${n / 1000}k`;
 
 function applySide(
   team: Team, side: SideReport, result: 'W' | 'D' | 'L', winnings: number, rules: Ruleset, matchId: number,
+  conceded: boolean, rng: () => number,
 ): string[] {
   const log: string[] = [];
   const sevens = rules.progression === 'sevens';
-  const treasuryBefore = team.treasury;
+  const awards = teamAwards(team.rosterId, rules.sppAwards);
   // Players who were due to miss this game have now served it.
   const served = activePlayers(team).filter((p) => p.missNextGame);
   for (const p of served) p.missNextGame = false;
@@ -179,14 +220,16 @@ function applySide(
     p.career.int += nn(line.int);
     p.career.ttm += nn(line.ttm);
     if (line.mvp) { p.career.mvp++; log.push(`MVP: #${p.number} ${p.name}.`); }
-    if (rules.progression === 'spp') {
-      const spp = sppFor(line, rules.sppAwards);
+    // A team that concedes loses the SPP its players earned in the game.
+    if (rules.progression === 'spp' && !conceded) {
+      const spp = sppFor(line, awards);
       if (spp) p.sppEarned += spp;
     }
-    const injury = line.injury ?? 'none';
-    applyInjury(p, injury, log);
-    if (injury === 'none') eligible.push(p.id);
+    applyInjury(team, p, line.injury ?? 'none', log);
   }
+  if (conceded && rules.progression === 'spp') log.push('SPP earned in this game are lost (conceded).');
+  // Sevens: any player not removed as a Casualty in this game may gain the skill, including those who sat it out.
+  for (const p of activePlayers(team)) if (!(side.players[p.id]?.injury && side.players[p.id].injury !== 'none')) eligible.push(p.id);
   if (result === 'W') team.record.w++;
   else if (result === 'D') team.record.d++;
   else team.record.l++;
@@ -195,9 +238,11 @@ function applySide(
   team.treasury += winnings;
   log.push(`Winnings ${k(winnings)}.`);
 
-  // 2. Dedicated fans (1..max)
+  // 2. Dedicated fans (1..max). A conceding team loses D3.
   const before = team.dedicatedFans;
-  if (rules.dedicatedFansChange && side.fansRoll != null) {
+  if (rules.dedicatedFansChange && conceded) {
+    team.dedicatedFans = Math.max(1, team.dedicatedFans - (side.fansRoll ?? 1 + Math.floor(rng() * 3)));
+  } else if (rules.dedicatedFansChange && side.fansRoll != null) {
     if (result === 'W' && side.fansRoll >= team.dedicatedFans) team.dedicatedFans = Math.min(rules.dedicatedFansMax, team.dedicatedFans + 1);
     if (result === 'L' && side.fansRoll < team.dedicatedFans) team.dedicatedFans = Math.max(1, team.dedicatedFans - 1);
   }
@@ -209,18 +254,40 @@ function applySide(
     log.push('Earned a Sevens advancement (one player gains a skill).');
   }
 
-  // 5. Expensive mistakes (judged on the treasury before this game's winnings)
+  // A conceding team's experienced players may quit (D6 for each with 3+ advancements: 1-3 quits).
+  if (conceded) {
+    for (const p of activePlayers(team).filter((x) => x.advancements.length >= POSTGAME.concessionQuitAdvancements)) {
+      const roll = side.quitRolls?.[p.id] ?? 1 + Math.floor(rng() * 6);
+      if (roll <= POSTGAME.concessionQuitOn) { p.status = 'retired'; log.push(`#${p.number} ${p.name} quit the team in disgust (rolled ${roll}).`); }
+      else log.push(`#${p.number} ${p.name} stays despite the concession (rolled ${roll}).`);
+    }
+  }
+
+  // 5. Expensive Mistakes: judged on the treasury at this step (after winnings).
   if (rules.expensiveMistakes && side.mistakesLoss) {
-    const loss = Math.min(treasuryBefore, team.treasury, side.mistakesLoss);
+    const loss = Math.min(team.treasury, side.mistakesLoss);
     team.treasury -= loss;
     log.push(`Expensive Mistakes${side.mistakesLabel ? ` (${side.mistakesLabel})` : ''}: lost ${k(loss)}.`);
   }
   if (served.length) log.push(`${served.length} player(s) back from injury.`);
   if (side.journeymen) log.push(`Fielded ${side.journeymen} Journeymen.`);
+  if (side.otherCas) log.push(`${side.otherCas} other casualt${side.otherCas > 1 ? 'ies' : 'y'} (crowd, secret weapons…).`);
   return log;
 }
 
-function applyInjury(p: Player, code: InjuryCode, log: string[]) {
+/** A Lasting Injury that cannot lower the characteristic any further counts as Seriously Hurt instead. */
+function canReduce(team: Team, p: Player, stat: StatKey) {
+  const prof = playerProfile(team, p);
+  switch (stat) {
+    case 'MA': return prof.ma > 1;
+    case 'ST': return prof.st > 1;
+    case 'AV': return prof.av > 3;
+    case 'AG': return prof.ag < 6;
+    case 'PA': return positionFor(team, p).pa != null && (prof.pa ?? 6) < 6;
+  }
+}
+
+function applyInjury(team: Team, p: Player, code: InjuryCode, log: string[]) {
   const who = `#${p.number} ${p.name}`;
   switch (code) {
     case 'none':
@@ -243,6 +310,10 @@ function applyInjury(p: Player, code: InjuryCode, log: string[]) {
       const stat = code.slice(3) as StatKey;
       const li = LASTING_INJURIES.find((l) => l.stat === stat)!;
       p.missNextGame = true;
+      if (!canReduce(team, p, stat)) {
+        log.push(`${who} Lasting Injury (${li.label}) cannot lower ${stat} any further: Seriously Hurt instead, misses next game.`);
+        return;
+      }
       p.injuries.push({ kind: 'stat', stat, label: li.label });
       log.push(`${who} Lasting Injury: ${li.label}, misses next game.`);
     }
@@ -250,19 +321,19 @@ function applyInjury(p: Player, code: InjuryCode, log: string[]) {
 }
 
 export function applyMatch(
-  homeIn: Team, awayIn: Team, report: MatchReport, rules: Ruleset = DEFAULT_RULESET, matchId = 0,
+  homeIn: Team, awayIn: Team, report: MatchReport, rules: Ruleset = DEFAULT_RULESET, matchId = 0, rng: () => number = Math.random,
 ): MatchApplication {
   const errors = validateReport(homeIn, awayIn, report, rules);
   if (errors.length) throw new RuleError('Invalid match report.', errors);
   const home = structuredClone(homeIn);
   const away = structuredClone(awayIn);
-  const score: [number, number] = [sideScore(report.home), sideScore(report.away)];
+  const score = finalScore(report);
   const cas: [number, number] = [sideCas(report.home), sideCas(report.away)];
   let winner: 'home' | 'away' | null = score[0] > score[1] ? 'home' : score[1] > score[0] ? 'away' : null;
   if (report.conceded) winner = report.conceded === 'home' ? 'away' : 'home';
   const res = (s: 'home' | 'away') => (winner === null ? 'D' : winner === s ? 'W' : 'L') as 'W' | 'D' | 'L';
-  const homeLog = applySide(home, report.home, res('home'), computeWinnings(report, 'home', rules), rules, matchId);
-  const awayLog = applySide(away, report.away, res('away'), computeWinnings(report, 'away', rules), rules, matchId);
-  if (report.conceded) (report.conceded === 'home' ? homeLog : awayLog).unshift('Conceded the match.');
+  const homeLog = applySide(home, report.home, res('home'), computeWinnings(report, 'home', rules), rules, matchId, penalised(report, 'home'), rng);
+  const awayLog = applySide(away, report.away, res('away'), computeWinnings(report, 'away', rules), rules, matchId, penalised(report, 'away'), rng);
+  if (report.conceded) (report.conceded === 'home' ? homeLog : awayLog).unshift(report.concededWithoutPenalty ? 'Conceded without penalty (could not field 3 players).' : 'Conceded the match.');
   return { home, away, score, cas, winner, homeLog, awayLog };
 }

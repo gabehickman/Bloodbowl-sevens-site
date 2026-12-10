@@ -1,5 +1,5 @@
 {
- "edition": "BB2025 (Season 3) rosters with errata to 9 Dec 2026",
+ "edition": "BB2025 (Season 3) rosters with errata to 9 Dec 2026, checked field by field against bloodbowlbase.ru team pages on 10 Dec 2026",
  "sources": [
   "https://assets.warhammer-community.com/19-08_blood_bowl_sevens_team_tiers-kzhghr77dz-d7tlkgeuuc.pdf",
   "https://assets.warhammer-community.com/eng_14-11_bloodbowl_faq_errata-ngh7bivuzu-vslz4fw2nm.pdf",
@@ -22,34 +22,13 @@
   "https://www.thenaf.net/wp-content/uploads/2026/01/NAF-Regulations-for-Tournaments-2026.pdf",
   "https://www.warhammer-community.com/en-gb/articles/0yv5odwz/blood-bowl-december-update-gives-deathrollers-and-dashing-knights-new-life/",
   "https://www.warhammer-community.com/en-gb/articles/0yv5odwz/blood-bowl-december-update-gives-deathrollers-and-dashing-knights-new-life/ (Dec 2026 update)",
-  "https://www.warhammer-community.com/en-gb/articles/f0owm2ar/designers-notes-on-blood-bowl-sevens/"
+  "https://www.warhammer-community.com/en-gb/articles/f0owm2ar/designers-notes-on-blood-bowl-sevens/",
+  "https://bloodbowlbase.ru/bb2025/teams/",
+  "https://assets.warhammer-community.com/eng_09-12_blood_bowl_faq_errata_designers_commentary_nov26-98nwzpmdtj-rdvqbkuvbg.pdf"
  ],
  "uncertain": [
-  "NETWORK: WebFetch was blocked for every host (bloodbowlbase.ru, warhammer-community.com, bbtc.pl); all data comes from WebSearch result summaries of fan sites (dadidimerda.it primary, cross-checked with mordorbihan.fr / nufflezone.com / nufflemania.com), not from the official PDFs directly. Spot-verify against the rulebook before strict validation.",
-  "Bretonnian Grail Knight and Knight Catcher: Dec 2026 update says 'slight cost increase' but exact new costs not found; JSON keeps old costs (95k / 85k) with the stat/skill changes applied.",
-  "Dwarf Deathroller cost 120,000 is computed (170,000 - 50,000 per Dec 2026 update).",
-  "Keywords are inferred (race + role) from the few dadidimerda keyword strings seen (e.g. 'Human Lineman(Human, Lineman)', 'Bull Centaur(Blitzer, Dwarf)', 'Sneaky Stabba(Goblin, Special)', 'Woodland Fox(Animal, Runner)'); only the 'Lineman' keyword matters for the Sevens max-4 non-Lineman rule and those are reliable. Big Guy keyword assumed for Big Guys.",
-  "Mighty Blow is written without '(+1)' (BB2025 made it a fixed +1); Dirty Player also written without a value.",
-  "Sevens tiers taken from the GW Sevens tier PDF (19-08) as reported via search/bloodbowlbase Spike! 22 mirror: T1 Amazon, Chaos Dwarf, Dark Elf, Elven Union, High Elf, Human; T2 Bretonnian, Dwarf, Imperial Nobility, Lizardmen; T3 Black Orc, Chaos Chosen, Chaos Renegade, Halfling, Khorne; T4 Gnome, Goblin. PDF table extraction was garbled, so verify.",
-  "Standard tiers are the May 2026 FAQ list (Dwarf moved to Tier 2). No later tier change found in Dec 2026 update.",
-  "Woodland Fox primary/secondary (none/A vs A/none) disputed; Halfling Catcher PA 4+ vs 5+; Bull Centaur Unsteady present on one source only; Chaos Renegade Rat Ogre secondary AG vs AGM; Dwarf Blitzer secondary only P and Dwarf Lineman primary D,G look unusual but consistent across dadidimerda and nufflezone.",
-  "Human Ogre & Imperial Nobility Ogre Loner (3+) per dadidimerda/mordorbihan; Chaos Chosen big guys Loner (4+).",
-  "Amazon positionals show no Devious in secondary per sources (unlike Human) - not independently verified.",
-  "Imperial Nobility Thrower PA 2+ as reported; special rules listed as none.",
-  "Position names vary slightly between sources (e.g. 'Beastman Runner Lineman' vs 'Beastmen Lineman', 'Skink Runner Lineman' vs 'Skink Lineman').",
-  "All data gathered via WebSearch summaries only: WebFetch could not reach bloodbowlbase.ru or warhammer-community.com (hosts not allowed in the session network), and the web-search budget ran out before every field could be double-checked.",
-  "Keywords are mostly inferred from the BB2025 pattern (role + race); confirmed only for Norse, Vampire, Tomb Kings, Orc lineman/goblin/troll, Snotling specials. The Lineman keyword matters for the Sevens 4 non-Lineman cap: verify Halfling Hopeful (OWA), Skaven Clanrat & Underworld Snotling (UD).",
-  "Standard tiers taken from the May 2026 GW tier list (Dwarf moved to T2); unknown whether the Dec 2026 FAQ changed tiers.",
-  "Sevens tiers from the 19-08 GW Sevens tier PDF: T1 Necro, Norse, OWA, Skaven, Wood Elf; T2 Nurgle, Orc, Shambling Undead, Tomb Kings, Vampire; T3 Underworld; T4 Ogre, Snotling.",
-  "Mighty Blow printed without '(+1)' per bloodbowlbase BB2025; some guides still print 'Mighty Blow (+1)'. Same question for Dirty Player.",
-  "Necromantic Werewolf: 120k and PA 3+ from two fan sites (BB2020 was 125k/PA4+).",
-  "Norse Ulfwerener primary listed as S only (single source).",
-  "Re-roll costs from single sources: OWA 70k (unconfirmed), Underworld 70k, Shambling Undead 70k, Vampire 60k.",
-  "Snotling: Fun-hoppa/Stilty Runna/Fungus Flinga full skill lists partly from BB2020; Trained Troll presence and Loner unverified.",
-  "Underworld Denizens Animosity text recorded as 'Animosity (Goblin)' - exact wording unverified.",
-  "Rat Ogre (Skaven) secondary may also include D; Rotter Lineman primary listed as D,G,M.",
-  "OWA Altern Forest Treeman 'Timmm-ber!' and Dwarf Blitzer skill set not confirmed by two sources.",
-  "Slann is NAF-only (not official GW); included for completeness."
+  "Slann has no BB2025 page; its data could not be checked.",
+  "Night Goblin is a new official team that is not on any GW tier list yet."
  ],
  "teams": [
   {
@@ -66,7 +45,7 @@
    "positions": [
     {
      "id": "amazon--eagle-warrior-linewoman",
-     "name": "Eagle Warrior Linewoman",
+     "name": "Eagle Warrior",
      "max": 16,
      "cost": 50000,
      "ma": 6,
@@ -92,7 +71,7 @@
     },
     {
      "id": "amazon--python-warrior-thrower",
-     "name": "Python Warrior Thrower",
+     "name": "Python Warrior",
      "max": 2,
      "cost": 80000,
      "ma": 6,
@@ -122,7 +101,7 @@
     },
     {
      "id": "amazon--piranha-warrior-blitzer",
-     "name": "Piranha Warrior Blitzer",
+     "name": "Piranha Warrior",
      "max": 2,
      "cost": 90000,
      "ma": 7,
@@ -150,7 +129,7 @@
     },
     {
      "id": "amazon--jaguar-warrior-blocker",
-     "name": "Jaguar Warrior Blocker",
+     "name": "Jaguar Warrior",
      "max": 2,
      "cost": 110000,
      "ma": 6,
@@ -195,7 +174,7 @@
    "positions": [
     {
      "id": "black-orc--goblin-bruiser-lineman",
-     "name": "Goblin Bruiser Lineman",
+     "name": "Goblin Bruiser",
      "max": 16,
      "cost": 45000,
      "ma": 6,
@@ -301,7 +280,7 @@
    "positions": [
     {
      "id": "bretonnian--squire",
-     "name": "Squire",
+     "name": "Bretonnian Squire",
      "max": 16,
      "cost": 50000,
      "ma": 6,
@@ -327,7 +306,7 @@
     },
     {
      "id": "bretonnian--knight-thrower",
-     "name": "Knight Thrower",
+     "name": "Bretonnian Knight Thrower",
      "max": 2,
      "cost": 80000,
      "ma": 6,
@@ -356,9 +335,9 @@
     },
     {
      "id": "bretonnian--knight-catcher",
-     "name": "Knight Catcher",
+     "name": "Bretonnian Knight Catcher",
      "max": 2,
-     "cost": 85000,
+     "cost": 90000,
      "ma": 7,
      "st": 3,
      "ag": 3,
@@ -381,14 +360,13 @@
       "Human",
       "Catcher"
      ],
-     "bigGuy": false,
-     "note": "Dec 2026 update added Hit and Run and a 'slight' cost increase; 85000 is the pre-update cost, new exact cost NOT found."
+     "bigGuy": false
     },
     {
      "id": "bretonnian--grail-knight",
      "name": "Grail Knight",
      "max": 2,
-     "cost": 95000,
+     "cost": 100000,
      "ma": 7,
      "st": 4,
      "ag": 3,
@@ -410,11 +388,10 @@
       "Human",
       "Blitzer"
      ],
-     "bigGuy": false,
-     "note": "Dec 2026 update raised ST 3->4 and a 'slight' cost increase; 95000 is the pre-update cost, new exact cost NOT found."
+     "bigGuy": false
     }
    ],
-   "notes": "December 2026 update (9 Dec 2026): Grail Knight ST4, Knight Catcher gains Hit and Run, both cost slightly more (exact figures not obtained). Steady Footing wording also changed (only works during the player's own activation)."
+   "notes": "December 2026 update (9 Dec 2026): Grail Knight ST 3->4 and cost 95k->100k; Knight Catcher gains Hit and Run and cost 85k->90k. Steady Footing now only works during the player's own activation."
   },
   {
    "id": "chaos-chosen",
@@ -432,7 +409,7 @@
    "positions": [
     {
      "id": "chaos-chosen--beastman-runner-lineman",
-     "name": "Beastman Runner Lineman",
+     "name": "Beastman Lineman",
      "max": 16,
      "cost": 55000,
      "ma": 6,
@@ -462,7 +439,7 @@
     },
     {
      "id": "chaos-chosen--chosen-blocker",
-     "name": "Chosen Blocker",
+     "name": "Chaos Chosen",
      "max": 4,
      "cost": 100000,
      "ma": 5,
@@ -490,7 +467,7 @@
     },
     {
      "id": "chaos-chosen--chaos-troll",
-     "name": "Chaos Troll",
+     "name": "Troll",
      "max": 1,
      "cost": 115000,
      "ma": 4,
@@ -524,7 +501,7 @@
     },
     {
      "id": "chaos-chosen--chaos-ogre",
-     "name": "Chaos Ogre",
+     "name": "Ogre",
      "max": 1,
      "cost": 140000,
      "ma": 5,
@@ -631,7 +608,7 @@
     },
     {
      "id": "chaos-dwarf--hobgoblin-sneaky-stabba",
-     "name": "Hobgoblin Sneaky Stabba",
+     "name": "Sneaky Stabba",
      "max": 2,
      "cost": 60000,
      "ma": 6,
@@ -689,7 +666,7 @@
     },
     {
      "id": "chaos-dwarf--chaos-dwarf-flamesmith",
-     "name": "Chaos Dwarf Flamesmith",
+     "name": "Flamesmith",
      "max": 2,
      "cost": 80000,
      "ma": 5,
@@ -752,7 +729,7 @@
     },
     {
      "id": "chaos-dwarf--enslaved-minotaur",
-     "name": "Enslaved Minotaur",
+     "name": "Minotaur",
      "max": 1,
      "cost": 150000,
      "ma": 5,
@@ -800,7 +777,7 @@
    "positions": [
     {
      "id": "chaos-renegade--renegade-human-lineman",
-     "name": "Renegade Human Lineman",
+     "name": "Renegade Human",
      "max": 16,
      "cost": 50000,
      "ma": 6,
@@ -974,7 +951,7 @@
     },
     {
      "id": "chaos-renegade--renegade-troll",
-     "name": "Renegade Troll",
+     "name": "Troll",
      "max": 1,
      "cost": 115000,
      "ma": 4,
@@ -1008,7 +985,7 @@
     },
     {
      "id": "chaos-renegade--renegade-ogre",
-     "name": "Renegade Ogre",
+     "name": "Ogre",
      "max": 1,
      "cost": 140000,
      "ma": 5,
@@ -1040,7 +1017,7 @@
     },
     {
      "id": "chaos-renegade--renegade-minotaur",
-     "name": "Renegade Minotaur",
+     "name": "Minotaur",
      "max": 1,
      "cost": 150000,
      "ma": 5,
@@ -1072,7 +1049,7 @@
     },
     {
      "id": "chaos-renegade--renegade-rat-ogre",
-     "name": "Renegade Rat Ogre",
+     "name": "Rat Ogre",
      "max": 1,
      "cost": 150000,
      "ma": 6,
@@ -1092,14 +1069,14 @@
      ],
      "secondary": [
       "G",
-      "A"
+      "A",
+      "M"
      ],
      "keywords": [
       "Big Guy",
-      "Rat Ogre"
+      "Skaven"
      ],
-     "bigGuy": true,
-     "note": "Secondary AG per dadidimerda.it; nufflezone lists AGM."
+     "bigGuy": true
     }
    ],
    "bigGuyLimit": 3,
@@ -1111,7 +1088,7 @@
    "tier": 1,
    "sevensTier": 1,
    "leagues": [
-    "Elven Kingdom League"
+    "Elven Kingdoms League"
    ],
    "specialRules": [],
    "rerollCost": 50000,
@@ -1276,7 +1253,7 @@
    "positions": [
     {
      "id": "dwarf--dwarf-blocker-lineman",
-     "name": "Dwarf Blocker Lineman",
+     "name": "Dwarf Lineman",
      "max": 16,
      "cost": 70000,
      "ma": 4,
@@ -1421,7 +1398,8 @@
      ],
      "keywords": [
       "Big Guy",
-      "Dwarf"
+      "Dwarf",
+      "Special"
      ],
      "bigGuy": true,
      "note": "Dec 2026 update: cost reduced by 50,000 (from 170,000 to 120,000)."
@@ -1435,7 +1413,7 @@
    "tier": 2,
    "sevensTier": 1,
    "leagues": [
-    "Elven Kingdom League"
+    "Elven Kingdoms League"
    ],
    "specialRules": [],
    "rerollCost": 50000,
@@ -1443,7 +1421,7 @@
    "positions": [
     {
      "id": "elven-union--elven-union-lineman",
-     "name": "Elven Union Lineman",
+     "name": "Elf Lineman",
      "max": 16,
      "cost": 65000,
      "ma": 6,
@@ -1469,7 +1447,7 @@
     },
     {
      "id": "elven-union--elven-union-thrower",
-     "name": "Elven Union Thrower",
+     "name": "Elf Thrower",
      "max": 2,
      "cost": 75000,
      "ma": 6,
@@ -1497,7 +1475,7 @@
     },
     {
      "id": "elven-union--elven-union-catcher",
-     "name": "Elven Union Catcher",
+     "name": "Elf Catcher",
      "max": 2,
      "cost": 100000,
      "ma": 8,
@@ -1525,7 +1503,7 @@
     },
     {
      "id": "elven-union--elven-union-blitzer",
-     "name": "Elven Union Blitzer",
+     "name": "Elf Blitzer",
      "max": 2,
      "cost": 115000,
      "ma": 7,
@@ -1649,7 +1627,7 @@
      ],
      "keywords": [
       "Gnome",
-      "Thrower"
+      "Special"
      ],
      "bigGuy": false
     },
@@ -1678,8 +1656,8 @@
       "D"
      ],
      "keywords": [
-      "Gnome",
-      "Special"
+      "Blocker",
+      "Gnome"
      ],
      "bigGuy": false
     },
@@ -1867,6 +1845,7 @@
      "pa": 6,
      "av": 8,
      "skills": [
+      "Dodge",
       "Right Stuff",
       "Stunty",
       "Swoop"
@@ -2084,7 +2063,7 @@
     },
     {
      "id": "halfling--altern-forest-treeman",
-     "name": "Altern Forest Treeman",
+     "name": "Athel Forest Treeman",
      "max": 2,
      "cost": 120000,
      "ma": 2,
@@ -2107,7 +2086,8 @@
      "secondary": [
       "G",
       "A",
-      "P"
+      "P",
+      "D"
      ],
      "keywords": [
       "Big Guy",
@@ -2124,7 +2104,7 @@
    "tier": 1,
    "sevensTier": 1,
    "leagues": [
-    "Elven Kingdom League"
+    "Elven Kingdoms League"
    ],
    "specialRules": [],
    "rerollCost": 50000,
@@ -2234,8 +2214,9 @@
       "S"
      ],
      "keywords": [
+      "Blitzer",
       "Elf",
-      "Catcher"
+      "Runner"
      ],
      "bigGuy": false,
      "note": "Role keyword differs by source (Catcher on mordorbihan, Blitzer on dadidimerda)."
@@ -2445,7 +2426,7 @@
    "positions": [
     {
      "id": "imperial-nobility--imperial-retainer-lineman",
-     "name": "Imperial Retainer Lineman",
+     "name": "Imperial Retainer",
      "max": 16,
      "cost": 45000,
      "ma": 6,
@@ -2604,7 +2585,7 @@
    "positions": [
     {
      "id": "khorne--bloodborn-marauder-lineman",
-     "name": "Bloodborn Marauder Lineman",
+     "name": "Bloodborn Marauder",
      "max": 16,
      "cost": 50000,
      "ma": 6,
@@ -2737,7 +2718,7 @@
    "positions": [
     {
      "id": "lizardmen--skink-runner-lineman",
-     "name": "Skink Runner Lineman",
+     "name": "Skink Lineman",
      "max": 16,
      "cost": 60000,
      "ma": 8,
@@ -2791,7 +2772,7 @@
      ],
      "keywords": [
       "Lizardman",
-      "Special"
+      "Thrower"
      ],
      "bigGuy": false
     },
@@ -2892,6 +2873,7 @@
       "S"
      ],
      "keywords": [
+      "Human",
       "Lineman",
       "Undead",
       "Zombie"
@@ -2954,7 +2936,7 @@
       "D"
      ],
      "keywords": [
-      "Blitzer",
+      "Blocker",
       "Undead",
       "Wraith"
      ],
@@ -2985,7 +2967,8 @@
       "D"
      ],
      "keywords": [
-      "Runner",
+      "Blitzer",
+      "Undead",
       "Werewolf"
      ],
      "bigGuy": false
@@ -3016,7 +2999,7 @@
      ],
      "keywords": [
       "Blocker",
-      "Flesh Golem",
+      "Construct",
       "Undead"
      ],
      "bigGuy": false
@@ -3171,6 +3154,7 @@
       "Unsteady"
      ],
      "primary": [
+      "G",
       "S"
      ],
      "secondary": [
@@ -3180,8 +3164,7 @@
       "Blocker",
       "Human"
      ],
-     "bigGuy": false,
-     "note": "Primary reported as S only (bloodbowlbase via search snippet); BB2020 was G,S - verify"
+     "bigGuy": false
     },
     {
      "id": "norse--yhetee",
@@ -3233,7 +3216,7 @@
    "positions": [
     {
      "id": "nurgle--rotter-lineman",
-     "name": "Rotter Lineman",
+     "name": "Rotter",
      "max": 16,
      "cost": 40000,
      "ma": 5,
@@ -3284,6 +3267,7 @@
      ],
      "secondary": [
       "A",
+      "P",
       "D"
      ],
      "keywords": [
@@ -3381,7 +3365,7 @@
    "positions": [
     {
      "id": "ogre--gnoblar",
-     "name": "Gnoblar",
+     "name": "Gnoblar Lineman",
      "max": 16,
      "cost": 15000,
      "ma": 5,
@@ -3411,7 +3395,7 @@
     },
     {
      "id": "ogre--ogre",
-     "name": "Ogre",
+     "name": "Ogre Blocker",
      "max": 5,
      "cost": 140000,
      "ma": 5,
@@ -3737,7 +3721,7 @@
      ],
      "keywords": [
       "Dwarf",
-      "Troll Slayer"
+      "Special"
      ],
      "bigGuy": false
     },
@@ -4043,6 +4027,7 @@
       "D"
      ],
      "keywords": [
+      "Human",
       "Lineman",
       "Skeleton",
       "Undead"
@@ -4073,6 +4058,7 @@
       "S"
      ],
      "keywords": [
+      "Human",
       "Lineman",
       "Undead",
       "Zombie"
@@ -4136,8 +4122,9 @@
      ],
      "keywords": [
       "Blitzer",
-      "Undead",
-      "Wight"
+      "Human",
+      "Skeleton",
+      "Undead"
      ],
      "bigGuy": false
     },
@@ -4164,7 +4151,8 @@
      ],
      "keywords": [
       "Big Guy",
-      "Mummy",
+      "Blocker",
+      "Human",
       "Undead"
      ],
      "bigGuy": true,
@@ -4326,7 +4314,6 @@
      ],
      "keywords": [
       "Big Guy",
-      "Rat Ogre",
       "Skaven"
      ],
      "bigGuy": true
@@ -4394,7 +4381,9 @@
      "skills": [
       "Bombardier",
       "Dodge",
+      "Right Stuff",
       "Secret Weapon",
+      "Sidestep",
       "Stunty",
       "Titchy"
      ],
@@ -4410,8 +4399,7 @@
       "Snotling",
       "Special"
      ],
-     "bigGuy": false,
-     "note": "Titchy added in BB2025; Dodge/Stunty from BB2020 list, verify"
+     "bigGuy": false
     },
     {
      "id": "snotling--fun-hoppa",
@@ -4426,8 +4414,9 @@
      "skills": [
       "Dodge",
       "Pogo",
-      "Stunty",
-      "Titchy"
+      "Right Stuff",
+      "Sidestep",
+      "Stunty"
      ],
      "primary": [
       "A",
@@ -4437,11 +4426,10 @@
       "G"
      ],
      "keywords": [
-      "Runner",
-      "Snotling"
+      "Snotling",
+      "Special"
      ],
-     "bigGuy": false,
-     "note": "Only Pogo Stick confirmed; other skills from BB2020, verify"
+     "bigGuy": false
     },
     {
      "id": "snotling--stilty-runna",
@@ -4455,9 +4443,10 @@
      "av": 6,
      "skills": [
       "Dodge",
+      "Right Stuff",
+      "Sidestep",
       "Sprint",
-      "Stunty",
-      "Titchy"
+      "Stunty"
      ],
      "primary": [
       "A",
@@ -4470,8 +4459,7 @@
       "Runner",
       "Snotling"
      ],
-     "bigGuy": false,
-     "note": "Only Sprint confirmed; other skills from BB2020, verify"
+     "bigGuy": false
     },
     {
      "id": "snotling--pump-wagon",
@@ -4536,8 +4524,7 @@
       "Big Guy",
       "Troll"
      ],
-     "bigGuy": true,
-     "note": "Listed without Loner in BB2025 snippets; bbtactics omits this position entirely - verify"
+     "bigGuy": true
     }
    ],
    "notes": "Swarming is a team special rule in BB2025 (not a lineman skill)."
@@ -4700,7 +4687,7 @@
    "positions": [
     {
      "id": "underworld-denizens--underworld-goblin-lineman",
-     "name": "Underworld Goblin Lineman",
+     "name": "Goblin Lineman",
      "max": 16,
      "cost": 40000,
      "ma": 6,
@@ -4731,7 +4718,7 @@
     },
     {
      "id": "underworld-denizens--underworld-snotling",
-     "name": "Underworld Snotling",
+     "name": "Snotling Lineman",
      "max": 6,
      "cost": 15000,
      "ma": 5,
@@ -4875,7 +4862,7 @@
      ],
      "secondary": [
       "A",
-      "D"
+      "P"
      ],
      "keywords": [
       "Blitzer",
@@ -4885,7 +4872,7 @@
     },
     {
      "id": "underworld-denizens--underworld-troll",
-     "name": "Underworld Troll",
+     "name": "Troll",
      "max": 1,
      "cost": 115000,
      "ma": 4,
@@ -4919,7 +4906,7 @@
     },
     {
      "id": "underworld-denizens--mutant-rat-ogre",
-     "name": "Mutant Rat Ogre",
+     "name": "Rat Ogre",
      "max": 1,
      "cost": 150000,
      "ma": 6,
@@ -4944,7 +4931,6 @@
      ],
      "keywords": [
       "Big Guy",
-      "Rat Ogre",
       "Skaven"
      ],
      "bigGuy": true
@@ -5404,6 +5390,214 @@
     }
    ],
    "notes": "NAF-maintained roster (not an official GW team). Check your league allows it. NOT an official GW BB2025 team: NAF-maintained roster (NAF 2026 regs list '30 official teams and Slann'). Not on GW tier lists. Skill printed as 'Pogo' in one source."
+  },
+  {
+   "id": "night-goblin",
+   "name": "Night Goblin",
+   "tier": null,
+   "sevensTier": null,
+   "leagues": [
+    "Underworld Challenge"
+   ],
+   "specialRules": [
+    "Bribery and Corruption"
+   ],
+   "rerollCost": 70000,
+   "apothecary": true,
+   "positions": [
+    {
+     "id": "night-goblin--night-goblin-lineman",
+     "name": "Night Goblin Lineman",
+     "max": 16,
+     "cost": 45000,
+     "ma": 6,
+     "st": 2,
+     "ag": 3,
+     "pa": 4,
+     "av": 8,
+     "skills": [
+      "Dodge",
+      "Right Stuff",
+      "Shadowing",
+      "Stunty",
+      "Taunt"
+     ],
+     "primary": [
+      "A",
+      "D"
+     ],
+     "secondary": [
+      "G",
+      "P",
+      "S"
+     ],
+     "keywords": [
+      "Goblin",
+      "Lineman"
+     ],
+     "bigGuy": false
+    },
+    {
+     "id": "night-goblin--squig-herder",
+     "name": "Squig Herder",
+     "max": 2,
+     "cost": 55000,
+     "ma": 6,
+     "st": 2,
+     "ag": 3,
+     "pa": 5,
+     "av": 8,
+     "skills": [
+      "Dodge",
+      "Disturbing Presence",
+      "Fend",
+      "Squig Restraint",
+      "Stunty"
+     ],
+     "primary": [
+      "A",
+      "D"
+     ],
+     "secondary": [
+      "G",
+      "P",
+      "S"
+     ],
+     "keywords": [
+      "Goblin",
+      "Special"
+     ],
+     "bigGuy": false
+    },
+    {
+     "id": "night-goblin--squig-hopper",
+     "name": "Squig Hopper",
+     "max": 2,
+     "cost": 80000,
+     "ma": 7,
+     "st": 3,
+     "ag": 3,
+     "pa": 4,
+     "av": 8,
+     "skills": [
+      "Dodge",
+      "Jump Up",
+      "Monstrous Mouth",
+      "Pogo",
+      "Squig Rage"
+     ],
+     "primary": [
+      "A",
+      "D"
+     ],
+     "secondary": [
+      "G",
+      "P",
+      "S"
+     ],
+     "keywords": [
+      "Goblin",
+      "Special",
+      "Squig"
+     ],
+     "bigGuy": false
+    },
+    {
+     "id": "night-goblin--squig-wrangler",
+     "name": "Squig Wrangler",
+     "max": 2,
+     "cost": 70000,
+     "ma": 3,
+     "st": 7,
+     "ag": 3,
+     "pa": null,
+     "av": 8,
+     "skills": [
+      "Ball & Chain",
+      "No Ball",
+      "Squig Rage",
+      "Stunty"
+     ],
+     "primary": [
+      "D",
+      "S"
+     ],
+     "secondary": [
+      "A",
+      "G"
+     ],
+     "keywords": [
+      "Goblin",
+      "Special",
+      "Squig"
+     ],
+     "bigGuy": false
+    },
+    {
+     "id": "night-goblin--cave-squig",
+     "name": "Cave Squig",
+     "max": 2,
+     "cost": 85000,
+     "ma": 6,
+     "st": 4,
+     "ag": 3,
+     "pa": null,
+     "av": 9,
+     "skills": [
+      "Frenzy",
+      "Jump Up",
+      "Monstrous Mouth",
+      "No Ball",
+      "Pogo",
+      "Squig Rage"
+     ],
+     "primary": [],
+     "secondary": [
+      "A",
+      "D",
+      "G",
+      "S"
+     ],
+     "keywords": [
+      "Special",
+      "Squig"
+     ],
+     "bigGuy": false
+    },
+    {
+     "id": "night-goblin--trained-troll",
+     "name": "Trained Troll",
+     "max": 1,
+     "cost": 115000,
+     "ma": 4,
+     "st": 5,
+     "ag": 5,
+     "pa": 5,
+     "av": 10,
+     "skills": [
+      "Always Hungry",
+      "Mighty Blow",
+      "Projectile Vomit",
+      "Really Stupid",
+      "Regeneration",
+      "Throw Team-mate"
+     ],
+     "primary": [
+      "S"
+     ],
+     "secondary": [
+      "A",
+      "G",
+      "P"
+     ],
+     "keywords": [
+      "Big Guy",
+      "Troll"
+     ],
+     "bigGuy": true
+    }
+   ],
+   "notes": "New official team (autumn 2026). Not yet on the GW standard or Sevens tier lists."
   }
  ]
 }

@@ -87,15 +87,20 @@ describe('team management', () => {
   it('respects the league firing rule', () => {
     const t = buildNewTeam(humanRequest());
     expect(() => applyTeamAction(t, { type: 'fire', playerId: t.players[0].id }, { ...SPP, allowFiring: false })).toThrow(/cannot be released/);
-    expect(applyTeamAction(t, { type: 'fire', playerId: t.players[0].id }, SPP).team.players[0].status).toBe('retired');
+    // A full team must stay available for the next game: hire the replacement first, then release
+    expect(() => applyTeamAction(t, { type: 'fire', playerId: t.players[0].id }, SPP)).toThrow(/fewer than 7 players/);
+    const bigger = applyTeamAction({ ...t, treasury: 100_000 }, { type: 'hire', positionId: t.players[t.players.length - 1].positionId }, SPP).team;
+    expect(applyTeamAction(bigger, { type: 'fire', playerId: t.players[0].id }, SPP).team.players[0].status).toBe('retired');
   });
   it('re-drafts with the 750k cap', () => {
     const t = buildNewTeam(humanRequest());
     t.treasury = 300_000;
     expect(redraftBudget(t)).toBe(750_000);
     const keep = t.players.map((p) => p.id);
-    const r = applyTeamAction(t, { type: 'redraft', keep, rerolls: 2, apothecary: true, assistantCoaches: 0, cheerleaders: 0 }).team;
-    expect(r.treasury).toBe(750_000 - 470_000 - 200_000 - 80_000);
+    // Keeping a player costs their value plus a 20k agent's fee for each season they have played
+    expect(() => applyTeamAction(t, { type: 'redraft', keep, rerolls: 1, apothecary: true, assistantCoaches: 0, cheerleaders: 0 })).toThrow(/790k but the budget is only 750k/);
+    const r = applyTeamAction(t, { type: 'redraft', keep, rerolls: 1, apothecary: false, assistantCoaches: 0, cheerleaders: 0 }).team;
+    expect(r.treasury).toBe(750_000 - 470_000 - 7 * 20_000 - 100_000);
     expect(r.season).toBe(2);
   });
 });
@@ -263,7 +268,7 @@ describe('rulesets', () => {
     expect(t.veteranId).toBeUndefined();
     expect(t.rulesetId).toBe(3);
     const players = t.players.reduce((s, p) => s + getRoster('orc')!.positions.find((x) => x.id === p.positionId)!.cost, 0);
-    expect(t.treasury).toBe(1_000_000 - players - 2 * orc.rerollCost - 50_000 - 2 * 10_000);
+    expect(t.treasury).toBe(1_000_000 - players - 2 * orc.rerollCost - 50_000 - 2 * 5_000); // fans 5k each, up to 3
     expect(teamValue(t, CLASSIC).rerolls).toBe(2 * orc.rerollCost);
     // The same squad breaks the Sevens limits
     expect(() => buildNewTeam(classicOrcs(), SPP)).toThrow(RuleError);

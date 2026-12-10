@@ -90,6 +90,10 @@ export interface Player {
   valueBonus?: number;
   /** Characteristic roll waiting for a choice (SPP mode). */
   pendingCharacteristic?: { roll: number; options: StatKey[]; spp: number };
+  /** Random Primary skill (SPP mode): two skills were rolled, the coach keeps one. */
+  pendingRandomSkill?: { options: string[]; spp: number };
+  /** Season the player joined the team (for the agent's fee at re-draft). */
+  joinedSeason?: number;
 }
 
 /** Sevens advancement earned after a game (one skill per team per game). */
@@ -131,6 +135,8 @@ export interface Team {
   rulesetId?: number;
   /** Team colours for the crest and roster sheet. */
   colors?: { primary: string; secondary: string };
+  /** Season whose off-season rolls (Emergency Call-ups, injury recovery) have been made. */
+  offseasonRolled?: number;
 }
 
 export const emptyCareer = (): CareerStats => ({ games: 0, td: 0, cas: 0, cmp: 0, int: 0, def: 0, ttm: 0, mvp: 0, kills: 0 });

@@ -138,11 +138,15 @@ describe('staff', () => {
     t = act(t, { type: 'buy_staff', staff: 'assistantCoaches' });
     t = act(t, { type: 'buy_staff', staff: 'cheerleaders' });
     const gold = t.treasury;
-    for (const staff of ['apothecary', 'assistantCoaches', 'cheerleaders', 'rerolls'] as const) t = act(t, { type: 'drop_staff', staff });
-    expect([t.apothecary, t.assistantCoaches, t.cheerleaders, t.rerolls]).toEqual([false, 0, 0, 0]);
+    const rerolls = t.rerolls;
+    for (const staff of ['apothecary', 'assistantCoaches', 'cheerleaders'] as const) t = act(t, { type: 'drop_staff', staff });
+    expect([t.apothecary, t.assistantCoaches, t.cheerleaders]).toEqual([false, 0, 0]);
     expect(t.treasury).toBe(gold);
     expect(() => act(t, { type: 'drop_staff', staff: 'apothecary' })).toThrow(/No Apothecary/);
-    expect(() => act(t, { type: 'drop_staff', staff: 'rerolls' })).toThrow(/Nothing to remove/);
+    expect(() => act(t, { type: 'drop_staff', staff: 'cheerleaders' })).toThrow(/Nothing to remove/);
+    // Team re-rolls are never removed between games (only left out at a re-draft)
+    expect(() => act(t, { type: 'drop_staff', staff: 'rerolls' as never })).toThrow(/re-rolls cannot be removed/);
+    expect(t.rerolls).toBe(rerolls);
   });
 
   it('never hires an Apothecary for teams that cannot have one, even at a re-draft', () => {
@@ -234,19 +238,23 @@ describe('post-game details', () => {
     expect(draw.home.dedicatedFans).toBe(3); // draws never change fans
   });
 
-  it('caps Expensive Mistakes at the gold the team had before the game', () => {
+  it('takes Expensive Mistakes from the treasury at that step (after winnings), never below 0', () => {
     const home = humans();
     home.treasury = 10_000;
-    const r = applyMatch(home, humans(), base({ home: { players: {}, mistakesLoss: 50_000 } }), HYBRID, 1);
-    expect(r.home.treasury).toBe(10_000 + computeWinnings(base(), 'home', HYBRID) - 10_000);
-    const off = applyMatch(home, humans(), base({ home: { players: {}, mistakesLoss: 50_000 } }), OFFICIAL, 1);
-    expect(off.home.treasury).toBe(10_000 + computeWinnings(base(), 'home', OFFICIAL)); // ruleset without Expensive Mistakes
+    const won = computeWinnings(base(), 'home', HYBRID);
+    const r = applyMatch(home, humans(), base({ home: { players: {}, mistakesLoss: 20_000 } }), HYBRID, 1);
+    expect(r.home.treasury).toBe(10_000 + won - 20_000);
+    const all = applyMatch(home, humans(), base({ home: { players: {}, mistakesLoss: 500_000 } }), HYBRID, 1);
+    expect(all.home.treasury).toBe(0);
+    const off = applyMatch(home, humans(), base({ home: { players: {}, mistakesLoss: 50_000 } }), { ...OFFICIAL, expensiveMistakes: false }, 1);
+    expect(off.home.treasury).toBe(10_000 + won); // ruleset without Expensive Mistakes
   });
 
   it('uses a winnings override, counts other casualties and logs journeymen', () => {
     const r = applyMatch(humans(), humans(), base({ home: { players: {}, winningsOverride: 123_000, otherCas: 2, journeymen: 2 } }), HYBRID, 1);
     expect(r.home.treasury - humans().treasury).toBe(123_000);
-    expect(r.cas).toEqual([2, 0]);
+    expect(r.cas).toEqual([0, 0]); // the league table counts only casualties that earned SPP
+    expect(r.homeLog.join(' ')).toContain('2 other casualties');
     expect(r.homeLog.join(' ')).toContain('Fielded 2 Journeymen');
   });
 

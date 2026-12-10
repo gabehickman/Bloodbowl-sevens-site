@@ -94,6 +94,7 @@ const RACE_STYLE: Record<string, (positionName: string) => string> = {
   'elven-union': () => 'elf',
   gnome: () => 'gnome',
   goblin: (p) => (/troll|ogre/i.test(p) ? 'ogre' : 'goblin'),
+  'night-goblin': (p) => (/troll/i.test(p) ? 'ogre' : 'goblin'),
   halfling: (p) => (/treeman/i.test(p) ? 'elf' : 'halfling'),
   'high-elf': () => 'elf',
   human: (p) => (/ogre/i.test(p) ? 'ogre' : /halfling/i.test(p) ? 'halfling' : 'human'),

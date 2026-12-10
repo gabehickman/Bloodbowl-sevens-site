@@ -73,7 +73,8 @@ export async function seedDemo(base: string, log: (s: string) => void = () => {}
   const makeTeam = async (who: CoachName, rulesetId: number, name: string, rosterId: string, squad: [string, number][], rerolls: number, extra: Record<string, unknown> = {}) => {
     const roster = getRoster(rosterId)!;
     const positions = squad.flatMap(([pos, n]) => {
-      const p = roster.positions.find((x) => x.name === pos);
+      const slug = pos.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+      const p = roster.positions.find((x) => x.name === pos || x.id === `${rosterId}--${slug}`);
       if (!p) throw new Error(`${rosterId} has no ${pos}`);
       return Array.from({ length: n }, () => p.id);
     });

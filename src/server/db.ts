@@ -115,6 +115,38 @@ function migrate(db: DB) {
     );
   `);
   seedRulesets(db);
+  applyRulesErrata(db);
+}
+
+/**
+ * Corrections to the preset rulesets after checking them against the official rules (Dec 2026).
+ * Rulesets made from a preset get the corrected value only where they still hold the old one,
+ * so a commissioner's own choices are left alone. Runs once per database.
+ */
+const ERRATA: { preset: PresetId; key: keyof RulesetData; from: unknown; to: unknown }[] = [
+  { preset: 'sevens-official', key: 'expensiveMistakes', from: false, to: true },
+  { preset: 'sevens-official', key: 'dedicatedFansMaxAtCreation', from: 1, to: 2 },
+  { preset: 'sevens-spp', key: 'dedicatedFansMaxAtCreation', from: 1, to: 2 },
+  { preset: 'classic-bb2025', key: 'maxCheerleaders', from: 12, to: 6 },
+  { preset: 'classic-bb2025', key: 'dedicatedFansMaxAtCreation', from: 6, to: 3 },
+  { preset: 'classic-bb2025', key: 'dedicatedFansCost', from: 10_000, to: 5_000 },
+  { preset: 'classic-bb2025', key: 'redraftCap', from: null, to: 1_300_000 },
+];
+function applyRulesErrata(db: DB) {
+  const done = db.prepare(`SELECT value FROM settings WHERE key = 'rules_errata'`).get() as { value: string } | undefined;
+  if (done && Number(done.value) >= 1) return;
+  const rows = db.prepare('SELECT id, data FROM rulesets').all() as { id: number; data: string }[];
+  const upd = db.prepare('UPDATE rulesets SET data = ? WHERE id = ?');
+  for (const r of rows) {
+    const data = JSON.parse(r.data) as Record<string, unknown>;
+    let changed = false;
+    for (const e of ERRATA) {
+      if (data.base !== e.preset) continue;
+      if ((data[e.key] ?? null) === e.from) { data[e.key] = e.to; changed = true; }
+    }
+    if (changed) upd.run(JSON.stringify(data), r.id);
+  }
+  db.prepare(`INSERT INTO settings (key, value) VALUES ('rules_errata', '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run();
 }
 
 function addColumn(db: DB, table: string, column: string, type: string) {

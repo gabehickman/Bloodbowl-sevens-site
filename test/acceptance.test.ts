@@ -204,7 +204,7 @@ describe('3. Team building follows the ruleset', () => {
     ['no Veteran', { ...teamBody('No Vet', 'orc', OFFICIAL, times(7, lineman('orc'))), veteranIndex: undefined }, 'Veteran'],
     ['Veteran without Lineman keyword', { ...teamBody('Bad Vet', 'human', OFFICIAL, [human('blitzer'), ...times(6, L)]), veteranIndex: 0 }, 'Lineman keyword'],
     ['Apothecary for a team that cannot have one', teamBody('Zombie Medics', 'necromantic-horror', OFFICIAL, times(7, lineman('necromantic-horror')), { apothecary: true }), 'cannot have an Apothecary'],
-    ['too many Dedicated Fans at creation', teamBody('Fan Club', 'orc', OFFICIAL, times(7, lineman('orc')), { dedicatedFans: 2 }), 'Dedicated Fans'],
+    ['too many Dedicated Fans at creation', teamBody('Fan Club', 'orc', OFFICIAL, times(7, lineman('orc')), { dedicatedFans: 3 }), 'Dedicated Fans'], // Sevens: one 20k improvement at most
     ['too many re-rolls', teamBody('Reroll Orcs', 'orc', OFFICIAL, times(7, lineman('orc')), { rerolls: 7 }), 're-rolls'],
     ['too many assistant coaches', teamBody('Coached', 'orc', OFFICIAL, times(7, lineman('orc')), { assistantCoaches: 4, rerolls: 0 }), 'Assistant Coaches'],
     ['negative staff', teamBody('Negative', 'orc', OFFICIAL, times(7, lineman('orc')), { cheerleaders: -1 }), 'Invalid value'],
@@ -569,8 +569,8 @@ describe('7. Match reports and the post-game sequence', () => {
     const a = (await ana.team(ids.anaOrcs)).team;
     const b = (await bob.team(ids.bobHumans)).team;
     const p = (t: Team, id: string) => t.players.find((x) => x.id === id)!;
-    // SPP: 2 TD (6) + 1 CAS (2) + MVP (4) = 12; 1 CMP (1) + 1 INT (2) = 3
-    expect(p(a, A[0].id).sppEarned).toBe(12);
+    // Orcs are Brawlin' Brutes: 2 SPP a touchdown, 3 a casualty. 2 TD (4) + 1 CAS (3) + MVP (4) = 11; 1 CMP (1) + 1 INT (2) = 3
+    expect(p(a, A[0].id).sppEarned).toBe(11);
     expect(p(a, A[0].id).career).toMatchObject({ games: 1, td: 2, cas: 1, mvp: 1 });
     expect(p(a, A[1].id).sppEarned).toBe(3);
     expect(p(a, A[1].id).career).toMatchObject({ games: 1, cmp: 1, int: 1 });
@@ -600,7 +600,7 @@ describe('7. Match reports and the post-game sequence', () => {
     expect(c.standings[0]).toMatchObject({ teamId: ids.anaOrcs, played: 1, won: 1, points: 3, tdFor: 2, tdAgainst: 1 });
     expect(c.standings.find((s: any) => s.teamId === ids.bobHumans)).toMatchObject({ lost: 1, points: 0 });
     expect(c.leaders.td[0]).toMatchObject({ teamId: ids.anaOrcs, td: 2 });
-    expect(c.leaders.spp[0]).toMatchObject({ teamId: ids.anaOrcs, spp: 12 });
+    expect(c.leaders.spp[0]).toMatchObject({ teamId: ids.anaOrcs, spp: 11 });
     const m = await dee.ok('GET', `/matches/${m1.id}`);
     expect(m.status).toBe('confirmed');
     expect(m.score).toEqual(m1.side(ids.anaOrcs) === 'home' ? [2, 1] : [1, 2]);
@@ -625,7 +625,7 @@ describe('7. Match reports and the post-game sequence', () => {
     // confirm again: applied once, not twice
     await ana.ok('POST', `/matches/${m1.id}/confirm`);
     const again = (await ana.team(ids.anaOrcs)).team;
-    expect(again.players[0].sppEarned).toBe(12);
+    expect(again.players[0].sppEarned).toBe(11);
     expect(again.treasury).toBe(appliedAna.treasury);
     expect((await ana.team(ids.anaOrcs)).log.filter((l) => l.kind === 'revert')).toHaveLength(1);
   });
@@ -646,7 +646,7 @@ describe('7. Match reports and the post-game sequence', () => {
       expect(after.players[i].missNextGame).toBe(false);
       expect(after.players[i].career.games).toBe(1); // sat this one out
     }
-    expect(after.players[0].sppEarned).toBe(15);
+    expect(after.players[0].sppEarned).toBe(13); // +1 TD (2 SPP for Brawlin' Brutes)
     expect(after.record.w).toBe(2);
     expect(after.treasury).toBe(anaT.treasury + (6 + 1) * 10_000);
     expect((await cat.team(ids.catDwarfs)).team.treasury).toBe(catBefore.treasury);
@@ -711,10 +711,12 @@ describe('8. SPP level-ups (Sevens + BB2025 progression)', () => {
     expect(p.advancements).toMatchObject([{ kind: 'skill', skill: 'Wrestle', spp: ADVANCEMENT_COSTS[0].chosenPrimary, value: 20_000 }]);
     expect(p.sppSpent).toBe(ADVANCEMENT_COSTS[0].chosenPrimary);
     expect(r.value.tv).toBe(before.value.tv + 20_000);
+    // 13 earned − 6 spent = 7 left; the second chosen primary costs 8
+    refused(await ana.act(ids.anaOrcs, { type: 'advance_skill', playerId: p0.id, source: 'primary', method: 'chosen', skill: 'Fend' }), 400, 'Needs 8 SPP (has 7)');
+    await ana.ok('POST', `/teams/${ids.anaOrcs}/action`, { type: 'adjust', playerId: p0.id, spp: 1, reason: 'missed TTM landing' });
     refused(await ana.act(ids.anaOrcs, { type: 'advance_skill', playerId: p0.id, source: 'primary', method: 'chosen', skill: 'Wrestle' }), 400, 'not available'); // no duplicates
-    // 15 earned − 6 spent = 9 left; the second chosen primary costs 8, the third would cost 12
     await ana.ok('POST', `/teams/${ids.anaOrcs}/action`, { type: 'advance_skill', playerId: p0.id, source: 'primary', method: 'chosen', skill: 'Fend' });
-    refused(await ana.act(ids.anaOrcs, { type: 'advance_skill', playerId: p0.id, source: 'primary', method: 'random' }), 400, `Needs ${ADVANCEMENT_COSTS[2].randomPrimary} SPP (has 1)`);
+    refused(await ana.act(ids.anaOrcs, { type: 'advance_skill', playerId: p0.id, source: 'primary', method: 'random' }), 400, `Needs ${ADVANCEMENT_COSTS[2].randomPrimary} SPP (has 0)`);
   });
 
   it('runs the characteristic roll and only allows the rolled options', async () => {
@@ -743,7 +745,17 @@ describe('8. SPP level-ups (Sevens + BB2025 progression)', () => {
   it('stops at the maximum number of advancements', async () => {
     const p1 = (await T()).team.players[1];
     await ana.ok('POST', `/teams/${ids.anaOrcs}/action`, { type: 'adjust', playerId: p1.id, spp: 500 });
-    for (let i = 1; i < 6; i++) await ana.ok('POST', `/teams/${ids.anaOrcs}/action`, { type: 'advance_skill', playerId: p1.id, source: 'primary', method: 'random' });
+    for (let i = 1; i < 6; i++) {
+      // A random Primary skill is rolled twice; the coach keeps one of the two
+      const rolled = (await ana.ok('POST', `/teams/${ids.anaOrcs}/action`, { type: 'advance_skill', playerId: p1.id, source: 'primary', method: 'random' })).team.players[1] as Player;
+      if (rolled.pendingRandomSkill) {
+        const [a, b] = rolled.pendingRandomSkill.options;
+        expect(a).not.toBe(b);
+        refused(await ana.act(ids.anaOrcs, { type: 'advance_skill', playerId: p1.id, source: 'primary', method: 'random' }), 400, 'Pick one of the two');
+        refused(await ana.act(ids.anaOrcs, { type: 'pick_random_skill', playerId: p1.id, skill: 'Made Up' }), 400, 'one of the two');
+        await ana.ok('POST', `/teams/${ids.anaOrcs}/action`, { type: 'pick_random_skill', playerId: p1.id, skill: b });
+      }
+    }
     const full = (await T()).team.players[1];
     expect(full.advancements).toHaveLength(6);
     expect(new Set(full.advancements.filter((a) => a.kind === 'skill').map((a: any) => a.skill)).size).toBe(full.advancements.filter((a) => a.kind === 'skill').length);
@@ -786,13 +798,12 @@ describe('9. Sevens advancement (Official Sevens)', () => {
     expect(a.players.every((p) => p.sppEarned === 0)).toBe(true); // no SPP in Sevens
     expect(a.sevensTokens).toHaveLength(1);
     expect(a.sevensTokens![0].eligible).not.toContain(A[5].id); // injured
-    expect(a.sevensTokens![0].eligible).not.toContain(A[6].id); // did not play
+    expect(a.sevensTokens![0].eligible).toContain(A[6].id); // sat it out, but was not removed as a Casualty: still eligible
     expect((await bob.team(ids.bobSevens)).team.sevensTokens).toHaveLength(1); // losers advance too
   });
 
   it('refuses Primary-route picks that break the rules', async () => {
     const act = (body: Record<string, unknown>) => ana.act(ids.anaSevens, body);
-    refused(await act({ type: 'sevens_primary', playerId: A[6].id, skills: ['Block', 'Wrestle', 'Fend'] }), 400, 'not eligible');
     refused(await act({ type: 'sevens_primary', playerId: A[5].id, skills: ['Block', 'Wrestle', 'Fend'] }), 400, 'not eligible');
     refused(await act({ type: 'sevens_primary', playerId: A[0].id, skills: ['Block', 'Wrestle'] }), 400, 'three skills');
     refused(await act({ type: 'sevens_primary', playerId: A[0].id, skills: ['Block', 'Block', 'Block'] }), 400, 'three different');
@@ -880,6 +891,20 @@ describe('9. Sevens advancement (Official Sevens)', () => {
 // ================================================================== 10. re-draft
 
 describe('10. Re-drafting between seasons', () => {
+  it('makes the off-season rolls first, and keeps them', async () => {
+    const t = (await ana.team(ids.anaSevens)).team;
+    const keep = t.players.filter((p) => p.status === 'active').map((p) => p.id);
+    // Players who gained skills may be called up to a full-size team (Sevens Emergency Call-ups)
+    refused(await ana.act(ids.anaSevens, { type: 'redraft', keep, rerolls: 0, apothecary: false, assistantCoaches: 0, cheerleaders: 0 }), 400, 'off-season rolls first');
+    refused(await bob.act(ids.anaSevens, { type: 'offseason_rolls' }), 403);
+    const r = await ana.ok('POST', `/teams/${ids.anaSevens}/action`, { type: 'offseason_rolls' });
+    const skilled = t.players.filter((p) => p.status === 'active' && p.advancements.length);
+    for (const p of skilled) expect(r.message).toContain(p.name);
+    expect(r.team.offseasonRolled).toBe(1);
+    // no second chance at the dice
+    refused(await ana.act(ids.anaSevens, { type: 'offseason_rolls' }), 400, 'nothing to roll');
+  });
+
   it('refuses a re-draft over budget or with nonsense numbers', async () => {
     const t = (await ana.team(ids.anaSevens)).team;
     const keep = t.players.filter((p) => p.status === 'active').map((p) => p.id);
@@ -887,23 +912,27 @@ describe('10. Re-drafting between seasons', () => {
     refused(await ana.act(ids.anaSevens, { type: 'redraft', keep, rerolls: -1, apothecary: false, assistantCoaches: 0, cheerleaders: 0 }), 400, 'Invalid value');
   });
 
-  it('starts a new season within the capped budget', async () => {
+  it('starts a new season within the capped budget, charging the agent\'s fee', async () => {
     const { team: t, rules } = await ana.team(ids.anaSevens);
     const active = t.players.filter((p) => p.status === 'active');
-    const keep = active.slice(0, 7);
+    const keep = active.slice(0, 6);
     const budget = redraftBudget(t, rules);
-    expect(budget).toBeLessThanOrEqual(750_000);
-    const cost = keep.reduce((s, p) => s + playerValue(t, p), 0) + 100_000;
+    // Sevens: 600k + treasury + 10k per win last season, at most 750k
+    expect(budget).toBe(Math.min(750_000, 600_000 + t.treasury + 10_000 * t.record.w));
+    const cost = keep.reduce((s, p) => s + playerValue(t, p) + 20_000, 0) + 100_000;
     const r = (await ana.ok('POST', `/teams/${ids.anaSevens}/action`, { type: 'redraft', keep: keep.map((p) => p.id), rerolls: 1, apothecary: false, assistantCoaches: 0, cheerleaders: 0 })).team as Team;
     expect(r.season).toBe(2);
     expect(r.record).toEqual({ w: 0, d: 0, l: 0 });
     expect(r.treasury).toBe(budget - cost);
     expect(r.sevensTokens).toEqual([]);
-    expect(r.players.filter((p) => p.status === 'active')).toHaveLength(7);
-    for (const p of active.slice(7)) expect(r.players.find((x) => x.id === p.id)!.status).toBe('retired');
+    expect(r.players.filter((p) => p.status === 'active')).toHaveLength(6);
+    for (const p of active.slice(6)) expect(r.players.find((x) => x.id === p.id)!.status).toBe('retired');
     // skills are kept
     expect(r.players.find((p) => p.id === keep[0].id)!.advancements.length).toBe(keep[0].advancements.length);
     expect((await ana.team(ids.anaSevens)).log[0].text).toMatch(/Re-drafted for season 2/);
+    // a player hired now joins in season 2: their first agent's fee comes after season 2
+    const hired = (await ana.ok('POST', `/teams/${ids.anaSevens}/action`, { type: 'hire', positionId: keep[0].positionId })).team as Team;
+    expect(hired.players.at(-1)!.joinedSeason).toBe(2);
   });
 });
 

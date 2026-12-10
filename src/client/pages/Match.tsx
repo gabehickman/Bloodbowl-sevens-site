@@ -8,7 +8,8 @@ import { POSTGAME, expensiveMistake } from '../../shared/config.ts';
 import type { Ruleset } from '../../shared/ruleset.ts';
 import { activePlayers, type TeamValue } from '../../shared/engine.ts';
 import {
-  ALL_INJURIES, computeWinnings, injuryOptions, sideScore, sppFor, validateReport, type MatchReport, type PlayerLine, type SideReport,
+  ALL_INJURIES, computeWinnings, finalScore, injuryOptions, mvpAllowance, sideScore, sppFor, teamAwards, validateReport,
+  type MatchReport, type PlayerLine, type SideReport,
 } from '../../shared/postgame.ts';
 import type { Team } from '../../shared/types.ts';
 import { TeamCrest, teamColors, type MatchSide, type MatchSummary } from '../components/Ui.tsx';
@@ -176,7 +177,7 @@ function ReportForm({ data, rules, initial, onSubmit, isAdmin }: {
   const setSide = (s: Side, side: SideReport) => setReport((r) => ({ ...r, [s]: side }));
   const options = injuryOptions(rules);
   const errors = useMemo(() => validateReport(data.homeTeam, data.awayTeam, report, rules), [report, data, rules]);
-  const score: [number, number] = [sideScore(report.home), sideScore(report.away)];
+  const score = finalScore(report);
   const winner: Side | null = report.conceded ? (report.conceded === 'home' ? 'away' : 'home') : score[0] > score[1] ? 'home' : score[1] > score[0] ? 'away' : null;
 
   const setFF = (s: Side, v: number) => {
@@ -189,14 +190,14 @@ function ReportForm({ data, rules, initial, onSubmit, isAdmin }: {
     <div className="stack">
       <section className="panel">
         <h2>1 · Fan attendance</h2>
-        <p className="muted" style={{ marginTop: 0 }}>Each team's Fan Factor = D6 + Dedicated Fans (rolled at kick-off). Fan attendance is the total, used for winnings.</p>
+        <p className="muted" style={{ marginTop: 0 }}>Each team's Fan Factor = D3 + Dedicated Fans (rolled before kick-off). Fan attendance is the total, used for winnings.</p>
         <div className="row">
           {(['home', 'away'] as const).map((s) => (
             <div key={s} className="field">
               <label>{teams[s].name} (fans {teams[s].dedicatedFans})</label>
               <div className="row" style={{ flexWrap: 'nowrap' }}>
                 <input className="num" type="number" min={0} value={fanFactor[s]} onChange={(e) => setFF(s, +e.target.value)} />
-                <button className="small" onClick={() => setFF(s, roll(6) + teams[s].dedicatedFans)}><IconDice size={14} /> Roll</button>
+                <button className="small" onClick={() => setFF(s, roll(3) + teams[s].dedicatedFans)}><IconDice size={14} /> Roll D3</button>
               </div>
             </div>
           ))}
@@ -208,7 +209,8 @@ function ReportForm({ data, rules, initial, onSubmit, isAdmin }: {
       </section>
 
       {(['home', 'away'] as const).map((s) => (
-        <SideForm key={s} team={teams[s]} side={report[s]} setSide={(v) => setSide(s, v)} rules={rules} options={options} title={`2${s === 'home' ? 'a' : 'b'} · ${teams[s].name}`} />
+        <SideForm key={s} team={teams[s]} side={report[s]} setSide={(v) => setSide(s, v)} rules={rules} options={options} title={`2${s === 'home' ? 'a' : 'b'} · ${teams[s].name}`}
+          mvpMax={mvpAllowance(report, s)} />
       ))}
 
       <section className="panel">
@@ -217,12 +219,23 @@ function ReportForm({ data, rules, initial, onSubmit, isAdmin }: {
           <div className="score">{score[0]} – {score[1]}</div>
           <div className="field">
             <label>Concession</label>
-            <select value={report.conceded ?? ''} onChange={(e) => setReport({ ...report, conceded: (e.target.value || null) as Side | null })}>
+            <select value={report.conceded ?? ''} onChange={(e) => {
+              const c = (e.target.value || null) as Side | null;
+              // the MVP rules change with a concession, so start the MVPs afresh
+              const noMvp = (sd: SideReport) => ({ ...sd, players: Object.fromEntries(Object.entries(sd.players).map(([k, v]) => [k, { ...v, mvp: false }])) });
+              setReport({ ...report, conceded: c, concededWithoutPenalty: c ? report.concededWithoutPenalty : false, home: noMvp(report.home), away: noMvp(report.away) });
+            }}>
               <option value="">No concession</option>
               <option value="home">{teams.home.name} conceded</option>
               <option value="away">{teams.away.name} conceded</option>
             </select>
           </div>
+          {report.conceded && (
+            <label className="row" style={{ margin: 0 }} title="Allowed when a team cannot put 3 players on the Line of Scrimmage">
+              <input type="checkbox" checked={!!report.concededWithoutPenalty} onChange={(e) => setReport({ ...report, concededWithoutPenalty: e.target.checked })} />
+              Without penalty (could not field 3 players)
+            </label>
+          )}
           {data.competitionFormat === 'knockout' && score[0] === score[1] && !report.conceded && (
             <div className="field">
               <label>Knockout: who advanced? (extra time / shoot-out)</label>
@@ -234,6 +247,13 @@ function ReportForm({ data, rules, initial, onSubmit, isAdmin }: {
             </div>
           )}
         </div>
+        {report.conceded && !report.concededWithoutPenalty && (
+          <p className="muted" style={{ fontSize: '0.9rem' }}>
+            Conceding: {teams[report.conceded].name} lose 2–0 (or by more if already behind), earn no winnings, lose the SPP earned
+            this game and D3 Dedicated Fans, and name no MVP; {teams[report.conceded === 'home' ? 'away' : 'home'].name} may name two MVPs.
+            Players on the conceding team with 3+ advancements roll a D6 and quit on 1–3 (rolled when the result is applied).
+          </p>
+        )}
         <div className="grid cols-2">
           {(['home', 'away'] as const).map((s) => (
             <PostGameSide key={s} s={s} team={teams[s]} report={report} setSide={(v) => setSide(s, v)} rules={rules}
@@ -257,23 +277,25 @@ function ReportForm({ data, rules, initial, onSubmit, isAdmin }: {
   );
 }
 
-function SideForm({ team, side, setSide, rules, options, title }: {
-  team: Team; side: SideReport; setSide: (s: SideReport) => void; rules: Ruleset; options: ReturnType<typeof injuryOptions>; title: string;
+function SideForm({ team, side, setSide, rules, options, title, mvpMax }: {
+  team: Team; side: SideReport; setSide: (s: SideReport) => void; rules: Ruleset; options: ReturnType<typeof injuryOptions>; title: string; mvpMax: number;
 }) {
   const roster = getRoster(team.rosterId)!;
   const players = activePlayers(team).sort((a, b) => a.number - b.number);
   const line = (pid: string) => side.players[pid] ?? {};
   const set = (pid: string, patch: Partial<PlayerLine>) => {
     let players2 = { ...side.players, [pid]: { ...line(pid), ...patch } };
-    if (patch.mvp) players2 = Object.fromEntries(Object.entries(players2).map(([k, v]) => [k, { ...v, mvp: k === pid }]));
+    if (patch.mvp && mvpMax <= 1) players2 = Object.fromEntries(Object.entries(players2).map(([k, v]) => [k, { ...v, mvp: k === pid }]));
     setSide({ ...side, players: players2 });
   };
   const playing = players.filter((p) => line(p.id).played !== false && !p.missNextGame);
   const randomMvp = () => {
-    if (!playing.length) return;
-    const pick = playing[Math.floor(Math.random() * playing.length)];
+    const open = playing.filter((p) => !line(p.id).mvp);
+    if (!open.length || !mvpMax) return;
+    const pick = open[Math.floor(Math.random() * open.length)];
     set(pick.id, { mvp: true });
   };
+  const awards = teamAwards(team.rosterId, rules.sppAwards);
   const sppMode = rules.progression === 'spp';
   const num = (pid: string, k: 'td' | 'cas' | 'cmp' | 'int' | 'ttm' | 'kills') => (
     <input className="num" type="number" min={0} max={20} value={line(pid)[k] ?? 0}
@@ -306,13 +328,17 @@ function SideForm({ team, side, setSide, rules, options, title }: {
                     <>
                       <td className="c">{num(p.id, 'td')}</td><td className="c">{num(p.id, 'cas')}</td><td className="c">{num(p.id, 'kills')}</td>
                       <td className="c">{num(p.id, 'cmp')}</td><td className="c">{num(p.id, 'int')}</td><td className="c">{num(p.id, 'ttm')}</td>
-                      <td className="c"><input type="radio" name={`mvp-${team.name}`} checked={!!l.mvp} onChange={() => set(p.id, { mvp: true })} /></td>
+                      <td className="c">
+                        {mvpMax > 1
+                          ? <input type="checkbox" checked={!!l.mvp} onChange={(e) => set(p.id, { mvp: e.target.checked })} aria-label="MVP" />
+                          : <input type="radio" name={`mvp-${team.name}`} checked={!!l.mvp} disabled={mvpMax === 0} onChange={() => set(p.id, { mvp: true })} aria-label="MVP" />}
+                      </td>
                       <td>
                         <select value={l.injury ?? 'none'} onChange={(e) => set(p.id, { injury: e.target.value as PlayerLine['injury'] })} style={{ minWidth: 120 }}>
                           {options.map((o) => <option key={o.code} value={o.code} title={o.help}>{o.label}</option>)}
                         </select>
                       </td>
-                      {sppMode && <td className="c"><strong>{sppFor(l, rules.sppAwards) || ''}</strong></td>}
+                      {sppMode && <td className="c"><strong>{sppFor(l, awards) || ''}</strong></td>}
                     </>
                   ) : <td colSpan={sppMode ? 9 : 8} className="muted">{mng ? 'Missing this game' : 'Did not play'}</td>}
                 </tr>
@@ -322,7 +348,8 @@ function SideForm({ team, side, setSide, rules, options, title }: {
         </table>
       </div>
       <div className="row" style={{ marginTop: '0.6rem' }}>
-        <button className="small" onClick={randomMvp}><IconDice size={14} /> Random MVP</button>
+        <button className="small" onClick={randomMvp} disabled={!mvpMax}><IconDice size={14} /> Random MVP{mvpMax > 1 ? ` (up to ${mvpMax})` : ''}</button>
+        {awards !== rules.sppAwards && sppMode && <small className="muted">Brawlin' Brutes: {awards.td} SPP a touchdown, {awards.cas} a casualty.</small>}
         <label className="row" style={{ margin: 0 }}>Other casualties caused (crowd, fouls…) <input className="num" type="number" min={0} value={side.otherCas ?? 0} onChange={(e) => setSide({ ...side, otherCas: Math.max(0, +e.target.value) })} /></label>
         <label className="row" style={{ margin: 0 }}>Journeymen used <input className="num" type="number" min={0} max={7} value={side.journeymen ?? 0} onChange={(e) => setSide({ ...side, journeymen: Math.max(0, +e.target.value) })} /></label>
       </div>
@@ -336,20 +363,25 @@ function PostGameSide({ s, team, report, setSide, rules, result }: {
 }) {
   const side = report[s];
   const winnings = computeWinnings(report, s, rules);
-  const mistakesApply = rules.expensiveMistakes && team.treasury >= POSTGAME.expensiveMistakesThreshold;
+  // Expensive Mistakes is judged on the treasury at that step: after this game's winnings.
+  const treasury = team.treasury + winnings;
+  const mistakesApply = rules.expensiveMistakes && treasury >= POSTGAME.expensiveMistakesThreshold;
+  const conceding = report.conceded === s && !report.concededWithoutPenalty;
   const fansChange =
     side.fansRoll == null ? null
+      : conceding ? `−${Math.min(side.fansRoll, team.dedicatedFans - 1)}`
       : result === 'W' && side.fansRoll >= team.dedicatedFans ? '+1'
       : result === 'L' && side.fansRoll < team.dedicatedFans ? '−1' : 'no change';
 
   const rollMistakes = () => {
     const d6 = roll(6);
-    const res = expensiveMistake(team.treasury, d6);
+    const res = expensiveMistake(treasury, d6);
     let loss = 0;
     let label: string = res;
     if (res === 'Minor Incident') { const d3 = roll(3); loss = d3 * 10_000; label = `Minor Incident (D3=${d3})`; }
-    if (res === 'Major Incident') { loss = Math.floor(team.treasury / 2 / 5_000) * 5_000; }
-    if (res === 'Catastrophe') { const d = rollDice(2, 6); const keep = (d[0] + d[1]) * 10_000; loss = Math.max(0, team.treasury - keep); label = `Catastrophe (2D6=${d[0] + d[1]})`; }
+    // "lose half the gold in your Treasury, rounding down to the nearest 5,000": what is left is rounded down
+    if (res === 'Major Incident') { loss = treasury - Math.floor(treasury / 2 / 5_000) * 5_000; }
+    if (res === 'Catastrophe') { const d = rollDice(2, 6); const keep = (d[0] + d[1]) * 10_000; loss = Math.max(0, treasury - keep); label = `Catastrophe (2D6=${d[0] + d[1]})`; }
     setSide({ ...side, mistakesRoll: d6, mistakesLoss: loss, mistakesLabel: `${label}, rolled ${d6}` });
   };
 
@@ -366,15 +398,15 @@ function PostGameSide({ s, team, report, setSide, rules, result }: {
         </small>
       </div>
       {rules.dedicatedFansChange && <div className="row" style={{ marginTop: '0.4rem' }}>
-        <span>Dedicated Fans ({team.dedicatedFans}) roll:</span>
-        <input className="num" type="number" min={1} max={6} value={side.fansRoll ?? ''} onChange={(e) => setSide({ ...side, fansRoll: e.target.value ? +e.target.value : null })} />
-        <button className="small" onClick={() => setSide({ ...side, fansRoll: roll(6) })} aria-label="Roll D6"><IconDice size={14} /></button>
+        <span>Dedicated Fans ({team.dedicatedFans}) {conceding ? 'lost (D3)' : 'roll'}:</span>
+        <input className="num" type="number" min={1} max={conceding ? 3 : 6} value={side.fansRoll ?? ''} onChange={(e) => setSide({ ...side, fansRoll: e.target.value ? +e.target.value : null })} />
+        <button className="small" onClick={() => setSide({ ...side, fansRoll: roll(conceding ? 3 : 6) })} aria-label={conceding ? 'Roll D3' : 'Roll D6'}><IconDice size={14} /></button>
         {fansChange && <span className="badge">{fansChange}</span>}
-        {result === 'D' && <small className="muted">draws don't change fans</small>}
+        {result === 'D' && !conceding && <small className="muted">draws don't change fans</small>}
       </div>}
       {mistakesApply ? (
         <div className="row" style={{ marginTop: '0.4rem' }}>
-          <span>Expensive Mistakes (treasury {gp(team.treasury)}):</span>
+          <span>Expensive Mistakes (treasury after winnings {gp(treasury)}):</span>
           <button className="small" onClick={rollMistakes}><IconDice size={14} /> Roll</button>
           {side.mistakesLabel && <span className="badge red">{side.mistakesLabel}: −{gp(side.mistakesLoss ?? 0)}</span>}
         </div>

@@ -80,6 +80,8 @@ export function playerProfile(team: Team, player: Player): PlayerProfile {
   const delta: Record<StatKey, number> = { MA: 0, ST: 0, AG: 0, PA: 0, AV: 0 };
   for (const a of player.advancements) if (a.kind === 'stat') delta[a.stat]++;
   for (const i of player.injuries) if (i.kind === 'stat' && i.stat) delta[i.stat]--;
+  // Sevens: "Your Veteran immediately reduces their MA by 1" (Spike! 22)
+  if (team.veteranId === player.id) delta.MA--;
   const n = player.advancements.length;
   return {
     ma: Math.max(1, pos.ma + delta.MA),
@@ -112,10 +114,13 @@ export interface TeamValue { tv: number; ctv: number; players: number; rerolls: 
 export function teamValue(team: Team, rules: Ruleset = DEFAULT_RULESET): TeamValue {
   let players = 0;
   let unavailable = 0;
+  // Low Cost Linemen: a Lineman's hiring fee counts as 0 in Current Team Value (it still counts in TV).
+  const lowCost = !!getRoster(team.rosterId)?.specialRules?.includes('Low Cost Linemen');
   for (const p of activePlayers(team)) {
     const v = playerValue(team, p);
     players += v;
     if (p.missNextGame) unavailable += v;
+    else if (lowCost && isLinemanType(positionFor(team, p))) unavailable += positionFor(team, p).cost;
   }
   const rerolls = team.rerolls * rerollValue(team, rules);
   const staff =
@@ -203,6 +208,7 @@ function newPlayer(team: Team, positionId: string, name: string | undefined, num
     status: 'active',
     career: emptyCareer(),
     hiredCost: cost,
+    joinedSeason: team.season ?? 1,
   };
 }
 
@@ -311,11 +317,35 @@ export function statCanImprove(team: Team, player: Player, stat: StatKey): boole
   }
 }
 
-/** Re-draft budget for a new season (Sevens: 600k + treasury, capped at 750k). */
-export function redraftBudget(team: Team, rules: Ruleset = DEFAULT_RULESET) {
-  const total = rules.redraftBase + team.treasury;
-  return rules.redraftCap == null ? total : Math.min(total, rules.redraftCap);
+export interface RedraftBudget { base: number; treasury: number; bonus: number; uncapped: number; cap: number | null; total: number }
+
+/**
+ * Re-draft budget for a new season: base + treasury + bonuses for last season's games, capped.
+ * Sevens: 600k + treasury + 10k per win, at most 750k. Core: 1,000k + treasury + 20k per game,
+ * 20k per win and 10k per draw, at most 1,300k (recommended).
+ */
+export function redraftBreakdown(team: Team, rules: Ruleset = DEFAULT_RULESET): RedraftBudget {
+  const { w, d, l } = team.record;
+  const bonus = (w + d + l) * (rules.redraftPerGame ?? 0) + w * (rules.redraftPerWin ?? 0) + d * (rules.redraftPerDraw ?? 0);
+  const uncapped = rules.redraftBase + team.treasury + bonus;
+  const total = rules.redraftCap == null ? uncapped : Math.min(uncapped, rules.redraftCap);
+  return { base: rules.redraftBase, treasury: team.treasury, bonus, uncapped, cap: rules.redraftCap, total };
 }
+export const redraftBudget = (team: Team, rules: Ruleset = DEFAULT_RULESET) => redraftBreakdown(team, rules).total;
+
+/** Seasons a player has already played for this team (the agent's fee is charged per season). */
+export const seasonsPlayed = (team: Team, p: Player) => Math.max(1, (team.season ?? 1) - (p.joinedSeason ?? 1) + 1);
+/** Price to keep a player at re-draft: Current Value plus the agent's fee for each season played. */
+export const rehireCost = (team: Team, p: Player, rules: Ruleset = DEFAULT_RULESET) =>
+  playerValue(team, p) + (rules.agentFee ?? 0) * seasonsPlayed(team, p);
+/** Sevens Emergency Call-ups: players who gained skills may be called up to a full-size team at re-draft. */
+export const callUpCandidates = (team: Team, rules: Ruleset = DEFAULT_RULESET) =>
+  rules.progression === 'sevens' ? activePlayers(team).filter((p) => p.advancements.some((a) => a.kind === 'skill')) : [];
+const nigglingPlayers = (team: Team, rules: Ruleset) =>
+  rules.injuries === 'core' ? activePlayers(team).filter((p) => p.injuries.some((i) => i.kind === 'niggling')) : [];
+/** Rolls that must be made (and saved) before a re-draft: Emergency Call-ups (Sevens), Niggling recovery (core). */
+export const offseasonRollsDue = (team: Team, rules: Ruleset = DEFAULT_RULESET) =>
+  team.offseasonRolled !== (team.season ?? 1) && (callUpCandidates(team, rules).length > 0 || nigglingPlayers(team, rules).length > 0);
 
 // ---------------------------------------------------------------- team actions
 
@@ -326,10 +356,11 @@ export type TeamAction =
   | { type: 'fire'; playerId: string }
   | { type: 'buy_reroll' }
   | { type: 'buy_staff'; staff: Staff }
-  | { type: 'drop_staff'; staff: Staff | 'rerolls' }
+  | { type: 'drop_staff'; staff: Staff }
   | { type: 'set_veteran'; playerId: string }
   // SPP mode
   | { type: 'advance_skill'; playerId: string; source: SkillSource; method: 'random' | 'chosen'; skill?: string; viaCharacteristic?: boolean }
+  | { type: 'pick_random_skill'; playerId: string; skill: string }
   | { type: 'roll_characteristic'; playerId: string }
   | { type: 'take_characteristic'; playerId: string; stat: StatKey }
   // Sevens mode
@@ -344,6 +375,7 @@ export type TeamAction =
   | { type: 'rename_team'; name: string }
   | { type: 'set_colors'; primary: string; secondary: string }
   | { type: 'notes'; notes: string }
+  | { type: 'offseason_rolls' }
   | { type: 'redraft'; keep: string[]; rerolls: number; apothecary: boolean; assistantCoaches: number; cheerleaders: number }
   | { type: 'retire_team' }
   | {
@@ -363,7 +395,7 @@ export type TeamAction =
 
 export interface ActionResult { team: Team; message: string }
 
-const SPP_ONLY = new Set(['advance_skill', 'roll_characteristic', 'take_characteristic']);
+const SPP_ONLY = new Set(['advance_skill', 'pick_random_skill', 'roll_characteristic', 'take_characteristic']);
 
 export function applyTeamAction(
   input: Team,
@@ -435,6 +467,11 @@ export function applyTeamAction(
       if (!rules.allowFiring) throw new RuleError(`Players cannot be released under "${rules.name}". Ask the commissioner.`);
       const p = findPlayer(action.playerId);
       if (p.status !== 'active') throw new RuleError('Player is not on the active roster.');
+      // Core rules: a player may not be fired if it would leave fewer than a full team available for the next game.
+      const available = activePlayers(team).filter((x) => !x.missNextGame).length;
+      if (!p.missNextGame && available - 1 < rules.playersOnPitch) {
+        throw new RuleError(`Releasing ${p.name} would leave fewer than ${rules.playersOnPitch} players for the next game.`);
+      }
       p.status = 'retired';
       return { team, message: `Released #${p.number} ${p.name}.` };
     }
@@ -471,6 +508,8 @@ export function applyTeamAction(
     }
     case 'drop_staff': {
       if (!rules.allowFiring) throw new RuleError(`Staff cannot be released under "${rules.name}".`);
+      // Team re-rolls can never be removed between games, only left out at a re-draft.
+      if (!['apothecary', 'assistantCoaches', 'cheerleaders'].includes(action.staff)) throw new RuleError('Team re-rolls cannot be removed (only at a re-draft).');
       if (action.staff === 'apothecary') {
         if (!team.apothecary) throw new RuleError('No Apothecary to release.');
         team.apothecary = false;
@@ -478,7 +517,7 @@ export function applyTeamAction(
         if (team[action.staff] <= 0) throw new RuleError('Nothing to remove.');
         team[action.staff] -= 1;
       }
-      return { team, message: `Removed ${action.staff === 'rerolls' ? 'a team re-roll' : action.staff} (no refund).` };
+      return { team, message: `Removed ${action.staff === 'apothecary' ? 'the Apothecary' : action.staff === 'assistantCoaches' ? 'an Assistant Coach' : 'a Cheerleader'} (no refund).` };
     }
 
     // ------------------------------------------------ SPP mode
@@ -486,6 +525,7 @@ export function applyTeamAction(
       const p = findPlayer(action.playerId);
       if (p.status !== 'active') throw new RuleError('Only active players can advance.');
       if (p.pendingCharacteristic && !action.viaCharacteristic) throw new RuleError('Finish the characteristic improvement first.');
+      if (p.pendingRandomSkill) throw new RuleError('Pick one of the two rolled skills first.');
       if (action.viaCharacteristic && !p.pendingCharacteristic) throw new RuleError('No characteristic improvement pending.');
       if (action.viaCharacteristic && action.method !== 'chosen') throw new RuleError('Only a chosen skill can replace a characteristic.');
       if (action.source === 'secondary' && action.method === 'random') throw new RuleError('Secondary skills must be chosen.');
@@ -495,7 +535,19 @@ export function applyTeamAction(
       if (!action.viaCharacteristic && sppAvailable(p) < spp) throw new RuleError(`Needs ${spp} SPP (has ${sppAvailable(p)}).`);
       const pool = eligibleSkills(team, p, action.source, { banned: rules.bannedSkills });
       if (!pool.length) throw new RuleError('No skills left to take from those categories.');
-      const skillDef = action.method === 'random' ? pool[Math.floor(rng() * pool.length)] : pool.find((s) => s.name === action.skill);
+      if (action.method === 'random') {
+        // Roll twice and choose one of the two (the same skill twice means that skill).
+        const a = pool[Math.floor(rng() * pool.length)];
+        const b = pool[Math.floor(rng() * pool.length)];
+        p.sppSpent += spp;
+        if (a === b) {
+          p.advancements.push({ kind: 'skill', skill: a.name, category: a.category, source: 'primary', method: 'random', spp, value: skillValue(a.name, 'primary') });
+          return { team, message: `#${p.number} ${p.name} rolled ${a.name} twice and gained it (random primary, ${spp} SPP).` };
+        }
+        p.pendingRandomSkill = { options: [a.name, b.name], spp };
+        return { team, message: `#${p.number} ${p.name} rolled ${a.name} and ${b.name} (random primary, ${spp} SPP spent): choose one.` };
+      }
+      const skillDef = pool.find((s) => s.name === action.skill);
       if (!skillDef) throw new RuleError(`${action.skill ?? 'That skill'} is not available to this player as a ${action.source} skill.`);
       const adv: Advancement = {
         kind: 'skill', skill: skillDef.name, category: skillDef.category, source: action.source, method: action.method,
@@ -506,10 +558,22 @@ export function applyTeamAction(
       delete p.pendingCharacteristic;
       return { team, message: `#${p.number} ${p.name} gained ${skillDef.name} (${action.method} ${action.source}, ${spp} SPP, +${k(adv.value)} value).` };
     }
+    case 'pick_random_skill': {
+      const p = findPlayer(action.playerId);
+      const pending = p.pendingRandomSkill;
+      if (!pending) throw new RuleError('No random skill roll is waiting for this player.');
+      if (!pending.options.includes(action.skill)) throw new RuleError('Pick one of the two rolled skills.');
+      const def = SKILLS.find((s) => s.name === action.skill)!;
+      const value = skillValue(def.name, 'primary');
+      p.advancements.push({ kind: 'skill', skill: def.name, category: def.category, source: 'primary', method: 'random', spp: pending.spp, value });
+      delete p.pendingRandomSkill;
+      return { team, message: `#${p.number} ${p.name} gained ${def.name} (random primary, ${pending.spp} SPP, +${k(value)} value).` };
+    }
     case 'roll_characteristic': {
       const p = findPlayer(action.playerId);
       if (p.status !== 'active') throw new RuleError('Only active players can advance.');
       if (p.pendingCharacteristic) throw new RuleError('Already rolled — choose the result.');
+      if (p.pendingRandomSkill) throw new RuleError('Pick one of the two rolled skills first.');
       const spp = advancementCost(p, 'characteristic', rules);
       if (spp == null) throw new RuleError('This player has reached the maximum number of advancements.');
       if (sppAvailable(p) < spp) throw new RuleError(`Needs ${spp} SPP (has ${sppAvailable(p)}).`);
@@ -536,7 +600,7 @@ export function applyTeamAction(
       const t = token();
       if (t.secondaryPlayerId) throw new RuleError('You already started the Secondary route for this advancement.');
       const p = findPlayer(action.playerId);
-      if (p.status !== 'active' || !t.eligible.includes(p.id)) throw new RuleError('That player is not eligible (must have played and not ended the game as a Casualty).');
+      if (p.status !== 'active' || !t.eligible.includes(p.id)) throw new RuleError('That player is not eligible (they were removed as a Casualty in that game).');
       if (atMaxAdvancements(p)) throw new RuleError(`#${p.number} ${p.name} has reached the maximum of ${rules.maxAdvancements} advancements.`);
       const names = action.skills ?? [];
       if (names.length !== 3) throw new RuleError('Name three skills: yours, your opponent\'s, and your second.');
@@ -628,14 +692,36 @@ export function applyTeamAction(
       team.notes = String(action.notes ?? '').slice(0, 4000);
       return { team, message: '' };
     }
+    case 'offseason_rolls': {
+      if (!offseasonRollsDue(team, rules)) throw new RuleError('There is nothing to roll for before this re-draft.');
+      const notes: string[] = [];
+      // Sevens Emergency Call-ups: each player who gained a skill leaves for a full-size team on a 1.
+      for (const p of callUpCandidates(team, rules)) {
+        const roll = die(6);
+        if (roll === 1) { p.status = 'retired'; notes.push(`#${p.number} ${p.name} was called up to a full-size team (rolled 1).`); }
+        else notes.push(`#${p.number} ${p.name} stays (rolled ${roll}).`);
+      }
+      // Core Rest & Relaxation: each Niggling Injury heals on 4+ (+1 with an Apothecary).
+      for (const p of nigglingPlayers(team, rules)) {
+        p.injuries = p.injuries.filter((inj) => {
+          if (inj.kind !== 'niggling') return true;
+          const roll = die(6) + (team.apothecary ? 1 : 0);
+          notes.push(`#${p.number} ${p.name}: Niggling Injury ${roll >= 4 ? 'healed' : 'remains'} (rolled ${roll}).`);
+          return roll < 4;
+        });
+      }
+      team.offseasonRolled = team.season ?? 1;
+      return { team, message: `Off-season rolls: ${notes.join(' ')}` };
+    }
     case 'redraft': {
       const budget = redraftBudget(team, rules);
       const keep = new Set(action.keep ?? []);
-      const kept = activePlayers(team).filter((p) => keep.has(p.id));
       for (const [key, v] of Object.entries({ rerolls: action.rerolls, assistantCoaches: action.assistantCoaches, cheerleaders: action.cheerleaders })) {
         if (!Number.isInteger(v) || v < 0) throw new RuleError(`Invalid value for ${key}.`);
       }
-      const playersCost = kept.reduce((s, p) => s + playerValue(team, p), 0);
+      if (offseasonRollsDue(team, rules)) throw new RuleError('Make the off-season rolls first (Emergency Call-ups / injury recovery).');
+      const kept = activePlayers(team).filter((p) => keep.has(p.id));
+      const playersCost = kept.reduce((s, p) => s + rehireCost(team, p, rules), 0);
       const staffCost =
         action.rerolls * rerollDraftCost(team.rosterId, rules) +
         (action.apothecary ? rules.apothecaryCost : 0) +
@@ -701,7 +787,7 @@ export { STATS };
 /** Can this player buy at least one advancement right now (SPP), or is a choice waiting? */
 export function canLevelUp(player: Player, rules: Ruleset = DEFAULT_RULESET): boolean {
   if (player.status !== 'active' || rules.progression !== 'spp') return false;
-  if (player.pendingCharacteristic) return true;
+  if (player.pendingCharacteristic || player.pendingRandomSkill) return true;
   const cost = advancementCost(player, 'randomPrimary', rules);
   return cost != null && sppAvailable(player) >= cost;
 }

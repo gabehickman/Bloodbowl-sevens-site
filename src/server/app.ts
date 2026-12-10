@@ -8,7 +8,7 @@ import type { Team } from '../shared/types.ts';
 import {
   RuleError, buildNewTeam, applyTeamAction, teamValue, pendingAdvancements, type TeamAction, type NewTeamRequest,
 } from '../shared/engine.ts';
-import { applyMatch, sideScore, sppFor, validateReport, type MatchReport } from '../shared/postgame.ts';
+import { applyMatch, finalScore, sppFor, teamAwards, validateReport, type MatchReport } from '../shared/postgame.ts';
 import { DEFAULT_RULESET, PRESETS, PRESET_IDS, sanitizeRuleset, type PresetId, type Ruleset, type RulesetData } from '../shared/ruleset.ts';
 import {
   DEFAULT_SETTINGS, knockoutFirstRound, teamsPerCoachLimit, cleanSettings, roundRobin, standings, type CompetitionFormat, type CompetitionSettings, type ResultRow,
@@ -169,7 +169,8 @@ export function createApp(db: DB, opts: AppOptions = {}) {
           const key = `${teamId}:${pid}`;
           const r = acc.get(key) ?? { teamId, teamName: row.name, playerId: pid, name: p.name, number: p.number, td: 0, cas: 0, cmp: 0, int: 0, mvp: 0, kills: 0, spp: 0 };
           r.td += line.td ?? 0; r.cas += line.cas ?? 0; r.cmp += line.cmp ?? 0; r.int += line.int ?? 0; r.kills += line.kills ?? 0; r.mvp += line.mvp ? 1 : 0;
-          r.spp += sppFor(line, rules.sppAwards);
+          const conceded = report.conceded === (teamId === m.home_team_id ? 'home' : 'away') && !report.concededWithoutPenalty;
+          if (!conceded) r.spp += sppFor(line, teamAwards(row.roster_id, rules.sppAwards));
           acc.set(key, r);
         }
       }
@@ -731,7 +732,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     const status = getMatch(m.id)!.status;
     quietly(() => {
       if (status === 'confirmed') notify.resultConfirmed(m.id, req.coach!.id);
-      else notify.resultSubmitted(m.id, req.coach!.id, [sideScore(report.home), sideScore(report.away)]);
+      else notify.resultSubmitted(m.id, req.coach!.id, finalScore(report));
     });
     res.json({ ok: true, status });
   }));

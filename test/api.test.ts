@@ -130,13 +130,15 @@ describe('league flow', () => {
     expect(comp.standings[0].teamId).toBe(homeId);
     expect(comp.standings[0].points).toBe(3);
     const ht = (await ana.call('GET', `/teams/${homeId}`)).data.team as Team;
-    expect(ht.players[0].sppEarned).toBe(10);
+    // 2 TD + MVP: 10 SPP, or 8 for Orcs (Brawlin' Brutes: 2 SPP a touchdown)
+    const spp = home.rosterId === 'orc' ? 8 : 10;
+    expect(ht.players[0].sppEarned).toBe(spp);
     expect(ht.record.w).toBe(1);
     expect(ht.treasury).toBe(home.treasury + (3 + 2 + 1) * 10_000);
     expect(comp.leaders.td[0].td).toBe(2);
-    expect(comp.leaders.spp[0].spp).toBe(10);
+    expect(comp.leaders.spp[0].spp).toBe(spp);
     const summary = (await ana.call('GET', `/teams/${homeId}`)).data.summary;
-    expect(summary.pending).toBe(1); // player with 10 SPP can level up
+    expect(summary.pending).toBe(1); // that player can level up
     expect(summary.rulesetName).toBe('Sevens + BB2025 progression');
   });
 
@@ -147,7 +149,13 @@ describe('league flow', () => {
     const t = (await owner.call('GET', `/teams/${homeId}`)).data.team as Team;
     const r = await owner.call('POST', `/teams/${homeId}/action`, { type: 'advance_skill', playerId: t.players[0].id, source: 'primary', method: 'random' });
     expect(r.status).toBe(200);
-    expect(r.data.team.players[0].advancements).toHaveLength(1);
+    const rolled = r.data.team.players[0];
+    if (rolled.pendingRandomSkill) {
+      // two different skills were rolled: keep one
+      expect(r.data.team.players[0].advancements).toHaveLength(0);
+      const pick = await owner.call('POST', `/teams/${homeId}/action`, { type: 'pick_random_skill', playerId: rolled.id, skill: rolled.pendingRandomSkill.options[1] });
+      expect(pick.data.team.players[0].advancements).toMatchObject([{ skill: rolled.pendingRandomSkill.options[1], method: 'random' }]);
+    } else expect(rolled.advancements).toHaveLength(1);
     // revert now blocked because the team changed after the result
     expect((await ana.call('POST', `/matches/${matchId}/revert`)).status).toBe(409);
     await ana.call('POST', `/teams/${homeId}/action`, { type: 'adjust', playerId: t.players[0].id, removeLastAdvancement: true });

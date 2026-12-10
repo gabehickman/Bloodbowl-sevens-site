@@ -293,7 +293,8 @@ export function RulesetPage() {
           ['Winnings unit', gp(r.winningsPerUnit)],
           ['Expensive Mistakes', r.expensiveMistakes ? 'on' : 'off'],
           ['Releasing players & staff', r.allowFiring ? 'allowed' : 'not allowed'],
-          ['Re-draft budget', `${gp(r.redraftBase)} + treasury${r.redraftCap != null ? `, max ${gp(r.redraftCap)}` : ''}`],
+          ['Re-draft budget', `${gp(r.redraftBase)} + treasury${r.redraftPerGame ? ` + ${gp(r.redraftPerGame)}/game` : ''}${r.redraftPerWin ? ` + ${gp(r.redraftPerWin)}/win` : ''}${r.redraftPerDraw ? ` + ${gp(r.redraftPerDraw)}/draw` : ''}${r.redraftCap != null ? `, max ${gp(r.redraftCap)}` : ''}`],
+          ['Agent\'s fee', `${gp(r.agentFee)} per season played, to keep a player at a re-draft`],
         ]}>
           <div style={{ gridColumn: '1 / -1' }}>
             <Field label="Injury table">
@@ -306,6 +307,10 @@ export function RulesetPage() {
           <Field label="Winnings unit (k)"><Money value={draft.winningsPerUnit} onChange={(v) => set('winningsPerUnit', v)} /></Field>
           <Field label="Re-draft base (k)"><Money value={draft.redraftBase} onChange={(v) => set('redraftBase', v)} /></Field>
           <Field label="Re-draft cap (k)" hint="blank = no cap"><Money value={draft.redraftCap} allowBlank onChange={(v) => set('redraftCap', v)} /></Field>
+          <Field label="Re-draft bonus per game (k)"><Money value={draft.redraftPerGame} onChange={(v) => set('redraftPerGame', v)} /></Field>
+          <Field label="Re-draft bonus per win (k)"><Money value={draft.redraftPerWin} onChange={(v) => set('redraftPerWin', v)} /></Field>
+          <Field label="Re-draft bonus per draw (k)"><Money value={draft.redraftPerDraw} onChange={(v) => set('redraftPerDraw', v)} /></Field>
+          <Field label="Agent's fee per season (k)" hint="to keep a player at a re-draft"><Money value={draft.agentFee} onChange={(v) => set('agentFee', v)} /></Field>
           <Toggle label="Expensive Mistakes" value={draft.expensiveMistakes} onChange={(v) => set('expensiveMistakes', v)} />
           <Toggle label="Allow releasing players & staff" value={draft.allowFiring} onChange={(v) => set('allowFiring', v)} />
         </Section>

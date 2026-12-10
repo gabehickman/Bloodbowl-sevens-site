@@ -55,7 +55,7 @@
    "name": "Kick",
    "category": "G",
    "elite": false,
-   "summary": "When kicking off, the kicker may halve the scatter distance, giving more accurate kick placement."
+   "summary": "When this player kicks off, the Deviation may be D3 squares instead of D6."
   },
   {
    "name": "Pro",
@@ -68,8 +68,8 @@
    "name": "Steady Footing",
    "category": "G",
    "elite": false,
-   "summary": "When the player would be Knocked Down or Fall Over after being pushed, a roll of 6 lets them remain standing instead.",
-   "notes": "New in BB2025. May 2026 FAQ: only triggers if pushed back. December 2026 FAQ: now works only during this player's own activation (exact wording unverified)."
+   "summary": "During this player's own activation, when they would be Knocked Down or Fall Over, roll a D6: on a 6 they stay Standing, no Turnover is caused and the activation continues.",
+   "notes": "New in BB2025. Errata in the GW Designer's Commentary dated November 2026 (published 9 Dec 2026): only works during this player's own activation."
   },
   {
    "name": "Strip Ball",
@@ -112,13 +112,13 @@
    "name": "Defensive",
    "category": "A",
    "elite": false,
-   "summary": "During the opponent's turn, opposing players Marked by this player cannot use Guard."
+   "summary": "During the opponent's Turns, opposing players Marked by this player cannot use Guard or Put the Boot In."
   },
   {
    "name": "Diving Catch",
    "category": "A",
    "elite": false,
-   "summary": "Can attempt to catch an accurate pass or hand-off landing in an adjacent square, and gets +1 to catch accurate passes."
+   "summary": "May attempt to Catch a ball that lands in its Tackle Zone from a Pass, Throw-in or Kick-off (not a Bounce), and gets +1 to Catch a Pass when in the target square."
   },
   {
    "name": "Diving Tackle",
@@ -136,7 +136,7 @@
    "name": "Hit and Run",
    "category": "A",
    "elite": false,
-   "summary": "After resolving a Block, if still standing the player may move one free square ignoring tackle zones, ending unmarked.",
+   "summary": "After a Block Action or Stab Special Action, if still Standing, may move one free square ignoring Tackle Zones, ending not Marked by/Marking any opponent.",
    "notes": "New in BB2025. Cannot be taken with Frenzy."
   },
   {
@@ -192,20 +192,20 @@
    "name": "Break Tackle",
    "category": "S",
    "elite": false,
-   "summary": "Once per activation, may use Strength instead of Agility for a dodge roll."
+   "summary": "Once per Turn, when Dodging, may add +1 to the Agility Test (ST 3 or less), +2 (ST 4) or +3 (ST 5 or more)."
   },
   {
    "name": "Bullseye",
    "category": "S",
    "elite": false,
-   "summary": "Improves the accuracy of Throw Team-mate for a Big Guy, reducing scatter of the thrown player on a Superb throw.",
-   "notes": "New in BB2025 (Strength). December 2026 FAQ tweaked it; sources disagree on the new wording (re-roll one scatter die / scatter reduced), so check official text."
+   "summary": "When this player performs a Throw Team-mate Action they may re-roll up to one Scatter; on a Superb Throw the thrown player Scatters (2) instead of (3). Requires Throw Team-mate or Kick Team-mate.",
+   "notes": "New in BB2025 (Strength). Reworded by the Dec 2026 errata."
   },
   {
    "name": "Grab",
    "category": "S",
    "elite": false,
-   "summary": "When this player pushes an opponent back with a Block, they choose any empty adjacent square for the push.",
+   "summary": "When this player declares a Block Action and pushes the target back, may choose any unoccupied square adjacent to the target; opponents cannot use Sidestep against this player's Blocks.",
    "notes": "Cannot be combined with Frenzy."
   },
   {
@@ -230,7 +230,7 @@
    "name": "Multiple Block",
    "category": "S",
    "elite": false,
-   "summary": "Can block two adjacent opponents at once, each target getting +2 ST.",
+   "summary": "When declaring a Block Action, may block two different Marked opponents at once with own ST reduced by 2; cannot Follow-up.",
    "notes": "Cannot be combined with Frenzy."
   },
   {
@@ -243,13 +243,14 @@
    "name": "Strong Arm",
    "category": "S",
    "elite": false,
-   "summary": "Adds +1 to the Passing roll when using Throw Team-mate."
+   "summary": "Adds +1 to the Passing roll when using Throw Team-mate.",
+   "notes": "Requires Throw Team-mate or Kick Team-mate (Dec 2026 errata)."
   },
   {
    "name": "Thick Skull",
    "category": "S",
    "elite": false,
-   "summary": "On injury rolls, a Knocked Out result on 8 is treated as Stunned instead."
+   "summary": "KO'd only on an Injury Roll of 9 (8 counts as Stunned); with Stunty, KO'd only on 8 (7 counts as Stunned)."
   },
   {
    "name": "Accurate",
@@ -333,7 +334,7 @@
    "category": "D",
    "elite": false,
    "summary": "Adds +1 to the armour or injury roll when this player fouls.",
-   "notes": "Moved from General in BB2020 to Devious in BB2025. Some rosters have Dirty Player (+2)."
+   "notes": "Moved from General (BB2020) to Devious (BB2025). Fixed +1; no BB2025 roster has a +2 version ('Ooligan is printed as 'Dirty Player (+1)')."
   },
   {
    "name": "Eye Gouge",
@@ -347,7 +348,7 @@
    "category": "D",
    "elite": false,
    "summary": "During a Move action, the ball carrier may set the ball down in a square they leave without a turnover.",
-   "notes": "Moved from Passing (BB2020). Sources disagree whether it still works on Blitz."
+   "notes": "Moved from Passing (BB2020). Only during a Move Action."
   },
   {
    "name": "Lethal Flight",
@@ -389,13 +390,13 @@
    "category": "D",
    "elite": false,
    "summary": "When knocked down by an opposing block, roll a D6; on 4+ a hidden device also knocks down the blocker.",
-   "notes": "New in BB2025; requires Secret Weapon. Sources disagree on extra effects (Saboteur automatically KO'd)."
+   "notes": "New in BB2025; requires Secret Weapon. If the device goes off this player is automatically Knocked Out (no Armour Roll)."
   },
   {
    "name": "Shadowing",
    "category": "D",
    "elite": false,
-   "summary": "When an adjacent opponent moves away, roll a D6; on 4+ this player follows into the vacated square.",
+   "summary": "When an opponent Dodges out of this player's Tackle Zone, roll a D6: on 4+ this player moves into the vacated square (max uses per Turn = MA).",
    "notes": "Moved from General (BB2020); BB2025 uses a flat 4+ roll."
   },
   {
@@ -422,8 +423,7 @@
    "name": "Claws",
    "category": "M",
    "elite": false,
-   "summary": "Opponents' armour is broken on an 8+ regardless of their AV when this player knocks them down with a block.",
-   "notes": "May 2026 FAQ clarifies interaction with prone/stunned targets."
+   "summary": "Opponents' armour is broken on an 8+ regardless of their AV when this player knocks them down with a block."
   },
   {
    "name": "Disturbing Presence",
@@ -459,7 +459,7 @@
    "name": "Monstrous Mouth",
    "category": "M",
    "elite": false,
-   "summary": "May re-roll failed catches, and Strip Ball cannot be used against this player."
+   "summary": "May declare a Chomp Special Action (also in place of a Blitz's Block): on a 3+ a Standing opponent this player Marks becomes Chomped and cannot leave its square while still Marked. Strip Ball cannot be used against this player."
   },
   {
    "name": "Prehensile Tail",
@@ -505,7 +505,7 @@
   },
   {
    "name": "Bloodlust (X+)",
-   "summary": "Vampire-style trait: must roll X+ at activation or bite a Thrall team-mate (or lose the action)."
+   "summary": "After declaring an Action roll a D6 (+1 for Block/Blitz). On a failure (or natural 1) the player may still act (or switch to a Move Action) but must bite an adjacent Thrall Lineman by the end of the activation (and before passing, handing off or scoring); otherwise a Turnover is caused and they become Distracted."
   },
   {
    "name": "Bombardier",
@@ -525,7 +525,7 @@
   },
   {
    "name": "Decay",
-   "summary": "Rolls twice on the Casualty table and applies the worse result."
+   "summary": "Apply a +1 modifier to any Casualty Roll made against this player."
   },
   {
    "name": "Drunkard",
@@ -533,15 +533,15 @@
   },
   {
    "name": "Hatred (X)",
-   "summary": "May re-roll a Both Down result when blocking an opponent with the listed keyword."
+   "summary": "When blocking a player with the keyword shown in brackets, may re-roll a single Player Down result."
   },
   {
    "name": "Hypnotic Gaze",
-   "summary": "Special action that removes an adjacent opponent's tackle zone on a successful Agility test."
+   "summary": "Special Action (may make a Move Action first): choose an adjacent Standing opponent and roll a D6; on 3+ they become Distracted. The activation then ends."
   },
   {
    "name": "Insignificant",
-   "summary": "Limits how many of these players can be fielded relative to other players on the pitch."
+   "summary": "A Team Draft List may not include more players with this Trait than players without it."
   },
   {
    "name": "Kick Team-mate",
@@ -565,7 +565,7 @@
   },
   {
    "name": "Plague Ridden",
-   "summary": "Opponents killed by this player may rise to join a Nurgle team as a Rotter."
+   "summary": "Once per game, when this player's Block kills an opponent (not saved by an Apothecary), add a new Lineman to your Reserves; it can be hired after the game like a Journeyman. Not usable against Big Guys or players with Decay, Regeneration or Stunty."
   },
   {
    "name": "Pogo",
@@ -597,11 +597,11 @@
   },
   {
    "name": "Stunty",
-   "summary": "Dodges more easily but is easier to injure and less accurate when passing."
+   "summary": "Ignores Marking modifiers when Dodging, applies -1 when Intercepting, and uses the Stunty Injury Table."
   },
   {
    "name": "Swarming",
-   "summary": "Allows extra players with this trait to be set up beyond the normal limit at kick-off."
+   "summary": "Allows extra players with this trait to be set up beyond the normal limit at kick-off. (Snotling team special rule rather than a trait.)"
   },
   {
    "name": "Swoop",
@@ -621,7 +621,7 @@
   },
   {
    "name": "Titchy",
-   "summary": "Ignores some marking penalties when dodging, but exerts no tackle zone for dodging opponents."
+   "summary": "+1 to Agility Tests when Dodging, but opponents Dodging into its Tackle Zone do not suffer its -1 Marking modifier."
   },
   {
    "name": "Trickster",
@@ -629,11 +629,19 @@
   },
   {
    "name": "Unchannelled Fury",
-   "summary": "Rolls at activation; failure means the action is wasted unless it was a Block or Blitz."
+   "summary": "After declaring an Action roll a D6 (+2 if a Block or Blitz Action was declared); on a 1-3 the activation immediately ends."
   },
   {
    "name": "Unsteady",
-   "summary": "BB2025 trait carried by some players; see the BB2025 rulebook for its exact effect (not verified for this site)."
+   "summary": "This player may not declare Secure the Ball Actions."
+  },
+  {
+   "name": "Squig Rage",
+   "summary": "Before declaring an Action roll a D6: on 1-2 must Block a Marked opponent if able; otherwise may Knock Down an adjacent team-mate and continue, or becomes Distracted."
+  },
+  {
+   "name": "Squig Restraint",
+   "summary": "Team-mates within 3 squares of this Standing player do not roll for Squig Rage."
   }
  ],
  "characteristicTable": [
@@ -711,12 +719,12 @@
   },
   {
    "roll": "5",
-   "result": "Neck Injury",
+   "result": "Dislocated Hip",
    "effect": "-1 AG"
   },
   {
    "roll": "6",
-   "result": "Dislocated Shoulder",
+   "result": "Broken Shoulder",
    "effect": "-1 ST"
   }
  ],

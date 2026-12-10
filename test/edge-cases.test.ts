@@ -346,6 +346,7 @@ describe('upgrading a database from before rulesets', () => {
       const comp = await gabe.ok('GET', '/competitions/1');
       expect(comp).toMatchObject({ rulesetId: official.id, settings: { maxTeamsPerCoach: 0 } }); // "one team per coach: no" → no limit
       // the upgraded team works normally: firing was allowed in the old league
+      await gabe.ok('POST', '/teams/1/action', { type: 'hire', positionId: t.team.players[6].positionId });
       await gabe.ok('POST', '/teams/1/action', { type: 'fire', playerId: t.team.players[6].id });
       // and opening it again changes nothing
       await old.stop();

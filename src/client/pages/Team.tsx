@@ -206,7 +206,7 @@ export function TeamPage() {
                           <div className="btn-row" style={{ justifyContent: 'flex-end', flexWrap: 'nowrap' }}>
                             {ready && (
                               <button className="small level-up" onClick={() => setModal({ kind: 'advance', playerId: p.id })}>
-                                <IconLevelUp size={14} /> {p.pendingCharacteristic ? 'Choose stat' : 'Level up'}
+                                <IconLevelUp size={14} /> {p.pendingCharacteristic ? 'Choose stat' : p.pendingRandomSkill ? 'Choose skill' : 'Level up'}
                               </button>
                             )}
                             <button className="small ghost" onClick={() => setModal({ kind: 'edit', playerId: p.id })}>Edit</button>
@@ -431,7 +431,18 @@ function AdvanceModal({ team, rules, player, onClose, act }: { team: Team; rules
         <span className="badge">{player.advancements.length}/{cap} advancements · {prof.level}</span>
         <span className="badge">Primary {cats(pos.primary)} · Secondary {cats(pos.secondary)}</span>
       </div>
-      {pending ? (
+      {player.pendingRandomSkill ? (
+        <>
+          <div className="alert warn">
+            Random Primary skill: two skills were rolled ({player.pendingRandomSkill.spp} SPP already spent). Keep one of them.
+          </div>
+          <div className="btn-row">
+            {player.pendingRandomSkill.options.map((sk) => (
+              <button key={sk} className="primary" onClick={() => done({ type: 'pick_random_skill', playerId: player.id, skill: sk })}>Take {sk}</button>
+            ))}
+          </div>
+        </>
+      ) : pending ? (
         <>
           <div className="alert warn">
             Characteristic roll: <span className="dice"><span>{pending.roll}</span></span> on the D8. Choose one of the improvements below, or take a chosen
@@ -457,7 +468,7 @@ function AdvanceModal({ team, rules, player, onClose, act }: { team: Team; rules
         <div className="grid cols-2">
           {option('Random Primary skill', cost.randomPrimary, (
             <>
-              <p className="muted" style={{ margin: '0 0 0.5rem' }}>A random skill from {pos.primary.map(categoryName).join(' / ')} that the player doesn't have.</p>
+              <p className="muted" style={{ margin: '0 0 0.5rem' }}>Roll twice from {pos.primary.map(categoryName).join(' / ')} (skills the player doesn't have) and keep one of the two.</p>
               <button className="primary" disabled={cost.randomPrimary == null || avail < cost.randomPrimary || !prim.length}
                 onClick={() => confirm('Roll a random Primary skill?') && done({ type: 'advance_skill', playerId: player.id, source: 'primary', method: 'random' })}><IconDice size={16} /> Roll random skill</button>
             </>

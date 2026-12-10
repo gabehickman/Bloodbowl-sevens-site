@@ -3,7 +3,8 @@ import { Modal, gp } from '../util.tsx';
 import { getRoster, categoryName } from '../../shared/rules.ts';
 import { SEVENS_ADVANCEMENT } from '../../shared/config.ts';
 import {
-  activePlayers, eligibleSkills, isLinemanType, playerValue, redraftBudget, rerollDraftCost, type TeamAction,
+  activePlayers, callUpCandidates, eligibleSkills, isLinemanType, offseasonRollsDue, playerValue, redraftBreakdown, rehireCost, rerollDraftCost,
+  seasonsPlayed, type TeamAction,
 } from '../../shared/engine.ts';
 import type { Ruleset } from '../../shared/ruleset.ts';
 import type { Player, Team } from '../../shared/types.ts';
@@ -157,18 +158,33 @@ export function RedraftModal({ team, rules, onClose, act }: { team: Team; rules:
   const [apothecary, setApo] = useState(team.apothecary);
   const [assistantCoaches, setCoaches] = useState(Math.min(team.assistantCoaches, rules.maxAssistantCoaches));
   const [cheerleaders, setCheer] = useState(Math.min(team.cheerleaders, rules.maxCheerleaders));
-  const budget = redraftBudget(team, rules);
+  const b = redraftBreakdown(team, rules);
+  const budget = b.total;
   const rrCost = rerollDraftCost(team.rosterId, rules);
+  const rollsDue = offseasonRollsDue(team, rules);
   const cost =
-    active.filter((p) => keep.includes(p.id)).reduce((s, p) => s + playerValue(team, p), 0) +
+    active.filter((p) => keep.includes(p.id)).reduce((s, p) => s + rehireCost(team, p, rules), 0) +
     rerolls * rrCost + (apothecary ? rules.apothecaryCost : 0) +
     assistantCoaches * rules.assistantCoachCost + cheerleaders * rules.cheerleaderCost;
   const clamp = (v: number, max: number) => Math.max(0, Math.min(max, Math.floor(v) || 0));
   return (
     <Modal title="Re-draft for a new season" onClose={onClose} wide>
+      {rollsDue && (
+        <div className="alert warn">
+          <p style={{ marginTop: 0 }}>
+            First, the off-season rolls:{' '}
+            {callUpCandidates(team, rules).length > 0 && 'Emergency Call-ups (a D6 for each player who gained a skill: on a 1 they leave for a full-size team). '}
+            {rules.injuries === 'core' && 'Rest & Relaxation (a D6 for each Niggling Injury: healed on 4+, +1 with an Apothecary). '}
+            The results are saved before you choose who to keep.
+          </p>
+          <button className="primary" onClick={() => act({ type: 'offseason_rolls' })}><IconDice size={16} /> Make the off-season rolls</button>
+        </div>
+      )}
       <p className="muted">
-        Budget = {gp(rules.redraftBase)} + treasury ({gp(team.treasury)}){rules.redraftCap != null ? `, capped at ${gp(rules.redraftCap)}` : ''} → <strong>{gp(budget)}</strong>.
-        Keep players at their current value; anyone not kept leaves. The season record resets and Miss Next Game is cleared.
+        Budget = {gp(b.base)} + treasury {gp(b.treasury)}{b.bonus ? ` + ${gp(b.bonus)} for last season's games (${team.record.w}W ${team.record.d}D ${team.record.l}L)` : ''}
+        {b.cap != null ? `, capped at ${gp(b.cap)}` : ''} → <strong>{gp(budget)}</strong>.
+        Keeping a player costs their current value plus a {gp(rules.agentFee)} agent's fee for each season they have played.
+        Anyone not kept leaves. The season record resets and Miss Next Game is cleared.
       </p>
       <div className="table-wrap">
         <table>
@@ -178,7 +194,7 @@ export function RedraftModal({ team, rules, onClose, act }: { team: Team; rules:
                 <td style={{ width: '2rem' }}><input type="checkbox" aria-label={`Keep ${p.name}`} checked={keep.includes(p.id)} onChange={(e) => setKeep(e.target.checked ? [...keep, p.id] : keep.filter((x) => x !== p.id))} /></td>
                 <td><div className="pname">#{p.number} {p.name}</div><div className="ppos">{roster.positions.find((x) => x.id === p.positionId)?.name}</div></td>
                 <td>{p.advancements.filter((a) => a.kind === 'skill').map((a, i) => <Skill key={i} name={(a as { skill: string }).skill} kind="gained" />)}</td>
-                <td className="r money">{gp(playerValue(team, p))}</td>
+                <td className="r money" title={`Value ${gp(playerValue(team, p))} + agent's fee ${gp(rehireCost(team, p, rules) - playerValue(team, p))} (${seasonsPlayed(team, p)} season${seasonsPlayed(team, p) > 1 ? 's' : ''})`}>{gp(rehireCost(team, p, rules))}</td>
               </tr>
             ))}
           </tbody>
@@ -191,7 +207,7 @@ export function RedraftModal({ team, rules, onClose, act }: { team: Team; rules:
         {roster.apothecary && <label className="check"><input type="checkbox" checked={apothecary} onChange={(e) => setApo(e.target.checked)} /> Apothecary ({gp(rules.apothecaryCost)})</label>}
       </div>
       <div className={`alert ${cost > budget ? 'error' : 'ok'}`}>Cost {gp(cost)} of {gp(budget)} → treasury after re-draft {gp(budget - cost)}</div>
-      <button className="primary" disabled={cost > budget || keep.length === 0}
+      <button className="primary" disabled={rollsDue || cost > budget || keep.length === 0}
         onClick={async () => { if (confirm('Re-draft this team for a new season?') && await act({ type: 'redraft', keep, rerolls, apothecary, assistantCoaches, cheerleaders })) onClose(); }}>
         Re-draft
       </button>

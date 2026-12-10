@@ -46,9 +46,15 @@ export interface RulesetData {
   dedicatedFansMaxAtCreation: number;
   dedicatedFansCost: number;
   dedicatedFansMax: number;
-  /** Re-draft budget between seasons = base + treasury, capped (null = no cap). */
+  /** Re-draft budget between seasons = base + treasury + season bonuses, capped (null = no cap). */
   redraftBase: number;
   redraftCap: number | null;
+  /** Re-draft bonus for each game played / won / drawn last season (core: 20k / 20k / 10k; Sevens: 0 / 10k / 0). */
+  redraftPerGame: number;
+  redraftPerWin: number;
+  redraftPerDraw: number;
+  /** Agent's fee to re-hire a player at re-draft, per season they have already played for the team. */
+  agentFee: number;
 
   // ---- progression
   progression: Progression;
@@ -89,11 +95,17 @@ const SEVENS_BUILDING = {
   cheerleaderCost: 20_000,
   maxCheerleaders: 3,
   dedicatedFansStart: 1,
-  dedicatedFansMaxAtCreation: 1,
+  // Spike! 22: "may improve the Dedicated Fans Characteristic by 1, at a cost of 20,000"
+  dedicatedFansMaxAtCreation: 2,
   dedicatedFansCost: 20_000,
   dedicatedFansMax: 5,
+  // Spike! 22: 600k + Treasury + 10k per fixture won last season, never more than 750k
   redraftBase: 600_000,
   redraftCap: 750_000 as number | null,
+  redraftPerGame: 0,
+  redraftPerWin: 10_000,
+  redraftPerDraw: 0,
+  agentFee: 20_000,
 };
 
 const CORE_SPP: SppAwards = { td: 3, cas: 2, cmp: 1, int: 2, ttm: 1, mvp: 4 };
@@ -111,13 +123,14 @@ export const PRESETS: Record<PresetId, RulesetData> = {
     proTeamOffers: true,
     injuries: 'sevens',
     allowFiring: false,
-    expensiveMistakes: false,
+    // Spike! 22 keeps the core league rules except where it says otherwise, and it does not change this one.
+    expensiveMistakes: true,
     dedicatedFansChange: true,
     winningsPerUnit: 10_000,
   },
   'sevens-spp': {
     name: 'Sevens + BB2025 progression',
-    description: 'Sevens team building with the core BB2025 Star Player Points, advancement table and casualty table layered on top.',
+    description: 'Sevens team building with the core BB2025 Star Player Points, advancement table and casualty table layered on top. A house variant: unlike official Sevens, players and staff can be released.',
     base: 'sevens-spp',
     ...SEVENS_BUILDING,
     progression: 'spp',
@@ -151,13 +164,17 @@ export const PRESETS: Record<PresetId, RulesetData> = {
     assistantCoachCost: 10_000,
     maxAssistantCoaches: 6,
     cheerleaderCost: 10_000,
-    maxCheerleaders: 12,
+    maxCheerleaders: 6,
     dedicatedFansStart: 1,
-    dedicatedFansMaxAtCreation: 6,
-    dedicatedFansCost: 10_000,
+    dedicatedFansMaxAtCreation: 3,
+    dedicatedFansCost: 5_000,
     dedicatedFansMax: 7,
     redraftBase: 1_000_000,
-    redraftCap: null,
+    redraftCap: 1_300_000,
+    redraftPerGame: 20_000,
+    redraftPerWin: 20_000,
+    redraftPerDraw: 10_000,
+    agentFee: 20_000,
     progression: 'spp',
     sppAwards: { ...CORE_SPP },
     maxAdvancements: 6,
@@ -222,6 +239,10 @@ export function sanitizeRuleset(input: Partial<RulesetData> | undefined, fallbac
     dedicatedFansMax: int(src.dedicatedFansMax, 0, 20, base.dedicatedFansMax),
     redraftBase: int(src.redraftBase, 0, M, base.redraftBase),
     redraftCap: src.redraftCap === null || src.redraftCap === '' ? null : int(src.redraftCap ?? base.redraftCap, 0, M, base.redraftCap ?? 0),
+    redraftPerGame: int(src.redraftPerGame, 0, M, base.redraftPerGame),
+    redraftPerWin: int(src.redraftPerWin, 0, M, base.redraftPerWin),
+    redraftPerDraw: int(src.redraftPerDraw, 0, M, base.redraftPerDraw),
+    agentFee: int(src.agentFee, 0, M, base.agentFee),
     progression: pick(src.progression, ['spp', 'sevens', 'none'] as const, base.progression),
     sppAwards: {
       td: int(awards.td, 0, 20, base.sppAwards.td),

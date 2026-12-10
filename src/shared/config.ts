@@ -57,8 +57,8 @@ export const LASTING_INJURIES: { code: string; label: string; stat: StatKey }[] 
   { code: 'AV', label: 'Head Injury (-1 AV)', stat: 'AV' },
   { code: 'MA', label: 'Smashed Knee (-1 MA)', stat: 'MA' },
   { code: 'PA', label: 'Broken Arm (-1 PA)', stat: 'PA' },
-  { code: 'AG', label: 'Neck Injury (-1 AG)', stat: 'AG' },
-  { code: 'ST', label: 'Dislocated Shoulder (-1 ST)', stat: 'ST' },
+  { code: 'AG', label: 'Dislocated Hip (-1 AG)', stat: 'AG' },
+  { code: 'ST', label: 'Broken Shoulder (-1 ST)', stat: 'ST' },
 ];
 
 // ------------------------------------------------------------------ Sevens advancement mode
@@ -75,9 +75,14 @@ export const SEVENS_ADVANCEMENT = {
 // ------------------------------------------------------------------ post-game
 
 export const POSTGAME = {
-  /** Treasury (before this game's winnings) from which Expensive Mistakes is rolled. */
+  /** Treasury at the Expensive Mistakes step (after winnings and any hiring) from which a roll is needed. */
   expensiveMistakesThreshold: 100_000,
   mvpPerTeam: 1,
+  /** A team whose opponent conceded may name this many MVPs (the conceding team names none). */
+  mvpAfterConcession: 2,
+  /** A conceding team's players with this many advancements or more roll to quit (D6, 1-3 quits). */
+  concessionQuitAdvancements: 3,
+  concessionQuitOn: 3,
 };
 
 export type MistakeResult = 'Crisis Averted' | 'Minor Incident' | 'Major Incident' | 'Catastrophe';
