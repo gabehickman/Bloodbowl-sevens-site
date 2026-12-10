@@ -17,6 +17,7 @@
     "test:acceptance": "vitest run test/acceptance.test.ts",
     "test:coverage": "vitest run --coverage",
     "test:full": "node scripts/test-all.mjs",
+    "demo": "tsx scripts/demo.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

@@ -48,6 +48,23 @@ npm start          # serves the API and the built client on $PORT (default 3000)
 
 Other scripts: `npm test` (all Vitest suites), `npm run test:acceptance` (the season-long acceptance test only) and `npm run typecheck`.
 
+### A demo league to try things in
+
+```bash
+npm run demo                          # on your machine
+docker compose exec dev npm run demo  # inside the running Docker dev container
+```
+
+Builds a separate demo league and opens it on http://localhost:3001, next to your real one. It lives in `data/demo.db`; your league (`data/league.db`) is never touched. Eight coaches (Morgan, Alex, Jordan, Riley, Casey, Taylor, Sam, Jamie), all with PIN `1234`. Morgan is the commissioner. It contains:
+
+- **Winter League**: six teams in round 4 of 5, with standings, leaderboards, injuries, skills already taken and level-ups still waiting. One result is waiting for Morgan to confirm, and one round-4 game is still to play.
+- **Official Sevens Cup**: semi-finals played, final to play. Every team has a Sevens advancement to spend.
+- **Classic Ladder** (11-a-side, open): two games played and one arranged.
+- **Spring League**: sign-ups open with three teams, ready for the commissioner to start.
+- **A friendly paused on the virtual pitch**: Morgan's lizardmen lead Alex's high elves 1–0, and it's Alex's turn.
+
+Everything is created through the same rules as real play. Whatever you change stays until you run `npm run demo -- --reset`, which builds it again from scratch. Stop it with Ctrl+C.
+
 ### Testing everything
 
 ```bash
@@ -133,7 +150,7 @@ src/server/     Express API, SQLite, PIN auth
 src/client/     React UI
   art/          original SVG art: team crests, icons, stadium hero, textures (open /art for the gallery)
 test/           Vitest suites (engine, virtual pitch, API, season-long acceptance test, edge cases; helpers.ts runs a throwaway server)
-scripts/        test-all.mjs (npm run test:full) and e2e.cjs (browser click-through)
+scripts/        test-all.mjs (npm run test:full), e2e.cjs (browser click-through), demo.ts (npm run demo)
 ```
 
 The server always re-validates using the shared engine, so the client cannot submit an illegal roster or report.

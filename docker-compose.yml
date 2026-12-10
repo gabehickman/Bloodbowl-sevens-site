@@ -1,5 +1,7 @@
 # Development: live-reloading site at http://localhost:5173
 #   docker compose up
+# Demo league on http://localhost:3001 (your league is not touched):
+#   docker compose exec dev npm run demo
 # Code edits on your machine reload instantly. The SQLite database is kept in
 # ./data/league.db on your machine, so it survives restarts and rebuilds.
 #
@@ -13,6 +15,7 @@ services:
     ports:
       - "5173:5173"   # site (Vite, hot reload)
       - "3000:3000"   # API
+      - "3001:3001"   # demo league (npm run demo)
     environment:
       DOCKER_DEV: "1"
       CHOKIDAR_USEPOLLING: "1"   # server auto-restart on Windows/macOS mounts
