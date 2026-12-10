@@ -1,0 +1,748 @@
+{
+ "categories": [
+  {
+   "code": "G",
+   "name": "General"
+  },
+  {
+   "code": "A",
+   "name": "Agility"
+  },
+  {
+   "code": "S",
+   "name": "Strength"
+  },
+  {
+   "code": "P",
+   "name": "Passing"
+  },
+  {
+   "code": "D",
+   "name": "Devious"
+  },
+  {
+   "code": "M",
+   "name": "Mutation"
+  }
+ ],
+ "skills": [
+  {
+   "name": "Block",
+   "category": "G",
+   "elite": true,
+   "summary": "When a Both Down result is rolled, this player may ignore it and stay standing."
+  },
+  {
+   "name": "Dauntless",
+   "category": "G",
+   "elite": false,
+   "summary": "If blocking a stronger opponent, roll a D6 plus own ST; beating the target's ST lets the block use equal Strength."
+  },
+  {
+   "name": "Fend",
+   "category": "G",
+   "elite": false,
+   "summary": "Opponents that push this player back cannot follow up."
+  },
+  {
+   "name": "Frenzy",
+   "category": "G",
+   "elite": false,
+   "summary": "Must always follow up and, if the target is still standing after the first block, must throw a second block.",
+   "notes": "BB2025: cannot be combined with Grab, Hit and Run or Multiple Block."
+  },
+  {
+   "name": "Kick",
+   "category": "G",
+   "elite": false,
+   "summary": "When kicking off, the kicker may halve the scatter distance, giving more accurate kick placement."
+  },
+  {
+   "name": "Pro",
+   "category": "G",
+   "elite": false,
+   "summary": "Once per activation, roll 3+ to re-roll a single die without using a team re-roll.",
+   "notes": "Cannot be gained via Sevens league advancement."
+  },
+  {
+   "name": "Steady Footing",
+   "category": "G",
+   "elite": false,
+   "summary": "When the player would be Knocked Down or Fall Over after being pushed, a roll of 6 lets them remain standing instead.",
+   "notes": "New in BB2025. May 2026 FAQ: only triggers if pushed back. December 2026 FAQ: now works only during this player's own activation (exact wording unverified)."
+  },
+  {
+   "name": "Strip Ball",
+   "category": "G",
+   "elite": false,
+   "summary": "When this player pushes back a ball carrier with a block, the ball is knocked loose and bounces."
+  },
+  {
+   "name": "Sure Hands",
+   "category": "G",
+   "elite": false,
+   "summary": "May re-roll failed attempts to pick up the ball, and Strip Ball cannot be used against this player."
+  },
+  {
+   "name": "Tackle",
+   "category": "G",
+   "elite": false,
+   "summary": "Opponents Marked by or blocked by this player cannot use the Dodge skill."
+  },
+  {
+   "name": "Taunt",
+   "category": "G",
+   "elite": false,
+   "summary": "An opponent who blocks this player and pushes them back is forced to follow up.",
+   "notes": "New in BB2025."
+  },
+  {
+   "name": "Wrestle",
+   "category": "G",
+   "elite": false,
+   "summary": "On a Both Down result (attacking or defending), both players can be placed prone without armour rolls or a turnover."
+  },
+  {
+   "name": "Catch",
+   "category": "A",
+   "elite": false,
+   "summary": "May re-roll failed attempts to catch the ball."
+  },
+  {
+   "name": "Defensive",
+   "category": "A",
+   "elite": false,
+   "summary": "During the opponent's turn, opposing players Marked by this player cannot use Guard."
+  },
+  {
+   "name": "Diving Catch",
+   "category": "A",
+   "elite": false,
+   "summary": "Can attempt to catch an accurate pass or hand-off landing in an adjacent square, and gets +1 to catch accurate passes."
+  },
+  {
+   "name": "Diving Tackle",
+   "category": "A",
+   "elite": false,
+   "summary": "After an adjacent opponent dodges or leaps away, this player can fall prone to impose a -2 penalty on that roll."
+  },
+  {
+   "name": "Dodge",
+   "category": "A",
+   "elite": true,
+   "summary": "Once per turn, may re-roll a failed Dodge, and can treat a Stumble block result as a Push Back."
+  },
+  {
+   "name": "Hit and Run",
+   "category": "A",
+   "elite": false,
+   "summary": "After resolving a Block, if still standing the player may move one free square ignoring tackle zones, ending unmarked.",
+   "notes": "New in BB2025. Cannot be taken with Frenzy."
+  },
+  {
+   "name": "Jump Up",
+   "category": "A",
+   "elite": false,
+   "summary": "Can stand up from Prone for free, and can attempt a Block from Prone with an Agility test."
+  },
+  {
+   "name": "Leap",
+   "category": "A",
+   "elite": false,
+   "summary": "May jump over any one adjacent square, including occupied ones, during movement with an Agility-based roll."
+  },
+  {
+   "name": "Safe Pair of Hands",
+   "category": "A",
+   "elite": false,
+   "summary": "When knocked down or falling over while holding the ball, the player may set it down in an adjacent square instead of it bouncing."
+  },
+  {
+   "name": "Sidestep",
+   "category": "A",
+   "elite": false,
+   "summary": "When pushed back, this player chooses which available square they move into."
+  },
+  {
+   "name": "Sprint",
+   "category": "A",
+   "elite": false,
+   "summary": "May attempt one extra Rush beyond the normal limit each activation."
+  },
+  {
+   "name": "Sure Feet",
+   "category": "A",
+   "elite": false,
+   "summary": "Once per turn, may re-roll a failed Rush."
+  },
+  {
+   "name": "Arm Bar",
+   "category": "S",
+   "elite": false,
+   "summary": "Opponents who fail a dodge or leap out of this player's tackle zone suffer +1 to their armour or injury roll.",
+   "notes": "Casualties caused this way can earn SPP."
+  },
+  {
+   "name": "Brawler",
+   "category": "S",
+   "elite": false,
+   "summary": "When making a Block (not as part of a Blitz), may re-roll a single Both Down result."
+  },
+  {
+   "name": "Break Tackle",
+   "category": "S",
+   "elite": false,
+   "summary": "Once per activation, may use Strength instead of Agility for a dodge roll."
+  },
+  {
+   "name": "Bullseye",
+   "category": "S",
+   "elite": false,
+   "summary": "Improves the accuracy of Throw Team-mate for a Big Guy, reducing scatter of the thrown player on a Superb throw.",
+   "notes": "New in BB2025 (Strength). December 2026 FAQ tweaked it; sources disagree on the new wording (re-roll one scatter die / scatter reduced), so check official text."
+  },
+  {
+   "name": "Grab",
+   "category": "S",
+   "elite": false,
+   "summary": "When this player pushes an opponent back with a Block, they choose any empty adjacent square for the push.",
+   "notes": "Cannot be combined with Frenzy."
+  },
+  {
+   "name": "Guard",
+   "category": "S",
+   "elite": true,
+   "summary": "Can provide offensive and defensive assists even while Marked by opponents."
+  },
+  {
+   "name": "Juggernaut",
+   "category": "S",
+   "elite": false,
+   "summary": "When blitzing, can treat Both Down as Push Back and opponents cannot use Fend, Stand Firm or Wrestle."
+  },
+  {
+   "name": "Mighty Blow",
+   "category": "S",
+   "elite": true,
+   "summary": "Adds +1 to the armour or injury roll when an opponent is knocked down by this player's block."
+  },
+  {
+   "name": "Multiple Block",
+   "category": "S",
+   "elite": false,
+   "summary": "Can block two adjacent opponents at once, each target getting +2 ST.",
+   "notes": "Cannot be combined with Frenzy."
+  },
+  {
+   "name": "Stand Firm",
+   "category": "S",
+   "elite": false,
+   "summary": "May choose not to be pushed back by blocks or other push effects."
+  },
+  {
+   "name": "Strong Arm",
+   "category": "S",
+   "elite": false,
+   "summary": "Adds +1 to the Passing roll when using Throw Team-mate."
+  },
+  {
+   "name": "Thick Skull",
+   "category": "S",
+   "elite": false,
+   "summary": "On injury rolls, a Knocked Out result on 8 is treated as Stunned instead."
+  },
+  {
+   "name": "Accurate",
+   "category": "P",
+   "elite": false,
+   "summary": "Adds +1 to the Passing ability test for Quick and Short passes."
+  },
+  {
+   "name": "Cannoneer",
+   "category": "P",
+   "elite": false,
+   "summary": "Adds +1 to the Passing ability test for Long passes and Long Bombs."
+  },
+  {
+   "name": "Cloud Burster",
+   "category": "P",
+   "elite": false,
+   "summary": "Opponents cannot attempt to intercept this player's passes.",
+   "notes": "BB2025: no interception attempts at any range (earlier editions limited this to long passes)."
+  },
+  {
+   "name": "Dump-Off",
+   "category": "P",
+   "elite": false,
+   "summary": "When targeted by a block, may make an immediate Quick Pass before the block is resolved."
+  },
+  {
+   "name": "Give and Go",
+   "category": "P",
+   "elite": false,
+   "summary": "After a Quick Pass or Hand-off that does not cause a turnover, the player may continue moving with remaining MA.",
+   "notes": "Renamed from Running Pass (BB2020) and now also covers Hand-offs."
+  },
+  {
+   "name": "Hail Mary Pass",
+   "category": "P",
+   "elite": false,
+   "summary": "Can throw to any square on the pitch; the pass is never accurate but cannot be intercepted."
+  },
+  {
+   "name": "Leader",
+   "category": "P",
+   "elite": false,
+   "summary": "Grants the team one extra team re-roll each half while this player is on the pitch.",
+   "notes": "Cannot be gained via Sevens league advancement."
+  },
+  {
+   "name": "Nerves of Steel",
+   "category": "P",
+   "elite": false,
+   "summary": "Ignores Marking modifiers when passing or catching.",
+   "notes": "BB2025: no longer affects interception attempts."
+  },
+  {
+   "name": "On the Ball",
+   "category": "P",
+   "elite": false,
+   "summary": "When the opposing team kicks off or passes, this player may make a short free move to reposition."
+  },
+  {
+   "name": "Pass",
+   "category": "P",
+   "elite": false,
+   "summary": "May re-roll a failed Passing ability test."
+  },
+  {
+   "name": "Punt",
+   "category": "P",
+   "elite": false,
+   "summary": "Grants a Punt special action letting the player kick the ball forward a random distance without causing a turnover.",
+   "notes": "New in BB2025."
+  },
+  {
+   "name": "Safe Pass",
+   "category": "P",
+   "elite": false,
+   "summary": "If this player fumbles a pass, they keep the ball and no turnover occurs."
+  },
+  {
+   "name": "Dirty Player",
+   "category": "D",
+   "elite": false,
+   "summary": "Adds +1 to the armour or injury roll when this player fouls.",
+   "notes": "Moved from General in BB2020 to Devious in BB2025. Some rosters have Dirty Player (+2)."
+  },
+  {
+   "name": "Eye Gouge",
+   "category": "D",
+   "elite": false,
+   "summary": "Opponents pushed back by this player cannot give offensive or defensive assists until they next activate.",
+   "notes": "New in BB2025."
+  },
+  {
+   "name": "Fumblerooski",
+   "category": "D",
+   "elite": false,
+   "summary": "During a Move action, the ball carrier may set the ball down in a square they leave without a turnover.",
+   "notes": "Moved from Passing (BB2020). Sources disagree whether it still works on Blitz."
+  },
+  {
+   "name": "Lethal Flight",
+   "category": "D",
+   "elite": false,
+   "summary": "When thrown by a team-mate and landing on an opponent, gains +1 to the resulting armour or injury roll.",
+   "notes": "Requires Right Stuff. Was a trait in BB2020 supplements; Devious skill in BB2025."
+  },
+  {
+   "name": "Lone Fouler",
+   "category": "D",
+   "elite": false,
+   "summary": "May re-roll a failed armour roll on a foul when no offensive or defensive assists are involved.",
+   "notes": "New in BB2025."
+  },
+  {
+   "name": "Pile Driver",
+   "category": "D",
+   "elite": false,
+   "summary": "After knocking an opponent down with a block, may fall prone to make a free foul against that player.",
+   "notes": "Moved from Strength (BB2020)."
+  },
+  {
+   "name": "Put the Boot In",
+   "category": "D",
+   "elite": false,
+   "summary": "Can give offensive assists to a team-mate's foul regardless of how many opponents are Marking this player.",
+   "notes": "New in BB2025."
+  },
+  {
+   "name": "Quick Foul",
+   "category": "D",
+   "elite": false,
+   "summary": "Activation does not end after a Foul action; the player may keep moving with remaining movement.",
+   "notes": "New in BB2025."
+  },
+  {
+   "name": "Saboteur",
+   "category": "D",
+   "elite": false,
+   "summary": "When knocked down by an opposing block, roll a D6; on 4+ a hidden device also knocks down the blocker.",
+   "notes": "New in BB2025; requires Secret Weapon. Sources disagree on extra effects (Saboteur automatically KO'd)."
+  },
+  {
+   "name": "Shadowing",
+   "category": "D",
+   "elite": false,
+   "summary": "When an adjacent opponent moves away, roll a D6; on 4+ this player follows into the vacated square.",
+   "notes": "Moved from General (BB2020); BB2025 uses a flat 4+ roll."
+  },
+  {
+   "name": "Sneaky Git",
+   "category": "D",
+   "elite": false,
+   "summary": "Not sent off for rolling a double on an armour roll when fouling, provided the armour is not broken.",
+   "notes": "Moved from Agility (BB2020)."
+  },
+  {
+   "name": "Violent Innovator",
+   "category": "D",
+   "elite": false,
+   "summary": "Earns SPP for casualties caused with Special Actions (e.g. Chainsaw, Stab, Projectile Vomit).",
+   "notes": "New in BB2025; requires a trait granting a Special Action."
+  },
+  {
+   "name": "Big Hand",
+   "category": "M",
+   "elite": false,
+   "summary": "Ignores Marking and weather penalties when picking up the ball."
+  },
+  {
+   "name": "Claws",
+   "category": "M",
+   "elite": false,
+   "summary": "Opponents' armour is broken on an 8+ regardless of their AV when this player knocks them down with a block.",
+   "notes": "May 2026 FAQ clarifies interaction with prone/stunned targets."
+  },
+  {
+   "name": "Disturbing Presence",
+   "category": "M",
+   "elite": false,
+   "summary": "Opponents within three squares suffer -1 when passing, catching or intercepting."
+  },
+  {
+   "name": "Extra Arms",
+   "category": "M",
+   "elite": false,
+   "summary": "Gains +1 when picking up, catching or intercepting the ball."
+  },
+  {
+   "name": "Foul Appearance",
+   "category": "M",
+   "elite": false,
+   "summary": "Opponents must roll 2+ before they can block this player, or the action is wasted."
+  },
+  {
+   "name": "Horns",
+   "category": "M",
+   "elite": false,
+   "summary": "Gains +1 ST when making a block as part of a Blitz."
+  },
+  {
+   "name": "Iron Hard Skin",
+   "category": "M",
+   "elite": false,
+   "summary": "Opponents cannot apply modifiers (e.g. Claws, Mighty Blow) to armour rolls against this player."
+  },
+  {
+   "name": "Monstrous Mouth",
+   "category": "M",
+   "elite": false,
+   "summary": "May re-roll failed catches, and Strip Ball cannot be used against this player."
+  },
+  {
+   "name": "Prehensile Tail",
+   "category": "M",
+   "elite": false,
+   "summary": "Opponents dodging, leaping or jumping out of this player's tackle zone suffer an extra -1."
+  },
+  {
+   "name": "Tentacles",
+   "category": "M",
+   "elite": false,
+   "summary": "When an adjacent opponent moves away, roll to hold them in place by comparing Strength."
+  },
+  {
+   "name": "Two Heads",
+   "category": "M",
+   "elite": false,
+   "summary": "Gains +1 to Agility tests when dodging."
+  },
+  {
+   "name": "Very Long Legs",
+   "category": "M",
+   "elite": false,
+   "summary": "Improves Leap/Jump rolls and Interception attempts, and ignores Cloud Burster."
+  }
+ ],
+ "traits": [
+  {
+   "name": "Always Hungry",
+   "summary": "When throwing a team-mate, the thrower may try to eat them instead on a failed roll."
+  },
+  {
+   "name": "Animal Savagery",
+   "summary": "Must roll at activation; on failure lashes out at an adjacent team-mate or loses its action."
+  },
+  {
+   "name": "Animosity (X)",
+   "summary": "May refuse to pass or hand off to team-mates of the listed type unless a roll is passed."
+  },
+  {
+   "name": "Ball & Chain",
+   "summary": "Moves randomly as a whirling Secret Weapon, automatically blocking anyone it runs into."
+  },
+  {
+   "name": "Bloodlust (X+)",
+   "summary": "Vampire-style trait: must roll X+ at activation or bite a Thrall team-mate (or lose the action)."
+  },
+  {
+   "name": "Bombardier",
+   "summary": "Can throw bombs as a special action, exploding to knock down players in the target area."
+  },
+  {
+   "name": "Bone Head",
+   "summary": "Rolls a D6 at activation; on a 1 it loses its action and tackle zones until it recovers."
+  },
+  {
+   "name": "Breathe Fire",
+   "summary": "Special action that breathes fire on an adjacent opponent, possibly knocking them down."
+  },
+  {
+   "name": "Chainsaw",
+   "summary": "Special action that attacks with a chainsaw, making an armour roll with a bonus against the target."
+  },
+  {
+   "name": "Decay",
+   "summary": "Rolls twice on the Casualty table and applies the worse result."
+  },
+  {
+   "name": "Drunkard",
+   "summary": "Suffers a penalty when attempting to Rush."
+  },
+  {
+   "name": "Hatred (X)",
+   "summary": "May re-roll a Both Down result when blocking an opponent with the listed keyword."
+  },
+  {
+   "name": "Hypnotic Gaze",
+   "summary": "Special action that removes an adjacent opponent's tackle zone on a successful Agility test."
+  },
+  {
+   "name": "Insignificant",
+   "summary": "Limits how many of these players can be fielded relative to other players on the pitch."
+  },
+  {
+   "name": "Kick Team-mate",
+   "summary": "Special action allowing the player to kick a Right Stuff team-mate downfield like Throw Team-mate."
+  },
+  {
+   "name": "Loner (X+)",
+   "summary": "Must roll X+ to make use of a team re-roll; on a failure the re-roll is lost."
+  },
+  {
+   "name": "My Ball",
+   "summary": "Cannot voluntarily give up the ball by passing or handing off."
+  },
+  {
+   "name": "No Ball",
+   "summary": "Cannot pick up, catch or hold the ball (renamed from No Hands)."
+  },
+  {
+   "name": "Pick-Me-Up",
+   "summary": "At the end of the opponent's turn, may help prone team-mates nearby stand up on a roll."
+  },
+  {
+   "name": "Plague Ridden",
+   "summary": "Opponents killed by this player may rise to join a Nurgle team as a Rotter."
+  },
+  {
+   "name": "Pogo",
+   "summary": "Can jump over squares more easily, like Leap with added benefits (renamed from Pogo Stick)."
+  },
+  {
+   "name": "Projectile Vomit",
+   "summary": "Special action that vomits on an adjacent opponent to try to break their armour."
+  },
+  {
+   "name": "Really Stupid",
+   "summary": "Rolls at activation (easier with an adjacent non-stupid team-mate); failure loses the action and tackle zones."
+  },
+  {
+   "name": "Regeneration",
+   "summary": "After suffering a Casualty, roll to recover and go to Reserves instead."
+  },
+  {
+   "name": "Right Stuff",
+   "summary": "Can be thrown by a team-mate with Throw Team-mate or kicked with Kick Team-mate."
+  },
+  {
+   "name": "Secret Weapon",
+   "summary": "Is sent off at the end of a drive in which it played."
+  },
+  {
+   "name": "Stab",
+   "summary": "Special action that stabs an adjacent opponent, making an unmodified armour roll instead of a block."
+  },
+  {
+   "name": "Stunty",
+   "summary": "Dodges more easily but is easier to injure and less accurate when passing."
+  },
+  {
+   "name": "Swarming",
+   "summary": "Allows extra players with this trait to be set up beyond the normal limit at kick-off."
+  },
+  {
+   "name": "Swoop",
+   "summary": "When thrown by a team-mate, controls its landing rather than scattering randomly."
+  },
+  {
+   "name": "Take Root",
+   "summary": "Rolls at activation; on a failure becomes rooted and cannot move from its square."
+  },
+  {
+   "name": "Throw Team-mate",
+   "summary": "Can throw a Right Stuff team-mate as a special action."
+  },
+  {
+   "name": "Timmm-ber!",
+   "summary": "Gets help from adjacent standing team-mates when trying to stand up."
+  },
+  {
+   "name": "Titchy",
+   "summary": "Ignores some marking penalties when dodging, but exerts no tackle zone for dodging opponents."
+  },
+  {
+   "name": "Trickster",
+   "summary": "When targeted by a block, may relocate to another square adjacent to the blocker first."
+  },
+  {
+   "name": "Unchannelled Fury",
+   "summary": "Rolls at activation; failure means the action is wasted unless it was a Block or Blitz."
+  },
+  {
+   "name": "Unsteady",
+   "summary": "BB2025 trait carried by some players; see the BB2025 rulebook for its exact effect (not verified for this site)."
+  }
+ ],
+ "characteristicTable": [
+  {
+   "roll": "1",
+   "result": "+1 AV"
+  },
+  {
+   "roll": "2",
+   "result": "+1 AV or +1 PA"
+  },
+  {
+   "roll": "3-4",
+   "result": "+1 AV, +1 MA or +1 PA"
+  },
+  {
+   "roll": "5",
+   "result": "+1 MA or +1 PA"
+  },
+  {
+   "roll": "6",
+   "result": "+1 AG or +1 MA"
+  },
+  {
+   "roll": "7",
+   "result": "+1 ST or +1 AG"
+  },
+  {
+   "roll": "8",
+   "result": "+1 to any characteristic of your choice"
+  }
+ ],
+ "casualtyTable": [
+  {
+   "roll": "1-8",
+   "result": "Badly Hurt",
+   "effect": "No lasting effect; player misses the rest of the game only."
+  },
+  {
+   "roll": "9-10",
+   "result": "Seriously Hurt",
+   "effect": "Miss next game."
+  },
+  {
+   "roll": "11-12",
+   "result": "Serious Injury",
+   "effect": "Gains a Niggling Injury (+1 to future Casualty rolls against them) and misses next game."
+  },
+  {
+   "roll": "13-14",
+   "result": "Lasting Injury",
+   "effect": "Roll on the Lasting Injury table for a permanent characteristic reduction; miss next game."
+  },
+  {
+   "roll": "15-16",
+   "result": "Dead",
+   "effect": "Player is killed and removed from the roster."
+  }
+ ],
+ "lastingInjuryTable": [
+  {
+   "roll": "1-2",
+   "result": "Head Injury",
+   "effect": "-1 AV"
+  },
+  {
+   "roll": "3",
+   "result": "Smashed Knee",
+   "effect": "-1 MA"
+  },
+  {
+   "roll": "4",
+   "result": "Broken Arm",
+   "effect": "-1 PA"
+  },
+  {
+   "roll": "5",
+   "result": "Neck Injury",
+   "effect": "-1 AG"
+  },
+  {
+   "roll": "6",
+   "result": "Dislocated Shoulder",
+   "effect": "-1 ST"
+  }
+ ],
+ "sources": [
+  "https://bloodbowlbase.ru/bb2025/core_rules/skills_and_traits/",
+  "https://bloodbowlbase.ru/bb2025/core_rules/league_play/",
+  "https://bloodbowlbase.ru/bb2025/core_rules/latest_faq/",
+  "https://bloodbowlbase.ru/bb2025/core_rules/cheat_sheet/",
+  "https://bloodbowlbase.ru/bb2025/spike_journal/issue_22/",
+  "https://mordorbihan.fr/en/bloodbowl/2025/skills",
+  "https://mordorbihan.fr/en/bloodbowl/2025/rules/spp",
+  "https://mordorbihan.fr/en/bloodbowl/2025/rules/casualties",
+  "https://dadidimerda.it/skills-traits.php?ruleset=bb25",
+  "https://dadidimerda.it/",
+  "https://nufflemania.com/info/skills",
+  "https://dugout.benchwarmers.games/skills/",
+  "https://bbtc.pl/resources/bb2025/injury/default",
+  "https://bbdugout.com/",
+  "https://www.tabletopbattles.com/blood-bowl-season-3-core-rules-changes",
+  "https://nufflezone.com/en/blood-bowl-news-en/tokens-skills-and-rosters-whats-actually-changing-in-the-new-blood-bowl-season/",
+  "https://www.warhammer-community.com/en-gb/articles/euo6nxbn/tokens-skills-and-roster-changes-whats-new-in-blood-bowl/",
+  "https://assets.warhammer-community.com/eng_20-05_blood_bowl_faq_errata-gytvlserev-ngihd3chox.pdf",
+  "https://www.warhammer-community.com/en-gb/articles/0yv5odwz/blood-bowl-december-update-gives-deathrollers-and-dashing-knights-new-life/",
+  "https://frontlinegaming.org/2026/12/09/40k-and-blood-bowl-balance-update-december-changes-bring-xenos-buffs-and-gridiron-adjustments/",
+  "https://www.belloflostsouls.net/2026/12/blood-bowl-december-update-brings-big-changes-for-dwarfs-brettonians.html",
+  "https://www.warhammer-community.com/en-gb/articles/f0owm2ar/designers-notes-on-blood-bowl-sevens/",
+  "https://spruesandbrews.com/2026/08/08/blood-bowl-sevens-and-big-guys-review-spike-issue-22/"
+ ]
+}
