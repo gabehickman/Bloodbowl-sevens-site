@@ -59,8 +59,10 @@ This runs four steps and prints a summary:
 
 1. **Type check** of the whole code base.
 2. **Rules, API and acceptance tests.** The acceptance test (`test/acceptance.test.ts`) plays a full season through the real server and database: accounts and PIN lockout, commissioner powers, rulesets, team building, hiring and staff, team images, competitions with every setting, match reports with confirmation, rejection and revert, injuries and deaths, winnings and fans, SPP level-ups, the Sevens Primary and Secondary routes and pro-team offers, re-drafts, knockouts, open play, friendlies, the virtual pitch, and the history (including a server restart on the same database). At every step it also tries to break the rules (over budget, too many Big Guys, a fifth non-Lineman, levelling up without SPP, reporting someone else's game, moving the opponent's pieces, ending a turn that isn't yours, and so on) and checks that the site refuses with the right message.
+   Alongside it: `test/engine-details.test.ts` (stat caps, every commissioner adjustment, injuries, re-draft edge cases, post-game maths), `test/edge-cases.test.ts` (commissioner tools, malformed or oversized requests, competition editing and voiding, simultaneous moves on the pitch, upgrading an old database) and `test/names.test.ts`.
+   **Coverage floor:** this step also measures how much of the rules engine and server code the tests run, and fails if that drops below the floor in `vitest.config.ts` (about 98% of statements and 94% of branches are reached today). A new feature without tests makes the run fail. Run just this part with `npm run test:coverage`.
 3. **Production build** of the site.
-4. **Browser click-through**: opens every screen at desktop and phone sizes, clicks through a whole league and two coaches playing on the virtual pitch, and flags any text or panel that spills off the screen. Screenshots go to `e2e-shots/`. This step needs Playwright with Chromium (`npm i -D playwright && npx playwright install chromium`); without it, it is skipped. Add `-- --no-browser` to skip it on purpose.
+4. **Browser click-through**: opens every screen at desktop and phone sizes and presses every button: a whole league and two coaches playing on the virtual pitch, every pitch control (dugouts, ball, dice, re-rolls, undo, turn and half controls), the commissioner page (PIN resets, roles, team transfers, backup), the ruleset editor, editing, withdrawing from, finishing and deleting competitions, rejecting and reverting results, level-ups by choice and by characteristic roll, releasing and returning players, the Sevens Secondary route, re-drafting and retiring. It also checks that refusals (a wrong PIN, for example) appear on screen and that someone whose session ends is sent back to the login screen. It flags any text or panel that spills off the screen. Screenshots go to `e2e-shots/`. This step needs Playwright with Chromium (`npm i -D playwright && npx playwright install chromium`); without it, it is skipped. Add `-- --no-browser` to skip it on purpose.
 
 It never touches your league database: the browser step runs its own server on port 3999 (`TEST_PORT` to change) with a temporary database.
 
@@ -130,7 +132,7 @@ src/shared/     rules engine shared by server and client
 src/server/     Express API, SQLite, PIN auth
 src/client/     React UI
   art/          original SVG art: team crests, icons, stadium hero, textures (open /art for the gallery)
-test/           Vitest suites (engine, virtual pitch, API, season-long acceptance test)
+test/           Vitest suites (engine, virtual pitch, API, season-long acceptance test, edge cases; helpers.ts runs a throwaway server)
 scripts/        test-all.mjs (npm run test:full) and e2e.cjs (browser click-through)
 ```
 

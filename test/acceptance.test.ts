@@ -11,120 +11,28 @@
  * restart on the same database) and retiring teams.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import type { AddressInfo } from 'node:net';
-import type { Server } from 'node:http';
-import { openDb, type DB } from '../src/server/db.ts';
-import { createApp } from '../src/server/app.ts';
-import { getRoster, SKILLS } from '../src/shared/rules.ts';
+import { SKILLS } from '../src/shared/rules.ts';
 import { ADVANCEMENT_COSTS } from '../src/shared/config.ts';
 import { eligibleSkills, playerValue, redraftBudget } from '../src/shared/engine.ts';
 import { BLOCK_FACES } from '../src/shared/board.ts';
 import type { Player, Team } from '../src/shared/types.ts';
 import type { Ruleset } from '../src/shared/ruleset.ts';
+import { CLASSIC, Coach, HYBRID, lineman, OFFICIAL, PNG_1PX, position, refused, report, teamBody, TestServer, times } from './helpers.ts';
 
 vi.setConfig({ testTimeout: 60_000 });
 
-// ------------------------------------------------------------------ server on a real database file
-
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bb7-acceptance-'));
-const dbFile = path.join(dir, 'league.db');
-let server: Server;
-let db: DB;
-let base = '';
-
-async function startServer() {
-  db = openDb(dbFile);
-  server = createApp(db).listen(0);
-  await new Promise((r) => server.once('listening', r));
-  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-}
-async function stopServer() {
-  server.closeAllConnections();
-  await new Promise((r) => server.close(r));
-  db.close();
-}
-beforeAll(startServer);
-afterAll(async () => {
-  await stopServer();
-  fs.rmSync(dir, { recursive: true, force: true });
-});
-
-// ------------------------------------------------------------------ helpers
-
-type Res = { status: number; data: any; headers: Headers; raw?: Buffer };
-
-class Coach {
-  cookie = '';
-  constructor(public name: string, public pin: string) {}
-  async call(method: string, url: string, body?: unknown): Promise<Res> {
-    const res = await fetch(base + '/api' + url, {
-      method,
-      headers: { 'Content-Type': 'application/json', ...(this.cookie ? { Cookie: this.cookie } : {}) },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-    const set = res.headers.get('set-cookie');
-    if (set) this.cookie = set.split(';')[0];
-    const type = res.headers.get('content-type') ?? '';
-    if (!type.includes('json')) return { status: res.status, data: null, headers: res.headers, raw: Buffer.from(await res.arrayBuffer()) };
-    const text = await res.text();
-    return { status: res.status, data: text ? JSON.parse(text) : null, headers: res.headers };
-  }
-  get = (url: string) => this.call('GET', url);
-  post = (url: string, body: unknown = {}) => this.call('POST', url, body);
-  put = (url: string, body: unknown = {}) => this.call('PUT', url, body);
-  del = (url: string) => this.call('DELETE', url);
-  /** Call and insist on success; a failure shows the server's message. */
-  async ok(method: string, url: string, body?: unknown) {
-    const r = await this.call(method, url, body);
-    if (r.status !== 200) throw new Error(`${this.name}: ${method} ${url} → ${r.status} ${JSON.stringify(r.data)}`);
-    return r.data;
-  }
-  act = (teamId: number, action: Record<string, unknown>) => this.post(`/teams/${teamId}/action`, action);
-  team = async (id: number) => (await this.ok('GET', `/teams/${id}`)) as { team: Team; summary: any; value: any; log: { kind: string; text: string }[]; matches: any[]; rules: Ruleset; canEdit: boolean };
-}
-
-const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-/** The request must be refused with this status, and the message (or its details) must mention `fragment`. */
-function refused(r: Res, status: number, fragment?: string) {
-  const text = [r.data?.error, ...(r.data?.details ?? [])].filter(Boolean).join(' | ');
-  expect(r.status, `expected ${status}, got ${r.status}: ${text}`).toBe(status);
-  if (fragment) expect(text, `message should mention "${fragment}"`).toMatch(new RegExp(escape(fragment), 'i'));
-}
-
-const OFFICIAL = 1;
-const HYBRID = 2;
-const CLASSIC = 3;
-
-const position = (rosterId: string, name: string) => {
-  const p = getRoster(rosterId)!.positions.find((x) => x.name.toLowerCase().includes(name.toLowerCase()));
-  if (!p) throw new Error(`No ${name} in ${rosterId}`);
-  return p.id;
-};
-const lineman = (rosterId: string) => getRoster(rosterId)!.positions.find((p) => p.keywords?.includes('Lineman'))!.id;
-const isLineman = (rosterId: string, positionId: string) => !!getRoster(rosterId)!.positions.find((p) => p.id === positionId)?.keywords?.includes('Lineman');
-
-function teamBody(name: string, rosterId: string, rulesetId: number, positions: string[], extra: Record<string, unknown> = {}) {
-  return {
-    name, rosterId, rulesetId,
-    players: positions.map((positionId) => ({ positionId })),
-    veteranIndex: positions.findIndex((p) => isLineman(rosterId, p)),
-    rerolls: 1, apothecary: false, assistantCoaches: 0, cheerleaders: 0, dedicatedFans: 1,
-    ...extra,
-  };
-}
-const times = (n: number, v: string) => Array.from({ length: n }, () => v);
-const PNG_1PX = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+const srv = new TestServer();
+beforeAll(() => srv.start());
+afterAll(() => srv.dispose());
+type Lines = Record<string, Record<string, unknown>>;
 
 // ------------------------------------------------------------------ the cast
 
-const ana = new Coach('Ana', '1234'); // commissioner (registers first)
-const bob = new Coach('Bob', '9876');
-const cat = new Coach('Cat', '5555');
-const dee = new Coach('Dee', '4321'); // a coach with no part in most games
-const eve = new Coach('Eve', '7777');
+const ana = new Coach(srv, 'Ana', '1234'); // commissioner (registers first)
+const bob = new Coach(srv, 'Bob', '9876');
+const cat = new Coach(srv, 'Cat', '5555');
+const dee = new Coach(srv, 'Dee', '4321'); // a coach with no part in most games
+const eve = new Coach(srv, 'Eve', '7777');
 
 const ids = {
   anaOrcs: 0, anaSpare: 0, anaSevens: 0, bobHumans: 0, bobSevens: 0, catDwarfs: 0, deeDwarfs: 0, bobCup: 0,
@@ -139,13 +47,13 @@ describe('1. Accounts, PINs and permissions', () => {
     expect((await ana.get('/auth/status')).data.firstRun).toBe(true);
     expect((await ana.ok('POST', '/auth/register', { name: ana.name, pin: ana.pin })).coach.is_admin).toBe(1);
     for (const c of [bob, cat, dee, eve]) expect((await c.ok('POST', '/auth/register', { name: c.name, pin: c.pin })).coach.is_admin).toBe(0);
-    const status = (await new Coach('x', '').get('/auth/status')).data;
+    const status = (await new Coach(srv, 'x', '').get('/auth/status')).data;
     expect(status.firstRun).toBe(false);
     expect(status.coaches).toEqual(['Ana', 'Bob', 'Cat', 'Dee', 'Eve']);
   });
 
   it('refuses bad registrations', async () => {
-    const x = new Coach('x', '');
+    const x = new Coach(srv, 'x', '');
     refused(await x.post('/auth/register', { name: '', pin: '1234' }), 400, 'coach name');
     refused(await x.post('/auth/register', { name: 'x'.repeat(33), pin: '1234' }), 400, 'max 32');
     refused(await x.post('/auth/register', { name: 'Zed', pin: '12' }), 400, '4–8 digits');
@@ -155,7 +63,7 @@ describe('1. Accounts, PINs and permissions', () => {
   });
 
   it('keeps logged-out visitors out of everything but the login screen', async () => {
-    const anon = new Coach('anon', '');
+    const anon = new Coach(srv, 'anon', '');
     expect((await anon.get('/auth/status')).status).toBe(200);
     expect((await anon.get('/settings')).status).toBe(200);
     for (const url of ['/teams', '/dashboard', '/competitions', '/rulesets', '/matches/1', '/boards/1', '/admin/coaches']) {
@@ -165,11 +73,11 @@ describe('1. Accounts, PINs and permissions', () => {
   });
 
   it('checks PINs and locks a name after five wrong guesses', async () => {
-    refused(await new Coach('x', '').post('/auth/login', { name: 'Bob', pin: '0000' }), 401, 'Wrong name or PIN');
-    refused(await new Coach('x', '').post('/auth/login', { name: 'Nobody', pin: '1234' }), 401);
-    const ok = new Coach('Bob', bob.pin);
+    refused(await new Coach(srv, 'x', '').post('/auth/login', { name: 'Bob', pin: '0000' }), 401, 'Wrong name or PIN');
+    refused(await new Coach(srv, 'x', '').post('/auth/login', { name: 'Nobody', pin: '1234' }), 401);
+    const ok = new Coach(srv, 'Bob', bob.pin);
     expect((await ok.post('/auth/login', { name: 'bob', pin: bob.pin })).status).toBe(200); // names are not case-sensitive
-    const guesser = new Coach('x', '');
+    const guesser = new Coach(srv, 'x', '');
     for (let i = 0; i < 5; i++) await guesser.post('/auth/login', { name: 'Dee', pin: '0000' });
     refused(await guesser.post('/auth/login', { name: 'Dee', pin: dee.pin }), 429, 'Too many wrong PINs');
     // Dee's existing session is unaffected
@@ -180,9 +88,9 @@ describe('1. Accounts, PINs and permissions', () => {
     refused(await bob.post('/auth/pin', { oldPin: '0000', newPin: '2468' }), 401, 'Current PIN is wrong');
     refused(await bob.post('/auth/pin', { oldPin: bob.pin, newPin: '24' }), 400, '4–8 digits');
     await bob.ok('POST', '/auth/pin', { oldPin: bob.pin, newPin: '2468' });
-    refused(await new Coach('x', '').post('/auth/login', { name: 'Bob', pin: bob.pin }), 401);
+    refused(await new Coach(srv, 'x', '').post('/auth/login', { name: 'Bob', pin: bob.pin }), 401);
     bob.pin = '2468';
-    await new Coach('x', '').ok('POST', '/auth/login', { name: 'Bob', pin: bob.pin });
+    await new Coach(srv, 'x', '').ok('POST', '/auth/login', { name: 'Bob', pin: bob.pin });
   });
 
   it('keeps commissioner tools for commissioners', async () => {
@@ -221,7 +129,7 @@ describe('1. Accounts, PINs and permissions', () => {
   });
 
   it('logs out', async () => {
-    const tmp = new Coach('Eve', eve.pin);
+    const tmp = new Coach(srv, 'Eve', eve.pin);
     await tmp.ok('POST', '/auth/login', { name: 'Eve', pin: eve.pin });
     await tmp.ok('POST', '/auth/logout');
     refused(await tmp.get('/teams'), 401);
@@ -556,10 +464,6 @@ async function fixture(a: number, b: number) {
   const c = await ana.ok('GET', `/competitions/${ids.spring}`);
   const m = c.matches.find((x: any) => [x.home.id, x.away.id].sort().join() === [a, b].sort().join());
   return { id: m.id as number, side: (team: number) => (m.home.id === team ? 'home' : 'away') as 'home' | 'away' };
-}
-type Lines = Record<string, Record<string, unknown>>;
-function report(sides: Partial<Record<'home' | 'away', { players?: Lines } & Record<string, unknown>>>, extra: Record<string, unknown> = {}) {
-  return { fanAttendance: 8, home: { players: {}, ...sides.home }, away: { players: {}, ...sides.away }, ...extra };
 }
 
 describe('7. Match reports and the post-game sequence', () => {
@@ -1308,8 +1212,8 @@ describe('14. History is kept', () => {
     const comp = await bob.ok('GET', `/competitions/${ids.spring}`);
     const boards = (await bob.ok('GET', `/teams/${ids.bobHumans}`)).matches.map((m: any) => m.id);
     const board = await bob.ok('GET', `/boards/${boards[0]}`);
-    await stopServer();
-    await startServer();
+    await srv.stop();
+    await srv.start();
     expect(await bob.ok('GET', `/teams/${ids.anaOrcs}`)).toEqual({ ...team, canEdit: false });
     expect(await bob.ok('GET', `/competitions/${ids.spring}`)).toEqual(comp);
     expect(await bob.ok('GET', `/boards/${boards[0]}`)).toEqual(board);

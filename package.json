@@ -15,6 +15,7 @@
     "start": "NODE_ENV=production tsx src/server/index.ts",
     "test": "vitest run",
     "test:acceptance": "vitest run test/acceptance.test.ts",
+    "test:coverage": "vitest run --coverage",
     "test:full": "node scripts/test-all.mjs",
     "typecheck": "tsc --noEmit"
   },
@@ -31,6 +32,7 @@
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
+    "@vitest/coverage-v8": "5.1.2",
     "concurrently": "^10.1.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

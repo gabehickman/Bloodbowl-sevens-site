@@ -1,7 +1,7 @@
 import { Component, StrictMode, createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom';
-import { api, ApiError } from './api.ts';
+import { api, ApiError, onSessionLost } from './api.ts';
 import '@fontsource/grenze-gotisch/700.css';
 import '@fontsource/barlow-condensed/500.css';
 import '@fontsource/barlow-condensed/600.css';
@@ -90,6 +90,8 @@ function App() {
       .finally(() => { done = true; clearTimeout(timer); });
     return () => { done = true; clearTimeout(timer); };
   }, [attempt]);
+  // a session that ends while a page is open (PIN reset by the commissioner, logged out in another tab) goes back to the login screen
+  useEffect(() => onSessionLost(() => setMe(null)), []);
   if (state === 'loading') return <p className="boot">Loading the league…</p>;
   if (state === 'offline') {
     return (

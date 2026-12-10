@@ -118,8 +118,14 @@ const RACE_STYLE: Record<string, (positionName: string) => string> = {
 
 const pickOne = <T,>(list: T[], rng: () => number) => list[Math.floor(rng() * list.length)];
 
+/** The naming style for a player, or undefined if the team type has none (the human style is used then). */
+export function nameStyle(rosterId: string, positionName = ''): string | undefined {
+  const key = RACE_STYLE[rosterId]?.(positionName);
+  return key && key in STYLES ? key : undefined;
+}
+
 export function randomPlayerName(rosterId: string, positionName = '', rng: () => number = Math.random): string {
-  const style = STYLES[(RACE_STYLE[rosterId] ?? (() => 'human'))(positionName)] ?? STYLES.human;
+  const style = STYLES[nameStyle(rosterId, positionName) ?? 'human'];
   return `${pickOne(style.first, rng)}${style.joiner ?? ' '}${pickOne(style.last, rng)}`.trim();
 }
 

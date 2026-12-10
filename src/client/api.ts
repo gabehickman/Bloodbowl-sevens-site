@@ -4,6 +4,13 @@ export class ApiError extends Error {
   }
 }
 
+const sessionLost = new Set<() => void>();
+/** Called when the server says the session is gone (PIN reset, logged out elsewhere). Returns an unsubscribe. */
+export function onSessionLost(fn: () => void) {
+  sessionLost.add(fn);
+  return () => { sessionLost.delete(fn); };
+}
+
 async function request<T>(method: string, url: string, body?: unknown): Promise<T> {
   const res = await fetch(`/api${url}`, {
     method,
@@ -18,6 +25,7 @@ async function request<T>(method: string, url: string, body?: unknown): Promise<
   } catch {
     throw new ApiError('The server sent an unexpected reply. Is the API running?', 502);
   }
+  if (res.status === 401 && !url.startsWith('/auth/')) for (const fn of sessionLost) fn();
   if (!res.ok) throw new ApiError(data?.error ?? res.statusText, res.status, data?.details);
   return data as T;
 }

@@ -7,8 +7,11 @@ const B = process.env.BASE ?? 'http://localhost:3123';
 require('fs').mkdirSync(S, { recursive: true });
 
 const errors = [];
+const refusals = []; // HTTP errors the script provoked on purpose (wrong PIN etc.)
+let allowHttp = 0;
 const overflowReport = [];
 const visited = new Set();
+const gone = new Set(); // pages the script deleted on purpose
 let shot = 0;
 
 async function overflow(page, label) {
@@ -52,12 +55,39 @@ async function snap(page, name, full = true) {
 async function mk(opts = { viewport: { width: 1280, height: 900 } }) {
   const ctx = await browser.newContext(opts);
   const page = await ctx.newPage();
+  page.setDefaultTimeout(15000);
   page.on('dialog', (d) => d.accept());
   page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
-  page.on('console', (m) => m.type() === 'error' && errors.push('console: ' + m.text()));
-  page.on('response', async (r) => { if (r.status() >= 400 && r.url().includes('/api/')) errors.push(`HTTP ${r.status()} ${r.request().method()} ${r.url()} ${(await r.text().catch(() => '')).slice(0, 160)}`); });
+  page.on('console', (m) => m.type() === 'error' && (allowHttp > 0 ? refusals : errors).push('console: ' + m.text()));
+  page.on('response', async (r) => {
+    if (r.status() < 400 || !r.url().includes('/api/')) return;
+    const list = allowHttp > 0 ? refusals : errors;
+    list.push(`HTTP ${r.status()} ${r.request().method()} ${r.url()} ${(await r.text().catch(() => '')).slice(0, 160)}`);
+  });
   return page;
 }
+
+/** Runs one part of the click-through; a failure is reported and the rest still runs. */
+async function step(name, fn) {
+  try { await fn(); } catch (e) {
+    errors.push(`step "${name}" failed: ${e.message.split('\n')[0]}`);
+    for (const ctx of browser.contexts()) for (const pg of ctx.pages()) await pg.screenshot({ path: `${S}FAIL-${name.replace(/\W+/g, '_')}-${Math.random().toString(36).slice(2, 5)}.png`, fullPage: true }).catch(() => {});
+  }
+}
+
+/** Does something the server must refuse, and checks the refusal is shown on screen. */
+async function refusal(page, fn, re) {
+  allowHttp++;
+  try {
+    await fn();
+    const alert = page.locator('.alert.error').first();
+    await alert.waitFor({ timeout: 5000 });
+    const text = await alert.innerText();
+    if (!re.test(text)) errors.push(`Refusal message "${text}" does not match ${re}`);
+  } finally { await page.waitForTimeout(300); allowHttp--; }
+}
+
+const okAlert = (page, re) => page.locator('.alert.ok', { hasText: re }).first().waitFor({ timeout: 5000 });
 
 const pick = async (scope, re) => {
   const pg = typeof scope.page === 'function' ? scope.page() : scope;
@@ -173,6 +203,7 @@ let browser;
   await snap(a, 'ruleset-new-modal', false);
   await a.click('.modal button:has-text("Create and edit")');
   await a.waitForURL(/\/rulesets\/\d+/);
+  const houseRuleset = a.url();
   await a.waitForTimeout(400);
   if (await a.locator('button:has-text("Edit")').count()) await a.click('button:has-text("Edit")');
   await snap(a, 'ruleset-editor');
@@ -382,6 +413,368 @@ let browser;
   await a.click('.tabs button:has-text("Leaderboards")');
   await snap(a, 'comp-spp-leaders');
 
+
+  // ---------------------------------------------------------- every other button
+  // Each step stands alone: a failure is reported and the rest still run.
+  let gRats, ownBoard, voidBoard;
+
+  await step('login refusal and log out', async () => {
+    const p = await mk();
+    await p.goto(B);
+    await refusal(p, async () => {
+      await p.selectOption('form select', 'Gabe');
+      await p.fill('input[type=password]', '0000');
+      await p.click('button:has-text("Enter the stadium")');
+    }, /PIN/i);
+    await snap(p, 'login-refused', false);
+    await login(p, 'Gabe', '1234');
+    await p.click('header button:has-text("Log out")');
+    await p.waitForSelector('button:has-text("Enter the stadium")');
+    await p.context().close();
+  });
+
+  await step('team builder: back buttons, colours, remove, fewer re-rolls', async () => {
+    await a.goto(B + '/teams/new');
+    await a.click('button.card:has(.title:text-is("Official Sevens"))');
+    await a.click('button:has-text("Change ruleset")');
+    await a.click('button.card:has(.title:text-is("Official Sevens"))');
+    await a.click('button.team-card:has(.title:text-is("Dwarf"))');
+    await a.click('button:has-text("Change team type")');
+    await a.click('button.team-card:has(.title:text-is("Skaven"))');
+    await a.locator('input[aria-label="Primary colour"]').fill('#2a7a3a');
+    await a.click('button:text-is("Default")');
+    await a.fill('input[placeholder="e.g. The Reikland Reavers"]', 'Undercity Runners');
+    for (const [pos, n] of [['Gutter Runner', 1], ['Skaven Blitzer', 1], ['Skaven Thrower', 1], ['Skaven Clanrat', 5]]) for (let i = 0; i < n; i++) await a.click(`button[aria-label="Hire ${pos}"]`);
+    await a.click('button[aria-label="Remove Skaven Clanrat"]');
+    await a.click('button[aria-label="More Team re-rolls"]');
+    await a.click('button[aria-label="Fewer Team re-rolls"]');
+    await a.fill('input[aria-label="Name of player 1"]', 'Skritt Quicktail');
+    if (await a.locator('input[name=veteran]').count()) await a.locator('input[name=veteran]').last().check();
+    await a.click('button:has-text("Found the team")');
+    await a.waitForURL(/\/teams\/\d+$/);
+    gRats = Number(a.url().split('/').pop());
+    await a.waitForSelector('text=Team value');
+    if (!(await a.locator('text=Skritt Quicktail').count())) errors.push('Typed player name not saved');
+  });
+
+  await step('board: both sides, every control', async () => {
+    await a.goto(`${B}/teams/${gRats}`);
+    await a.click('button:has-text("Friendly")');
+    await pick(a.locator('.modal'), /Grudgebearers/);
+    await a.click('.modal button:has-text("Create match")');
+    await a.waitForURL(/\/matches\/\d+$/);
+    await a.click('a:has-text("Play online")');
+    await a.waitForSelector('.acting-as');
+    ownBoard = a.url();
+    await snap(a, 'board-both-sides', false);
+    await a.click('.acting-as button:has-text("Grudgebearers")');
+    await a.click('button:has-text("Fill in roster order")');
+    await a.click('.acting-as button:has-text("Undercity Runners")');
+    await a.click('button:has-text("Fill in roster order")');
+    await a.click('.acting-as button:has-text("Follow the turn")');
+    // a reserve circle: add it, select it from the line-up, remove it
+    const before = await a.locator('.lineup-row').count();
+    await a.click('button:has-text("+ Reserve circle")');
+    await a.waitForFunction((n) => document.querySelectorAll('.lineup-row').length === n + 1, before);
+    await a.locator('.lineup-row').last().locator('button').click();
+    await a.click('.piece-panel button:has-text("Remove circle")');
+    await a.waitForFunction((n) => document.querySelectorAll('.lineup-row').length === n, before);
+    // line-up select: swap the first circle's player
+    await a.locator('.lineup-row select').first().selectOption({ index: 0 });
+    await a.click('button:has-text("Fill in roster order")');
+    // status buttons, dugout boxes, back onto the pitch
+    await a.locator('.piece.mine').first().click();
+    await a.click('.piece-panel button:has-text("Stunned")');
+    await a.click('.piece-panel button:has-text("Standing")');
+    await a.click('.piece-panel button:has-text("To Reserves")');
+    await a.click('.piece-panel button:has-text("To Casualties")');
+    await a.locator('.sq[aria-label="Square 3, 2"]').click({ force: true });
+    await a.waitForTimeout(300);
+    // move then undo, then reset formation
+    await a.locator('.piece.mine').nth(1).click();
+    await a.locator('.sq[aria-label="Square 4, 2"]').click({ force: true });
+    await a.click('.piece-panel button[aria-label="Deselect"]');
+    await a.click('button:text-is("Undo")');
+    await a.click('button:has-text("Reset formation")');
+    // the ball: give it, pick it up from the carrier, drop it, cancel, take it off
+    await a.locator('.piece.mine').nth(2).click();
+    await a.click('.piece-panel button:has-text("Give ball")');
+    await a.click('.piece-panel button[aria-label="Deselect"]');
+    await a.locator('.piece .carry').click();
+    await a.locator('.sq[aria-label="Square 5, 3"]').click({ force: true });
+    await a.locator('button[aria-label="The ball"]').click();
+    await a.click('.board-side button:text-is("Cancel")');
+    await a.locator('button[aria-label="The ball"]').click();
+    await a.click('button:has-text("Take it off the pitch")');
+    await a.waitForFunction(() => !document.querySelector('button[aria-label="The ball"]'));
+    // re-rolls, score, every die
+    await a.click('button[aria-label="Add a home re-roll"]');
+    await a.click('button[aria-label="Use a home re-roll"]');
+    await a.click('button[aria-label="Away touchdown"]');
+    for (const d of await a.locator('.dice-buttons button').all()) await d.click();
+    // turn and half controls
+    await a.click('summary:has-text("Turn & half controls")');
+    await a.click('button:has-text("Away team\'s turn")');
+    await a.click('button:has-text("Home team\'s turn")');
+    await a.click('button[aria-label="Home touchdown"]');
+    await a.click('button:has-text("Remove one of your TDs")');
+    await a.click('button:has-text("Next half")');
+    await a.waitForSelector('.bh-turn:has-text("Half 2")');
+    await snap(a, 'board-controls');
+    const log = await a.locator('.log-list li').count();
+    if (log < 15) errors.push(`Board log has only ${log} entries after every control was used`);
+    // a third party only watches
+    await b.goto(ownBoard);
+    await b.waitForSelector('text=You are watching');
+    if (await b.locator('.dice-buttons').count()) errors.push('A spectator can roll dice');
+  });
+
+  await step('admin page: PINs, roles, league name, transfer, backup', async () => {
+    await a.goto(B + '/admin');
+    await a.fill('input[placeholder=current]', '1234');
+    await a.fill('input[placeholder=new]', '4321');
+    await a.click('button:has-text("Change PIN")');
+    await okAlert(a, 'PIN changed');
+    await a.fill('input[placeholder=current]', '4321');
+    await a.fill('input[placeholder=new]', '1234');
+    await a.click('button:has-text("Change PIN")');
+    await a.waitForTimeout(400);
+    const league = a.locator('.field', { hasText: 'League name' }).locator('input');
+    await league.fill('Reikland Sevens Club');
+    await league.blur();
+    await okAlert(a, 'League settings saved');
+    const samRow = a.locator('tr', { hasText: 'Sam' }).first();
+    // the box follows the server, so wait for the reload rather than the click
+    const role = samRow.locator('input[type=checkbox]');
+    await role.click();
+    await okAlert(a, 'Role updated');
+    await a.waitForFunction((el) => el.checked, await role.elementHandle());
+    await role.click();
+    await a.waitForFunction((el) => !el.checked, await role.elementHandle());
+    // resetting Sam's PIN ends Sam's sessions: Sam's open board must fall back to the login screen
+    await b.goto(ownBoard);
+    await b.waitForSelector('.pitch .piece');
+    allowHttp++;
+    try {
+      await samRow.locator('input[placeholder="new PIN"]').fill('5678');
+      await samRow.locator('button:has-text("Set")').click();
+      await okAlert(a, 'PIN for Sam reset');
+      await b.waitForSelector('button:has-text("Enter the stadium")', { timeout: 8000 });
+    } finally { await b.waitForTimeout(300); allowHttp--; }
+    await login(b, 'Sam', '5678');
+    const classicRow = a.locator('tr', { hasText: 'Classic Orcs' });
+    await pick(classicRow, /^Gabe$/);
+    await okAlert(a, 'Team transferred');
+    await pick(classicRow, /^Sam$/);
+    await a.waitForTimeout(400);
+    await snap(a, 'admin-used');
+    const backup = await a.request.get(B + '/api/admin/backup');
+    const data = await backup.json();
+    if (!backup.ok() || !Array.isArray(data.teams) || data.teams.length < 5) errors.push('Backup download is missing teams');
+    if (JSON.stringify(data).includes('pin_hash')) errors.push('Backup contains PIN hashes');
+    const transferred = await (await a.request.get(`${B}/api/teams/${sClassic}`)).json();
+    if (transferred.summary?.coachName !== 'Sam') errors.push(`Classic Orcs not handed back to Sam (coach ${transferred.summary?.coachName})`);
+    // a coach without the commissioner role: account page only, wrong PIN refused
+    await b.goto(B + '/admin');
+    if (await b.locator('h2:has-text("Coaches")').count()) errors.push('A normal coach sees the coach list');
+    await refusal(b, async () => {
+      await b.fill('input[placeholder=current]', '9999');
+      await b.fill('input[placeholder=new]', '1111');
+      await b.click('button:has-text("Change PIN")');
+    }, /PIN/i);
+  });
+
+  await step('ruleset editor: roster picks, save, delete', async () => {
+    await a.goto(houseRuleset);
+    await a.waitForTimeout(400);
+    if (await a.locator('button:text-is("Edit")').count()) await a.click('button:text-is("Edit")');
+    await a.click('button:has-text("Select all (then untick)")');
+    await a.click('button:has-text("Allow all")');
+    await a.click('button:has-text("Save ruleset") >> nth=0');
+    await a.waitForTimeout(400);
+    await a.click('button:text-is("Delete")');
+    await a.waitForURL(/\/rulesets$/);
+    gone.add(new URL(houseRuleset).pathname);
+    if (await a.locator('text=House Sevens with Classic injuries').count()) errors.push('Deleted ruleset still listed');
+  });
+
+  await step('competitions: filters, edit, withdraw, report edit/reject/revert, finish, delete', async () => {
+    await a.goto(B + '/competitions');
+    for (const t of await a.locator('.tabs button').all()) await t.click();
+    const c = await newComp(a, { name: 'Spring Sevens League', format: 'League', ruleset: 'Sevens + BB2025 progression' });
+    await a.click('.page-head button:text-is("Edit")');
+    await a.fill('.modal input >> nth=0', 'Spring Sevens League II');
+    await a.click('.modal button:text-is("Save")');
+    await a.waitForSelector('h1:has-text("Spring Sevens League II")');
+    await join(a, c, /Reikland/);
+    await join(b, c, /Gouged/);
+    await b.click('button:has-text("Withdraw Gouged Eye 7s")');
+    await b.waitForSelector('.join-panel');
+    await join(b, c, /Gouged/);
+    await a.goto(`${B}/competitions/${c}`);
+    await a.click('button:has-text("Start & generate fixtures")');
+    await a.waitForTimeout(500);
+    const m = await playFirstFixture(a, c, 'spring', { tds: 1 });
+    await a.click('button:has-text("Edit my report")');
+    await a.click('button:has-text("Submit result")');
+    await a.waitForSelector('text=Result submitted');
+    await b.goto(m);
+    await b.click('button:has-text("Reject / re-enter")');
+    await b.waitForSelector('button:has-text("Submit result")');
+    await playFirstFixture(a, c, 'spring2', { tds: 1 });
+    await b.goto(m);
+    await b.click('button:has-text("Confirm result")');
+    await b.waitForSelector('text=Full time');
+    await a.goto(m);
+    await a.click('button:has-text("Revert result")');
+    await a.waitForSelector('text=Result submitted');
+    await a.click('button:has-text("Reject / re-enter")');
+    await a.waitForSelector('button:has-text("Submit result")');
+    voidBoard = m + '/board';
+    await a.goto(`${B}/competitions/${c}`);
+    await a.click('.page-head button:text-is("Finish")');
+    await a.waitForSelector('.page-head :text("Finished")');
+    await a.goto(m);
+    await a.waitForSelector('text=This fixture was voided');
+    await a.goto(voidBoard);
+    await a.waitForSelector('text=read-only');
+    await a.goto(`${B}/competitions/${c}`);
+    await a.click('.page-head button:text-is("Delete")');
+    await a.waitForURL(/\/competitions$/);
+    for (const u of [`/competitions/${c}`, new URL(m).pathname, new URL(voidBoard).pathname]) gone.add(u);
+  });
+
+  await step('open ladder: arrange a match', async () => {
+    const o = await newComp(a, { name: 'Open Challenge Ladder', format: 'Open ladder', ruleset: 'Sevens + BB2025 progression' });
+    await join(a, o, /Reikland/);
+    await join(b, o, /Gouged/);
+    await a.goto(`${B}/competitions/${o}`);
+    await a.click('.tabs button:has-text("Fixtures")');
+    await a.locator('.card select').nth(0).selectOption({ index: 1 });
+    await a.locator('.card select').nth(1).selectOption({ index: 1 });
+    await a.click('.card button:has-text("Create")');
+    await a.waitForURL(/\/matches\/\d+$/);
+    await a.screenshot({ path: `${S}open-match.png` });
+    await a.click('button:has-text("Remove match")');
+    await a.waitForURL((u) => !/\/matches\//.test(u.pathname));
+  });
+
+  await step('knockout: next round crowns the champion', async () => {
+    await a.goto(`${B}/competitions/${compOff}`);
+    await a.click('button:has-text("Next round")');
+    await a.waitForTimeout(600);
+    if (!(await a.locator('.champion-banner').count())) errors.push('No champion shown after the knockout final');
+    await snap(a, 'knockout-champion');
+  });
+
+  await step('team page: staff, adjust, chosen skill, characteristic, release, return, image', async () => {
+    await a.goto(`${B}/teams/${gHuman}`);
+    await a.waitForSelector('text=Team value');
+    await a.click('button:has-text("Adjust")');
+    await a.fill('.modal input.num >> nth=0', '500');
+    await a.click('.modal button:has-text("Apply team changes")');
+    await a.waitForTimeout(300);
+    await a.locator('.modal select').selectOption({ index: 1 });
+    await a.fill('.modal .field:has-text("SPP") input', '60');
+    await a.click('.modal button:has-text("Apply SPP")');
+    await a.waitForTimeout(300);
+    await a.click('.modal button[aria-label="Close"]');
+    for (let i = 0; i < 20; i++) {
+      const buy = a.locator('.stat-tiles button:not([disabled])').first();
+      if (!(await buy.count())) break;
+      await buy.click();
+      await a.waitForTimeout(300);
+    }
+    if (await a.locator('.stat-tiles button:not([disabled])').count()) errors.push('Staff still buyable after 20 purchases');
+    // player #1: chosen primary skill, then a characteristic roll
+    const row1 = a.locator('table tbody tr').first();
+    await row1.locator('button.level-up').click();
+    const chosen = a.locator('.modal .advance-option', { hasText: 'Chosen Primary skill' });
+    await chosen.locator('select').selectOption({ index: 1 });
+    await chosen.locator('button:has-text("Take")').click();
+    await a.waitForSelector('.modal', { state: 'detached' });
+    await row1.locator('button.level-up').click();
+    await a.click('.modal button:has-text("Roll D8")');
+    await a.waitForSelector('.modal .alert.warn:has-text("Characteristic roll")');
+    await snap(a, 'characteristic-roll', false);
+    const plus = a.locator('.modal button:has-text("+1")');
+    if (await plus.count()) await plus.first().click();
+    else { await a.locator('.modal select').first().selectOption({ index: 1 }); await a.click('.modal button:has-text("Take primary")'); }
+    await a.waitForSelector('.modal', { state: 'detached' });
+    // undo that advancement from the commissioner panel
+    await a.click('button:has-text("Adjust")');
+    await a.locator('.modal select').selectOption({ index: 1 });
+    await a.click('.modal button:has-text("Undo last advancement")');
+    await a.waitForTimeout(300);
+    await a.click('.modal button[aria-label="Close"]');
+    // release the last player, show them, bring them back
+    const lastRow = a.locator('table tbody tr').last();
+    const name = (await lastRow.locator('button.pname').innerText()).trim();
+    await lastRow.locator('button:text-is("Edit")').click();
+    await a.click('.modal button:has-text("Release player")');
+    await a.waitForSelector('.modal', { state: 'detached' });
+    await a.locator('label.check:has-text("Show dead & released") input').check();
+    await a.waitForSelector('text=Released');
+    await a.click('button:has-text("Adjust")');
+    const opt = a.locator('.modal select option', { hasText: '(retired)' }).first();
+    await a.locator('.modal select').selectOption(await opt.getAttribute('value'));
+    await a.click('.modal button:has-text("Return to roster")');
+    await a.waitForTimeout(300);
+    for (const btn of await a.locator('.modal button:has-text("Clear Miss Next Game"), .modal button:has-text("Remove injury")').all()) await btn.click();
+    await a.click('.modal button[aria-label="Close"]');
+    await a.locator('label.check:has-text("Show dead & released") input').uncheck();
+    if (!(await a.locator('table tbody tr', { hasText: name }).count())) errors.push(`${name} not back on the roster`);
+    // image: remove it again
+    await a.click('button:has-text("Name & colours")');
+    await a.click('.modal button:has-text("Remove image")');
+    await a.waitForSelector('.modal label:has-text("Upload image")');
+    await a.click('.modal button[aria-label="Close"]');
+    await snap(a, 'team-after-extras');
+  });
+
+  await step('Sevens: granted advancement, secondary route, pro offers', async () => {
+    await a.goto(`${B}/teams/${gDwarf}`);
+    await a.waitForSelector('text=Team value');
+    await a.click('button:has-text("Adjust")');
+    await a.click('.modal button:has-text("Grant a Sevens advancement")');
+    await a.waitForTimeout(300);
+    await a.click('.modal button[aria-label="Close"]');
+    await a.click('button:has-text("Secondary route")');
+    await a.click('button:has-text("Select random player")');
+    await a.locator('.level-panel select').selectOption({ index: 1 });
+    await a.click('button:has-text("Roll twice")');
+    await a.waitForSelector('.level-panel :text("keep one")');
+    await snap(a, 'sevens-secondary', false);
+    await a.locator('.level-panel .btn-row button.primary').first().click();
+    await a.waitForTimeout(500);
+    for (let i = 0; i < 3; i++) {
+      const keep = a.locator('.alert.warn button:has-text("Keep"):not([disabled])').first();
+      const letGo = a.locator('.alert.warn button:has-text("Let go")').first();
+      if (await keep.count()) await keep.click(); else if (await letGo.count()) await letGo.click(); else break;
+      await a.waitForTimeout(300);
+    }
+  });
+
+  await step('re-draft and retire', async () => {
+    await b.goto(`${B}/teams/${sClassic}`);
+    await b.waitForSelector('text=Team value');
+    await b.click('button:has-text("Re-draft for a new season")');
+    const go = b.locator('.modal button:text-is("Re-draft")');
+    for (const box of await b.locator('.modal input[type=checkbox][aria-label^="Keep"]').all()) {
+      if (await go.isEnabled()) break;
+      await box.uncheck();
+    }
+    await b.locator('.modal input[type=checkbox][aria-label^="Keep"]').last().uncheck();
+    await go.click();
+    await b.waitForSelector('.modal', { state: 'detached' });
+    await b.click('.tabs button:has-text("History")');
+    if (!(await b.locator('text=/re-draft/i').count())) errors.push('Re-draft not in the team history');
+    await b.click('.tabs button:has-text("Roster")');
+    await b.click('button:has-text("Retire team")');
+    await b.waitForSelector('.badge:has-text("Retired")');
+    await snap(b, 'team-retired');
+  });
+
   // ---------------------------------------------------------- remaining screens
   for (const [path, name] of [['/', 'dashboard'], ['/teams', 'teams'], ['/rules', 'rules'], ['/rules/teams', 'rules-teams'], ['/rules/skills', 'rules-skills'],
     ['/rules/advancement', 'rules-adv'], ['/rules/faq', 'rules-faq'], ['/rules/sources', 'rules-sources'], ['/admin', 'admin'], ['/art', 'art']]) {
@@ -397,7 +790,7 @@ let browser;
   await login(phone, 'Gabe', '1234');
   const extra = [`/teams/${sClassic}`, `/teams/${sOrc}`, `/teams/${sSkaven}`, '/teams/new'];
   for (const path of [...visited, ...extra]) {
-    if (path === '/art') continue;
+    if (path === '/art' || gone.has(path)) continue;
     await phone.goto(B + path);
     await phone.waitForTimeout(500);
     await overflow(phone, `phone ${path}`);
@@ -409,7 +802,8 @@ let browser;
   await overflow(phone, 'phone hire modal');
   await phone.screenshot({ path: `${S}m-hire.png` });
 
-  console.log(JSON.stringify({ errors, overflow: overflowReport, visited: [...visited] }, null, 1));
+  if (!refusals.length) errors.push('No refusals were provoked; the refusal checks did not run');
+  console.log(JSON.stringify({ errors, overflow: overflowReport, refusalsSeen: refusals.length, visited: [...visited] }, null, 1));
   await browser.close();
   if (errors.length || overflowReport.length) process.exitCode = 1;
 })().catch(async (e) => {

@@ -5,3 +5,4 @@ dist/
 *.db-*
 .env
 e2e-shots/
+coverage

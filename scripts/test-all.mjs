@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Full test run: type check, rules/API tests (including the season-long acceptance test),
-// production build, and a browser click-through of every screen on a throwaway database.
+// Full test run: type check, rules/API tests (including the season-long acceptance test) with a
+// coverage floor, production build, and a browser click-through of every screen and button on a
+// throwaway database.
 //
 //   npm run test:full                  everything
 //   npm run test:full -- --no-browser  skip the browser click-through
@@ -41,15 +42,26 @@ function run(label, file, argv, { env = {}, capture = false } = {}) {
 }
 const record = (step, status, secs, note = '') => results.push({ step, status, secs, note });
 
-// 1–3: type check, tests, build
+// 1–3: type check, tests (with the coverage floor from vitest.config.ts), build
+let coverage = true;
+try { require.resolve('@vitest/coverage-v8', { paths: [root] }); } catch { coverage = false; }
+const testLabel = 'Rules, API and acceptance tests + coverage floor';
 const steps = [
   ['Type check', bin('typescript', 'tsc'), ['--noEmit', '-p', '.']],
-  ['Rules, API and acceptance tests', bin('vitest'), ['run']],
+  [testLabel, bin('vitest'), coverage ? ['run', '--coverage'] : ['run']],
   ['Production build', bin('vite'), ['build']],
 ];
 for (const [label, file, argv] of steps) {
-  const r = await run(label, file, argv);
-  record(label, r.code === 0 ? 'PASS' : 'FAIL', r.secs);
+  const r = await run(label, file, argv, { capture: label === testLabel });
+  let note = '';
+  if (label === testLabel) {
+    const tests = /Tests\s+(.+)/.exec(r.out)?.[1]?.trim();
+    const pct = (k) => new RegExp(`${k}\\s*:\\s*([\\d.]+%)`).exec(r.out)?.[1];
+    note = [tests && `tests: ${tests}`, coverage ? `coverage: statements ${pct('Statements')}, branches ${pct('Branches')}, functions ${pct('Functions')}, lines ${pct('Lines')}`
+      : 'coverage NOT checked: @vitest/coverage-v8 is missing, run npm install'].filter(Boolean).join('\n      ');
+    if (/ERROR: Coverage for .* does not meet/.test(r.out)) note += '\n      coverage fell below the floor in vitest.config.ts';
+  }
+  record(label, r.code === 0 && (coverage || label !== testLabel) ? 'PASS' : 'FAIL', r.secs, note);
 }
 
 // 4: browser click-through against a fresh server
@@ -83,7 +95,8 @@ else {
     const json = r.out.slice(r.out.indexOf('{'));
     try {
       const rep = JSON.parse(json);
-      note = `${rep.visited.length} screens, ${rep.errors.length} problems, ${rep.overflow.length} layout overflows; ${note}`;
+      note = `${rep.visited.length} screens, ${rep.errors.length} problems, ${rep.overflow.length} layout overflows, ${rep.refusalsSeen ?? 0} refusals shown on screen; ${note}`;
+      for (const e of rep.errors.slice(0, 10)) note += `\n        - ${e}`;
     } catch { /* the script failed before printing its report */ }
     record(label, r.code === 0 ? 'PASS' : 'FAIL', r.secs, note);
   }

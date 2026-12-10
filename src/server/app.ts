@@ -679,20 +679,32 @@ export function createApp(db: DB) {
   api.get('/admin/coaches', requireAdmin, wrap((_req, res) => {
     res.json(db.prepare(`SELECT c.id, c.name, c.is_admin, c.created_at, (SELECT COUNT(*) FROM teams t WHERE t.coach_id = c.id) AS teams FROM coaches c ORDER BY c.name`).all());
   }));
+  const getCoach = (id: number) => db.prepare('SELECT id, name, is_admin FROM coaches WHERE id = ?').get(id) as { id: number; name: string; is_admin: number } | undefined;
   api.post('/admin/coaches/:id/pin', requireAdmin, wrap((req, res) => {
+    const coach = getCoach(Number(req.params.id));
+    if (!coach) return res.status(404).json({ error: 'Coach not found.' });
     if (!validPin(req.body.pin)) return res.status(400).json({ error: 'PIN must be 4–8 digits.' });
-    db.prepare('UPDATE coaches SET pin_hash = ? WHERE id = ?').run(hashPin(req.body.pin), Number(req.params.id));
-    db.prepare('DELETE FROM sessions WHERE coach_id = ?').run(Number(req.params.id));
+    db.prepare('UPDATE coaches SET pin_hash = ? WHERE id = ?').run(hashPin(req.body.pin), coach.id);
+    db.prepare('DELETE FROM sessions WHERE coach_id = ?').run(coach.id);
     res.json({ ok: true });
   }));
   api.post('/admin/coaches/:id/admin', requireAdmin, wrap((req, res) => {
-    const id = Number(req.params.id);
-    if (id === req.coach!.id && !req.body.isAdmin) return res.status(400).json({ error: 'You cannot remove your own commissioner rights.' });
-    db.prepare('UPDATE coaches SET is_admin = ? WHERE id = ?').run(req.body.isAdmin ? 1 : 0, id);
+    const coach = getCoach(Number(req.params.id));
+    if (!coach) return res.status(404).json({ error: 'Coach not found.' });
+    if (coach.id === req.coach!.id && !req.body.isAdmin) return res.status(400).json({ error: 'You cannot remove your own commissioner rights.' });
+    db.prepare('UPDATE coaches SET is_admin = ? WHERE id = ?').run(req.body.isAdmin ? 1 : 0, coach.id);
     res.json({ ok: true });
   }));
   api.post('/admin/teams/:id/transfer', requireAdmin, wrap((req, res) => {
-    db.prepare('UPDATE teams SET coach_id = ? WHERE id = ?').run(Number(req.body.coachId), Number(req.params.id));
+    const row = getTeamRow(Number(req.params.id));
+    if (!row) return res.status(404).json({ error: 'Team not found.' });
+    const to = getCoach(Number(req.body.coachId));
+    if (!to) return res.status(400).json({ error: 'Choose a coach to hand the team to.' });
+    if (to.id === row.coach_id) return res.status(400).json({ error: `${row.name} already belongs to ${to.name}.` });
+    tx(() => {
+      db.prepare(`UPDATE teams SET coach_id = ?, updated_at = datetime('now') WHERE id = ?`).run(to.id, row.id);
+      log(row.id, req.coach!.id, 'transfer', `Handed over from ${row.coach_name} to ${to.name} by the commissioner.`);
+    });
     res.json({ ok: true });
   }));
   api.get('/admin/backup', requireAdmin, wrap((_req, res) => {
@@ -767,11 +779,15 @@ export function createApp(db: DB) {
   }));
 
   app.use('/api', api);
+  app.use('/api', (_req: Request, res: Response) => { res.status(404).json({ error: 'Not found.' }); });
 
   // error handler
   app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     if (err instanceof RuleError) return res.status(400).json({ error: err.message, details: err.details });
     if (err instanceof BoardError) return res.status(400).json({ error: err.message });
+    const type = (err as { type?: string } | null)?.type;
+    if (type === 'entity.parse.failed') return res.status(400).json({ error: 'The request could not be read.' });
+    if (type === 'entity.too.large') return res.status(413).json({ error: 'That is too large to upload.' });
     console.error(err);
     res.status(500).json({ error: 'Server error.' });
   });
