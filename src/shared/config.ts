@@ -5,55 +5,12 @@
  */
 import type { StatKey } from './types.ts';
 
-/** Sevens Team Draft List (Spike! Journal 22). */
-export const TEAM_BUILDING = {
-  budget: 600_000,
-  minPlayers: 7,
-  maxPlayers: 11,
-  /** At most this many players WITHOUT the Lineman keyword. */
-  maxNonLinemen: 4,
-  /** Sevens: every team pays a flat price per team re-roll, at draft and later (no doubling). */
-  rerollCost: 100_000,
-  maxRerolls: 6,
-  apothecaryCost: 80_000,
-  assistantCoachCost: 20_000,
-  maxAssistantCoaches: 3,
-  cheerleaderCost: 20_000,
-  maxCheerleaders: 3,
-  dedicatedFansStart: 1,
-  /** Sources conflict on buying extra fans at the draft; by default the draft starts at 1. */
-  dedicatedFansMaxAtCreation: 1,
-  dedicatedFansCost: 20_000,
-  dedicatedFansMax: 5,
-  /** One player must be named the team's Veteran (must have the Lineman keyword). */
-  veteranRequired: true,
-  /** Re-draft between seasons: 600k + treasury, capped. */
-  redraftBase: 600_000,
-  redraftCap: 750_000,
-};
-
-/** League-wide options the commissioner can change on the Commissioner page. */
+/** Site-wide settings. Game rules live in rulesets (see ruleset.ts). */
 export interface LeagueSettings {
-  /**
-   * 'sevens': official Sevens league advancement (no SPP; one skill per team per game).
-   * 'spp': core BB2025 Star Player Points and advancement table (optional rule).
-   */
-  advancementMode: AdvancementMode;
-  /** Sevens (per Spike! 22 summaries): players and staff cannot be fired. */
-  allowFiring: boolean;
-  /** Core post-game Expensive Mistakes step (unconfirmed for Sevens). */
-  expensiveMistakes: boolean;
-  /** Sevens "pro team offers" after advancement (unverified, see RULES.md). */
-  proTeamOffers: boolean;
   leagueName: string;
 }
-export type AdvancementMode = 'spp' | 'sevens';
 
 export const DEFAULT_LEAGUE_SETTINGS: LeagueSettings = {
-  advancementMode: 'spp',
-  allowFiring: true,
-  expensiveMistakes: true,
-  proTeamOffers: false,
   leagueName: 'Sevens League',
 };
 
@@ -118,8 +75,6 @@ export const SEVENS_ADVANCEMENT = {
 // ------------------------------------------------------------------ post-game
 
 export const POSTGAME = {
-  /** Winnings = (fan attendance / 2 + own TDs + 1 if you did not stall) x 10k. */
-  winningsPerUnit: 10_000,
   /** Treasury (before this game's winnings) from which Expensive Mistakes is rolled. */
   expensiveMistakesThreshold: 100_000,
   mvpPerTeam: 1,

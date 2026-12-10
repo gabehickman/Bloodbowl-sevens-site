@@ -1,0 +1,122 @@
+/** Shared page building blocks: headers, crests, tiles, fixtures, empty states. */
+import type { CSSProperties, ReactNode } from 'react';
+import { Link } from 'react-router-dom';
+import { Crest, ROSTER_COLORS } from '../art/Crest.tsx';
+import { gp } from '../util.tsx';
+
+export type Colors = { primary: string; secondary: string } | null | undefined;
+
+export function teamColors(rosterId: string, colors?: Colors): { primary: string; secondary: string } {
+  return colors ?? ROSTER_COLORS[rosterId] ?? { primary: '#8f1414', secondary: '#d6a83a' };
+}
+
+export function TeamCrest({ rosterId, colors, size = 48, title }: { rosterId: string; colors?: Colors; size?: number; title?: string }) {
+  const c = teamColors(rosterId, colors);
+  return (
+    <span className="crest-wrap" style={{ display: 'inline-flex', width: size, height: size * 1.15, flex: 'none' }}>
+      <Crest rosterId={rosterId} primary={c.primary} secondary={c.secondary} size={size} title={title} />
+    </span>
+  );
+}
+
+export function PageHeader({ title, kicker, sub, actions, crest }: {
+  title: ReactNode; kicker?: ReactNode; sub?: ReactNode; actions?: ReactNode; crest?: ReactNode;
+}) {
+  return (
+    <div className="page-head">
+      {crest}
+      <div className="titles">
+        {kicker && <div className="kicker">{kicker}</div>}
+        <h1>{title}</h1>
+        {sub && <div className="sub">{sub}</div>}
+      </div>
+      {actions && <div className="actions">{actions}</div>}
+    </div>
+  );
+}
+
+export function SectionTitle({ children }: { children: ReactNode }) {
+  return <h2 className="section-title">{children}</h2>;
+}
+
+export function Tile({ label, icon, value, children }: { label: ReactNode; icon?: ReactNode; value: ReactNode; children?: ReactNode }) {
+  return (
+    <div className="tile">
+      <div className="k">{icon}{label}</div>
+      <div className="v">{value}</div>
+      {children && <div className="tile-actions">{children}</div>}
+    </div>
+  );
+}
+
+export function Empty({ icon, children, action }: { icon?: ReactNode; children: ReactNode; action?: ReactNode }) {
+  return (
+    <div className="empty">
+      {icon}
+      <p>{children}</p>
+      {action}
+    </div>
+  );
+}
+
+export interface TeamSummary {
+  id: number; name: string; rosterId: string; rosterName: string; coachId: number; coachName: string; status: string;
+  tv: number; ctv: number; record: { w: number; d: number; l: number }; treasury: number; players: number;
+  rulesetId: number | null; rulesetName: string; pending: number; colors: Colors;
+}
+
+export function TeamCard({ t, showCoach = true }: { t: TeamSummary; showCoach?: boolean }) {
+  const c = teamColors(t.rosterId, t.colors);
+  return (
+    <Link to={`/teams/${t.id}`} className="card team-card" style={{ '--team-primary': c.primary, '--team-secondary': c.secondary } as CSSProperties}>
+      <TeamCrest rosterId={t.rosterId} colors={t.colors} size={56} />
+      <div style={{ minWidth: 0 }}>
+        <div className="title">{t.name}</div>
+        <div className="sub">{t.rosterName}{showCoach ? ` · coach ${t.coachName}` : ''}</div>
+        <div className="meta">
+          <span className="badge dark">TV {gp(t.tv)}</span>
+          <span className="badge">{t.record.w}-{t.record.d}-{t.record.l}</span>
+          <span className="badge">{t.players} players</span>
+          <span className="badge" title="Ruleset">{t.rulesetName}</span>
+          {t.status === 'retired' && <span className="badge red">Retired</span>}
+          {t.pending > 0 && <span className="badge green pulse">{t.pending} level-up{t.pending > 1 ? 's' : ''}</span>}
+        </div>
+      </div>
+    </Link>
+  );
+}
+
+export interface MatchSide { id: number; name: string; coachId: number; coachName: string; rosterId: string; colors: Colors }
+export interface MatchSummary {
+  id: number; competitionId: number | null; competitionName: string | null; round: number | null; status: string;
+  home: MatchSide | null; away: MatchSide | null; score: [number, number] | null; cas: [number, number] | null;
+  winnerId: number | null; playedAt: string | null; submittedBy: number | null;
+}
+
+const STATUS_LABEL: Record<string, string> = { scheduled: 'vs', submitted: 'awaiting confirmation', confirmed: 'full time', void: 'void' };
+
+export function Fixture({ m, showComp = false }: { m: MatchSummary; showComp?: boolean }) {
+  const side = (s: MatchSide | null, away = false) => (
+    <div className={`side${away ? ' away' : ''}`}>
+      {!away && s && <TeamCrest rosterId={s.rosterId} colors={s.colors} size={30} />}
+      <div style={{ minWidth: 0 }}>
+        <div className="tname">{s?.name ?? '—'}</div>
+        <div className="coach">{s?.coachName}</div>
+      </div>
+      {away && s && <TeamCrest rosterId={s.rosterId} colors={s.colors} size={30} />}
+    </div>
+  );
+  return (
+    <Link to={`/matches/${m.id}`} className="fixture">
+      {side(m.home)}
+      <div className="mid">
+        {m.score ? `${m.score[0]} – ${m.score[1]}` : <span style={{ fontSize: '0.9rem' }}>VS</span>}
+        <small className={m.status === 'submitted' ? '' : 'muted'} style={m.status === 'submitted' ? { color: 'var(--warn)' } : undefined}>
+          {showComp && m.competitionName ? `${m.competitionName}${m.round ? ` · R${m.round}` : ''}` : m.round ? `Round ${m.round}` : m.competitionName ? '' : 'Friendly'}
+          {m.status !== 'confirmed' ? ` ${STATUS_LABEL[m.status] ?? m.status}` : ''}
+        </small>
+      </div>
+      {side(m.away, true)}
+    </Link>
+  );
+}

@@ -1,21 +1,23 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type CSSProperties } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api, ApiError } from '../api.ts';
 import { useAuth } from '../main.tsx';
-import { Errors, Loading, gp, roll, rollDice, useApi, useLeague } from '../util.tsx';
+import { Errors, Loading, fmtDate, gp, roll, rollDice, useApi } from '../util.tsx';
 import { getRoster } from '../../shared/rules.ts';
-import { POSTGAME, expensiveMistake, type LeagueSettings } from '../../shared/config.ts';
+import { POSTGAME, expensiveMistake } from '../../shared/config.ts';
+import type { Ruleset } from '../../shared/ruleset.ts';
 import { activePlayers, type TeamValue } from '../../shared/engine.ts';
 import {
-  computeWinnings, injuryOptions, sideScore, sppFor, validateReport, type MatchReport, type PlayerLine, type SideReport,
+  ALL_INJURIES, computeWinnings, injuryOptions, sideScore, sppFor, validateReport, type MatchReport, type PlayerLine, type SideReport,
 } from '../../shared/postgame.ts';
 import type { Team } from '../../shared/types.ts';
-import type { MatchSummary } from './Dashboard.tsx';
+import { TeamCrest, teamColors, type MatchSide, type MatchSummary } from '../components/Ui.tsx';
+import { IconDice, IconStar } from '../art/Icons.tsx';
 
 interface MatchDetail extends MatchSummary {
   report: MatchReport | null;
   outcome: { score: [number, number]; cas: [number, number]; winner: number | null; summary: { home: string[]; away: string[] } } | null;
-  homeTeam: Team; awayTeam: Team; homeValue: TeamValue; awayValue: TeamValue;
+  homeTeam: Team; awayTeam: Team; homeValue: TeamValue; awayValue: TeamValue; rules: Ruleset;
   requireConfirmation: boolean; canSubmit: boolean; canConfirm: boolean; canRevert: boolean;
   competitionFormat: string | null;
 }
@@ -32,11 +34,11 @@ export function MatchPage() {
   const { id } = useParams();
   const { me } = useAuth();
   const nav = useNavigate();
-  const league = useLeague();
   const { data, error, reload } = useApi<MatchDetail>(`/matches/${id}`);
   const [msg, setMsg] = useState<{ ok: boolean; text: string; details?: string[] } | null>(null);
   const [editing, setEditing] = useState(false);
-  if (!data || !league) return <Loading error={error} />;
+  if (!data) return <Loading error={error} />;
+  const rules = data.rules;
 
   const run = async (fn: () => Promise<unknown>, ok: string) => {
     setMsg(null);
@@ -44,21 +46,7 @@ export function MatchPage() {
     catch (e) { const err = e as ApiError; setMsg({ ok: false, text: err.message, details: err.details as string[] | undefined }); }
   };
 
-  const title = (
-    <div className="row between">
-      <div>
-        <h1 style={{ marginBottom: 0 }}>
-          <Link to={`/teams/${data.home?.id}`}>{data.home?.name}</Link> <span className="muted">vs</span> <Link to={`/teams/${data.away?.id}`}>{data.away?.name}</Link>
-        </h1>
-        <div className="muted">
-          {data.competitionName ? <Link to={`/competitions/${data.competitionId}`}>{data.competitionName}</Link> : 'Friendly'}
-          {data.round ? ` · Round ${data.round}` : ''} · {data.home?.coachName} vs {data.away?.coachName}
-          {' · '}TV {gp(data.homeValue.ctv)} vs {gp(data.awayValue.ctv)}
-        </div>
-      </div>
-      {data.status === 'confirmed' && data.score && <div className="score">{data.score[0]} – {data.score[1]}</div>}
-    </div>
-  );
+  const title = <Scoreboard data={data} />;
 
   const showForm = data.canSubmit && (data.status === 'scheduled' || (editing && data.status === 'submitted' && data.submittedBy === me?.id));
 
@@ -84,7 +72,7 @@ export function MatchPage() {
             {data.canSubmit && <button onClick={() => run(() => api.post(`/matches/${id}/reject`), 'Report rejected — it can be entered again.')}>Reject / re-enter</button>}
             {data.submittedBy === me?.id && !editing && <button onClick={() => setEditing(true)}>Edit my report</button>}
           </div>
-          {!editing && <ReportView data={data} report={data.report} league={league} />}
+          {!editing && <ReportView data={data} report={data.report} rules={rules} />}
         </>
       )}
 
@@ -93,12 +81,12 @@ export function MatchPage() {
           <div className="grid cols-2">
             {(['home', 'away'] as const).map((s) => (
               <section className="panel" key={s}>
-                <h3>{s === 'home' ? data.home?.name : data.away?.name}</h3>
+                <h2>{s === 'home' ? data.home?.name : data.away?.name}: post-game</h2>
                 <ul style={{ margin: 0, paddingLeft: '1.1rem' }}>{data.outcome!.summary[s].map((l, i) => <li key={i}>{l}</li>)}</ul>
               </section>
             ))}
           </div>
-          {data.report && <ReportView data={data} report={data.report} league={league} />}
+          {data.report && <ReportView data={data} report={data.report} rules={rules} />}
           {data.canRevert && (
             <button className="danger" onClick={() => confirm('Revert this result? Both rosters go back to how they were before the match.') && run(() => api.post(`/matches/${id}/revert`), 'Result reverted.')}>
               Revert result (commissioner)
@@ -108,7 +96,7 @@ export function MatchPage() {
       )}
 
       {showForm && (
-        <ReportForm data={data} league={league} initial={editing ? data.report : null}
+        <ReportForm data={data} rules={rules} initial={editing ? data.report : null}
           onSubmit={(report, applyNow) => run(() => api.post(`/matches/${id}/report`, { report, applyNow }), 'Report submitted.')}
           isAdmin={!!me?.is_admin} />
       )}
@@ -123,8 +111,8 @@ export function MatchPage() {
   );
 }
 
-function ReportView({ data, report, league }: { data: MatchDetail; report: MatchReport; league: LeagueSettings }) {
-  const injuryLabel = (c?: string) => injuryOptions({ ...league, advancementMode: 'spp' }).find((o) => o.code === c)?.label ?? '';
+function ReportView({ data, report }: { data: MatchDetail; report: MatchReport; rules: Ruleset }) {
+  const injuryLabel = (c?: string) => ALL_INJURIES.find((o) => o.code === c)?.label ?? c ?? '';
   return (
     <div className="grid cols-2">
       {(['home', 'away'] as const).map((s) => {
@@ -133,8 +121,8 @@ function ReportView({ data, report, league }: { data: MatchDetail; report: Match
         const lines = Object.entries(side.players).filter(([, l]) => (l.td || l.cas || l.cmp || l.int || l.ttm || l.mvp || (l.injury && l.injury !== 'none')));
         return (
           <section className="panel" key={s}>
-            <h3>{team.name} — {sideScore(side)} TD</h3>
-            <table>
+            <h2>{team.name}: {sideScore(side)} TD</h2>
+            <div className="table-wrap"><table>
               <thead><tr><th>Player</th><th className="c">TD</th><th className="c">CAS</th><th className="c">CMP</th><th className="c">INT</th><th className="c">MVP</th><th>Injury</th></tr></thead>
               <tbody>
                 {lines.map(([pid, l]) => {
@@ -143,12 +131,12 @@ function ReportView({ data, report, league }: { data: MatchDetail; report: Match
                     <tr key={pid}>
                       <td>#{p?.number} {p?.name}</td>
                       <td className="c">{l.td || ''}</td><td className="c">{l.cas || ''}</td><td className="c">{l.cmp || ''}</td><td className="c">{l.int || ''}</td>
-                      <td className="c">{l.mvp ? '★' : ''}</td><td>{l.injury && l.injury !== 'none' ? injuryLabel(l.injury) : ''}</td>
+                      <td className="c">{l.mvp ? <IconStar size={16} title="MVP" /> : ''}</td><td>{l.injury && l.injury !== 'none' ? injuryLabel(l.injury) : ''}</td>
                     </tr>
                   );
                 })}
               </tbody>
-            </table>
+            </table></div>
             <p className="muted" style={{ marginBottom: 0 }}>
               Fan attendance {report.fanAttendance}{side.stalled ? ' · stalled' : ''}{side.fansRoll ? ` · fans roll ${side.fansRoll}` : ''}
               {side.mistakesLabel ? ` · ${side.mistakesLabel}` : ''}{report.conceded === s ? ' · CONCEDED' : ''}
@@ -160,8 +148,8 @@ function ReportView({ data, report, league }: { data: MatchDetail; report: Match
   );
 }
 
-function ReportForm({ data, league, initial, onSubmit, isAdmin }: {
-  data: MatchDetail; league: LeagueSettings; initial: MatchReport | null; isAdmin: boolean;
+function ReportForm({ data, rules, initial, onSubmit, isAdmin }: {
+  data: MatchDetail; rules: Ruleset; initial: MatchReport | null; isAdmin: boolean;
   onSubmit: (r: MatchReport, applyNow: boolean) => void;
 }) {
   const [report, setReport] = useState<MatchReport>(
@@ -171,8 +159,8 @@ function ReportForm({ data, league, initial, onSubmit, isAdmin }: {
   const [applyNow, setApplyNow] = useState(false);
   const teams: Record<Side, Team> = { home: data.homeTeam, away: data.awayTeam };
   const setSide = (s: Side, side: SideReport) => setReport((r) => ({ ...r, [s]: side }));
-  const options = injuryOptions(league);
-  const errors = useMemo(() => validateReport(data.homeTeam, data.awayTeam, report, league), [report, data, league]);
+  const options = injuryOptions(rules);
+  const errors = useMemo(() => validateReport(data.homeTeam, data.awayTeam, report, rules), [report, data, rules]);
   const score: [number, number] = [sideScore(report.home), sideScore(report.away)];
   const winner: Side | null = report.conceded ? (report.conceded === 'home' ? 'away' : 'home') : score[0] > score[1] ? 'home' : score[1] > score[0] ? 'away' : null;
 
@@ -193,7 +181,7 @@ function ReportForm({ data, league, initial, onSubmit, isAdmin }: {
               <label>{teams[s].name} (fans {teams[s].dedicatedFans})</label>
               <div className="row" style={{ flexWrap: 'nowrap' }}>
                 <input className="num" type="number" min={0} value={fanFactor[s]} onChange={(e) => setFF(s, +e.target.value)} />
-                <button className="small" onClick={() => setFF(s, roll(6) + teams[s].dedicatedFans)}>🎲 roll</button>
+                <button className="small" onClick={() => setFF(s, roll(6) + teams[s].dedicatedFans)}><IconDice size={14} /> Roll</button>
               </div>
             </div>
           ))}
@@ -205,7 +193,7 @@ function ReportForm({ data, league, initial, onSubmit, isAdmin }: {
       </section>
 
       {(['home', 'away'] as const).map((s) => (
-        <SideForm key={s} team={teams[s]} side={report[s]} setSide={(v) => setSide(s, v)} league={league} options={options} title={`2${s === 'home' ? 'a' : 'b'} · ${teams[s].name}`} />
+        <SideForm key={s} team={teams[s]} side={report[s]} setSide={(v) => setSide(s, v)} rules={rules} options={options} title={`2${s === 'home' ? 'a' : 'b'} · ${teams[s].name}`} />
       ))}
 
       <section className="panel">
@@ -233,7 +221,7 @@ function ReportForm({ data, league, initial, onSubmit, isAdmin }: {
         </div>
         <div className="grid cols-2">
           {(['home', 'away'] as const).map((s) => (
-            <PostGameSide key={s} s={s} team={teams[s]} report={report} setSide={(v) => setSide(s, v)} league={league}
+            <PostGameSide key={s} s={s} team={teams[s]} report={report} setSide={(v) => setSide(s, v)} rules={rules}
               result={winner === null ? 'D' : winner === s ? 'W' : 'L'} />
           ))}
         </div>
@@ -254,8 +242,8 @@ function ReportForm({ data, league, initial, onSubmit, isAdmin }: {
   );
 }
 
-function SideForm({ team, side, setSide, league, options, title }: {
-  team: Team; side: SideReport; setSide: (s: SideReport) => void; league: LeagueSettings; options: ReturnType<typeof injuryOptions>; title: string;
+function SideForm({ team, side, setSide, rules, options, title }: {
+  team: Team; side: SideReport; setSide: (s: SideReport) => void; rules: Ruleset; options: ReturnType<typeof injuryOptions>; title: string;
 }) {
   const roster = getRoster(team.rosterId)!;
   const players = activePlayers(team).sort((a, b) => a.number - b.number);
@@ -271,17 +259,14 @@ function SideForm({ team, side, setSide, league, options, title }: {
     const pick = playing[Math.floor(Math.random() * playing.length)];
     set(pick.id, { mvp: true });
   };
-  const sppMode = league.advancementMode === 'spp';
+  const sppMode = rules.progression === 'spp';
   const num = (pid: string, k: 'td' | 'cas' | 'cmp' | 'int' | 'ttm' | 'kills') => (
     <input className="num" type="number" min={0} max={20} value={line(pid)[k] ?? 0}
       onChange={(e) => set(pid, { [k]: Math.max(0, Math.trunc(+e.target.value || 0)) })} style={{ width: '3.2rem' }} />
   );
   return (
     <section className="panel">
-      <div className="row between">
-        <h2 style={{ margin: 0 }}>{title}</h2>
-        <span className="score" style={{ fontSize: '1.6rem' }}>{sideScore(side)} TD</span>
-      </div>
+      <h2>{title} <span className="h2-aside">{sideScore(side)} TD</span></h2>
       <div className="table-wrap">
         <table>
           <thead>
@@ -312,7 +297,7 @@ function SideForm({ team, side, setSide, league, options, title }: {
                           {options.map((o) => <option key={o.code} value={o.code} title={o.help}>{o.label}</option>)}
                         </select>
                       </td>
-                      {sppMode && <td className="c"><strong>{sppFor(l) || ''}</strong></td>}
+                      {sppMode && <td className="c"><strong>{sppFor(l, rules.sppAwards) || ''}</strong></td>}
                     </>
                   ) : <td colSpan={sppMode ? 9 : 8} className="muted">{mng ? 'Missing this game' : 'Did not play'}</td>}
                 </tr>
@@ -322,7 +307,7 @@ function SideForm({ team, side, setSide, league, options, title }: {
         </table>
       </div>
       <div className="row" style={{ marginTop: '0.6rem' }}>
-        <button className="small" onClick={randomMvp}>🎲 Random MVP</button>
+        <button className="small" onClick={randomMvp}><IconDice size={14} /> Random MVP</button>
         <label className="row" style={{ margin: 0 }}>Other casualties caused (crowd, fouls…) <input className="num" type="number" min={0} value={side.otherCas ?? 0} onChange={(e) => setSide({ ...side, otherCas: Math.max(0, +e.target.value) })} /></label>
         <label className="row" style={{ margin: 0 }}>Journeymen used <input className="num" type="number" min={0} max={7} value={side.journeymen ?? 0} onChange={(e) => setSide({ ...side, journeymen: Math.max(0, +e.target.value) })} /></label>
       </div>
@@ -331,12 +316,12 @@ function SideForm({ team, side, setSide, league, options, title }: {
   );
 }
 
-function PostGameSide({ s, team, report, setSide, league, result }: {
-  s: Side; team: Team; report: MatchReport; setSide: (v: SideReport) => void; league: LeagueSettings; result: 'W' | 'D' | 'L';
+function PostGameSide({ s, team, report, setSide, rules, result }: {
+  s: Side; team: Team; report: MatchReport; setSide: (v: SideReport) => void; rules: Ruleset; result: 'W' | 'D' | 'L';
 }) {
   const side = report[s];
-  const winnings = computeWinnings(report, s);
-  const mistakesApply = league.expensiveMistakes && team.treasury >= POSTGAME.expensiveMistakesThreshold;
+  const winnings = computeWinnings(report, s, rules);
+  const mistakesApply = rules.expensiveMistakes && team.treasury >= POSTGAME.expensiveMistakesThreshold;
   const fansChange =
     side.fansRoll == null ? null
       : result === 'W' && side.fansRoll >= team.dedicatedFans ? '+1'
@@ -362,28 +347,64 @@ function PostGameSide({ s, team, report, setSide, league, result }: {
       <div className="row">
         <span>Winnings: <strong className="money">{gp(winnings)}</strong></span>
         <small className="muted">
-          {report.conceded === s ? 'conceded — no winnings' : report.conceded ? `(${report.fanAttendance} + ${sideScore(side)}) × 10k` : `(${report.fanAttendance}/2 + ${sideScore(side)} TD${side.stalled ? '' : ' + 1'}) × 10k`}
+          {report.conceded === s ? 'conceded — no winnings' : report.conceded ? `(${report.fanAttendance} + ${sideScore(side)}) × ${gp(rules.winningsPerUnit)}` : `(${report.fanAttendance}/2 + ${sideScore(side)} TD${side.stalled ? '' : ' + 1'}) × ${gp(rules.winningsPerUnit)}`}
         </small>
       </div>
-      <div className="row" style={{ marginTop: '0.4rem' }}>
+      {rules.dedicatedFansChange && <div className="row" style={{ marginTop: '0.4rem' }}>
         <span>Dedicated Fans ({team.dedicatedFans}) roll:</span>
         <input className="num" type="number" min={1} max={6} value={side.fansRoll ?? ''} onChange={(e) => setSide({ ...side, fansRoll: e.target.value ? +e.target.value : null })} />
-        <button className="small" onClick={() => setSide({ ...side, fansRoll: roll(6) })}>🎲</button>
+        <button className="small" onClick={() => setSide({ ...side, fansRoll: roll(6) })} aria-label="Roll D6"><IconDice size={14} /></button>
         {fansChange && <span className="badge">{fansChange}</span>}
         {result === 'D' && <small className="muted">draws don't change fans</small>}
-      </div>
+      </div>}
       {mistakesApply ? (
         <div className="row" style={{ marginTop: '0.4rem' }}>
           <span>Expensive Mistakes (treasury {gp(team.treasury)}):</span>
-          <button className="small" onClick={rollMistakes}>🎲 roll</button>
+          <button className="small" onClick={rollMistakes}><IconDice size={14} /> Roll</button>
           {side.mistakesLabel && <span className="badge red">{side.mistakesLabel}: −{gp(side.mistakesLoss ?? 0)}</span>}
         </div>
-      ) : <p className="muted" style={{ fontSize: '0.85rem', margin: '0.4rem 0 0' }}>No Expensive Mistakes roll{league.expensiveMistakes ? ` (treasury under ${gp(POSTGAME.expensiveMistakesThreshold)})` : ' in this league'}.</p>}
+      ) : <p className="muted" style={{ fontSize: '0.85rem', margin: '0.4rem 0 0' }}>No Expensive Mistakes roll{rules.expensiveMistakes ? ` (treasury under ${gp(POSTGAME.expensiveMistakesThreshold)})` : ` under ${rules.name}`}.</p>}
       <div className="row" style={{ marginTop: '0.4rem' }}>
         <label className="row" style={{ margin: 0 }}>Override winnings (k)
           <input className="num" type="number" min={0} value={side.winningsOverride != null ? side.winningsOverride / 1000 : ''} placeholder="auto"
             onChange={(e) => setSide({ ...side, winningsOverride: e.target.value === '' ? null : +e.target.value * 1000 })} />
         </label>
+      </div>
+    </div>
+  );
+}
+
+function ScoreSide({ side, value, away }: { side: MatchSide | null; value: number; away?: boolean }) {
+  if (!side) return <div className="sb-side" />;
+  return (
+    <Link to={`/teams/${side.id}`} className={`sb-side${away ? ' away' : ''}`}>
+      <TeamCrest rosterId={side.rosterId} colors={side.colors} size={64} />
+      <div style={{ minWidth: 0 }}>
+        <div className="sb-name">{side.name}</div>
+        <div className="sb-coach">coach {side.coachName} · CTV {gp(value)}</div>
+      </div>
+    </Link>
+  );
+}
+
+function Scoreboard({ data }: { data: MatchDetail }) {
+  const h = data.home ? teamColors(data.home.rosterId, data.home.colors) : null;
+  const a = data.away ? teamColors(data.away.rosterId, data.away.colors) : null;
+  const status = data.status === 'confirmed' ? 'Full time' : data.status === 'submitted' ? 'Awaiting confirmation' : data.status === 'void' ? 'Void' : 'Kick-off pending';
+  return (
+    <div className="scoreboard" style={{ '--home': h?.primary ?? '#8f1414', '--away': a?.primary ?? '#2e6a2c' } as CSSProperties}>
+      <div className="sb-meta">
+        {data.competitionName ? <Link to={`/competitions/${data.competitionId}`}>{data.competitionName}</Link> : 'Friendly'}
+        {data.round ? ` · Round ${data.round}` : ''} · {data.rules.name}{data.playedAt ? ` · ${fmtDate(data.playedAt)}` : ''}
+      </div>
+      <div className="sb-row">
+        <ScoreSide side={data.home} value={data.homeValue.ctv} />
+        <div className="sb-score">
+          {data.score && data.status !== 'scheduled' ? <span>{data.score[0]}<i>–</i>{data.score[1]}</span> : <span className="vs">VS</span>}
+          <small>{status}</small>
+          {data.cas && data.status === 'confirmed' && <small className="cas">CAS {data.cas[0]} – {data.cas[1]}</small>}
+        </div>
+        <ScoreSide side={data.away} value={data.awayValue.ctv} away />
       </div>
     </div>
   );

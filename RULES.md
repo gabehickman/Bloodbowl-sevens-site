@@ -20,6 +20,8 @@ Rules data was last reviewed on **10 Dec 2026**. The newest official update foun
 
 ## What the site enforces
 
+The tables below are the **Official Sevens** preset. Every value can be changed per ruleset on the Rulesets page; the defaults live in `src/shared/ruleset.ts`.
+
 | Rule | Value | Confidence |
 | --- | --- | --- |
 | Draft budget | 600,000 gp | high |
@@ -40,8 +42,25 @@ Rules data was last reviewed on **10 Dec 2026**. The newest official update foun
 | Pro-team offers (optional) | D6 ≤ skills gained; pay current value to keep (+15k) | **low** |
 | SPP mode (optional) | core BB2025: TD 3, CAS 2, INT 2, CMP 1, TTM 1, MVP 4; costs 3/6/10/14 … 15/30/34/38 | high |
 | Characteristic table (SPP mode) | D8 | medium (rows 2–7 not double-checked) |
-| Firing players or staff | league setting; a fan summary says Sevens forbids it | **low** |
-| Expensive Mistakes | core table; league setting | **low** for Sevens |
+| Firing players or staff | ruleset setting; a fan summary says Sevens forbids it | **low** |
+| Expensive Mistakes | core table; ruleset setting | **low** for Sevens |
+
+## Classic BB2025 (11s) preset
+
+This preset is a starting point for an ordinary 11-a-side league. Its numbers come from tournament packs that restate the core rules, not from the rulebook itself, so **check them against your copy**:
+
+| Rule | Value |
+| --- | --- |
+| Budget / roster | 1,000k, 11–16 players, no non-Lineman cap, no Veteran |
+| Team re-rolls | roster price at the draft, double afterwards, max 8 |
+| Apothecary / Assistant Coaches / Cheerleaders | 50k / 10k (max 6) / 10k (max 12) |
+| Dedicated Fans | start 1; buy up to 6 at creation for 10k each; max 7 |
+| Re-draft | 1,000k + treasury, no cap |
+| Advancement and injuries | core SPP and the core Casualty table |
+
+Sources: [NAF Blood Bowl Draft 2024 rules](https://www.thenaf.net/), [Brew City Brawl 2025 rules](https://brewcitybrawl.neocities.org/rules) and the GW tournament packs on warhammer-community.com.
+
+The **Sevens + BB2025 progression** preset uses Official Sevens team building with core SPP advancement, the core Casualty table, firing allowed and Expensive Mistakes on.
 
 ## Known uncertainties in the roster data
 

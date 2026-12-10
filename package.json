@@ -21,6 +21,9 @@
     "tsx": "^4.23.15"
   },
   "devDependencies": {
+    "@fontsource/barlow": "^5.3.1",
+    "@fontsource/barlow-condensed": "^5.3.1",
+    "@fontsource/grenze-gotisch": "^5.3.1",
     "@types/express": "^5.0.6",
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",

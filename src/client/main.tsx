@@ -2,6 +2,14 @@ import { Component, StrictMode, createContext, useContext, useEffect, useState, 
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { api, ApiError } from './api.ts';
+import '@fontsource/grenze-gotisch/700.css';
+import '@fontsource/barlow-condensed/500.css';
+import '@fontsource/barlow-condensed/600.css';
+import '@fontsource/barlow-condensed/700.css';
+import '@fontsource/barlow/400.css';
+import '@fontsource/barlow/500.css';
+import '@fontsource/barlow/600.css';
+import './art/art.css';
 import './styles.css';
 import { LoginPage } from './pages/Login.tsx';
 import { Dashboard } from './pages/Dashboard.tsx';
@@ -13,6 +21,11 @@ import { CompetitionPage } from './pages/Competition.tsx';
 import { MatchPage } from './pages/Match.tsx';
 import { RulesPage } from './pages/Rules.tsx';
 import { AdminPage } from './pages/Admin.tsx';
+import ArtGallery from './art/ArtGallery.tsx';
+import { RulesetsPage, RulesetPage } from './pages/Rulesets.tsx';
+import { SpikedBall } from './art/Football.tsx';
+import { IconBook, IconCog, IconHelmet, IconPitch, IconScroll, IconTrophy } from './art/Icons.tsx';
+import { useLeague } from './util.tsx';
 
 export interface Me { id: number; name: string; is_admin: number }
 
@@ -28,27 +41,30 @@ function RequireAuth({ children }: { children: ReactNode }) {
 
 function TopBar() {
   const { me, setMe } = useAuth();
+  const league = useLeague();
   const logout = async () => {
     await api.post('/auth/logout');
     setMe(null);
   };
   return (
     <header className="topbar">
-      <NavLink to="/" className="brand">
-        <img src="/favicon.svg" alt="" /> Sevens League
+      <NavLink to="/" className="brand" aria-label="Home">
+        <SpikedBall size={36} />
+        <span className="brand-name">{league?.leagueName ?? 'Sevens League'}</span>
       </NavLink>
       {me && (
         <nav className="nav">
-          <NavLink to="/" end>Home</NavLink>
-          <NavLink to="/teams">Teams</NavLink>
-          <NavLink to="/competitions">Competitions</NavLink>
-          <NavLink to="/rules">Rules</NavLink>
-          <NavLink to="/admin">{me.is_admin ? 'Commissioner' : 'Account'}</NavLink>
+          <NavLink to="/" end><IconPitch size={18} />Home</NavLink>
+          <NavLink to="/teams"><IconHelmet size={18} />Teams</NavLink>
+          <NavLink to="/competitions"><IconTrophy size={18} />Competitions</NavLink>
+          <NavLink to="/rulesets"><IconScroll size={18} />Rulesets</NavLink>
+          <NavLink to="/rules"><IconBook size={18} />Rules</NavLink>
+          <NavLink to="/admin"><IconCog size={18} />{me.is_admin ? 'Commissioner' : 'Account'}</NavLink>
         </nav>
       )}
       {me && (
         <div className="who">
-          <span className="muted">{me.name}</span>
+          <span className="name">{me.name}</span>
           <button className="small" onClick={logout}>Log out</button>
         </div>
       )}
@@ -100,6 +116,8 @@ function App() {
             <Route path="/rules" element={<RequireAuth><RulesPage /></RequireAuth>} />
             <Route path="/rules/:tab" element={<RequireAuth><RulesPage /></RequireAuth>} />
             <Route path="/admin" element={<RequireAuth><AdminPage /></RequireAuth>} />
+            <Route path="/rulesets" element={<RequireAuth><RulesetsPage /></RequireAuth>} />
+            <Route path="/rulesets/:id" element={<RequireAuth><RulesetPage /></RequireAuth>} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </main>
@@ -127,7 +145,7 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <ErrorBoundary>
-      <App />
+      {location.pathname === '/art' ? <ArtGallery /> : <App />}
     </ErrorBoundary>
   </StrictMode>,
 );

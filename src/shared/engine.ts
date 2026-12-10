@@ -1,8 +1,9 @@
 /** Team building, validation, team value and between-game team management. */
 import {
-  ADVANCEMENT_COSTS, CHARACTERISTIC_TABLE, DEFAULT_LEAGUE_SETTINGS, MAX_ADVANCEMENTS, MAX_STAT_INCREASES, SEVENS_ADVANCEMENT,
-  STAT_LIMITS, TEAM_BUILDING, VALUE_INCREASE, type LeagueSettings,
+  ADVANCEMENT_COSTS, CHARACTERISTIC_TABLE, MAX_ADVANCEMENTS, MAX_STAT_INCREASES, SEVENS_ADVANCEMENT,
+  STAT_LIMITS, VALUE_INCREASE,
 } from './config.ts';
+import { DEFAULT_RULESET, type Ruleset } from './ruleset.ts';
 import { baseSkillName, categoryName, getPosition, getRoster, SKILLS } from './rules.ts';
 import { emptyCareer, STATS, type Advancement, type Player, type Position, type SkillDef, type StatKey, type Team, type TeamRoster } from './types.ts';
 
@@ -17,9 +18,27 @@ export class RuleError extends Error {
 /** Sevens counts players with the Lineman keyword as linemen (fallback: 0-12/0-16 positionals). */
 export const isLinemanType = (p: Position) => (p.keywords?.length ? p.keywords.includes('Lineman') : p.max >= 12);
 
-/** Effective positional limit in Sevens (roster quantity limits still apply, capped by roster size). */
-export function sevensMax(p: Position): number {
-  return Math.min(p.sevensMax ?? p.max, TEAM_BUILDING.maxPlayers);
+/** Effective positional limit: the roster's quantity limit, capped by the ruleset's roster size. */
+export function positionMax(p: Position, rules: Ruleset = DEFAULT_RULESET): number {
+  const limit = rules.maxPlayers <= 11 ? (p.sevensMax ?? p.max) : p.max;
+  return Math.min(limit, rules.maxPlayers);
+}
+/** @deprecated use positionMax */
+export const sevensMax = (p: Position) => positionMax(p);
+
+/** Value of one team re-roll for Team Value (the base price, never doubled). */
+export function rerollValue(team: Team, rules: Ruleset = DEFAULT_RULESET): number {
+  if (rules.rerollPricing === 'flat') return rules.rerollFlatCost;
+  return getRoster(team.rosterId)?.rerollCost ?? rules.rerollFlatCost;
+}
+/** Price of a re-roll at the draft. */
+export function rerollDraftCost(rosterId: string, rules: Ruleset = DEFAULT_RULESET): number {
+  if (rules.rerollPricing === 'flat') return rules.rerollFlatCost;
+  return getRoster(rosterId)?.rerollCost ?? rules.rerollFlatCost;
+}
+/** Price of a re-roll bought between games. */
+export function rerollPurchaseCost(team: Team, rules: Ruleset = DEFAULT_RULESET): number {
+  return rerollValue(team, rules) * (rules.rerollDoubleAfterDraft ? 2 : 1);
 }
 
 export const activePlayers = (t: Team) => t.players.filter((p) => p.status === 'active');
@@ -90,7 +109,7 @@ export function playerValue(team: Team, player: Player): number {
 
 export interface TeamValue { tv: number; ctv: number; players: number; rerolls: number; staff: number }
 
-export function teamValue(team: Team): TeamValue {
+export function teamValue(team: Team, rules: Ruleset = DEFAULT_RULESET): TeamValue {
   let players = 0;
   let unavailable = 0;
   for (const p of activePlayers(team)) {
@@ -98,11 +117,11 @@ export function teamValue(team: Team): TeamValue {
     players += v;
     if (p.missNextGame) unavailable += v;
   }
-  const rerolls = team.rerolls * TEAM_BUILDING.rerollCost;
+  const rerolls = team.rerolls * rerollValue(team, rules);
   const staff =
-    (team.apothecary ? TEAM_BUILDING.apothecaryCost : 0) +
-    team.assistantCoaches * TEAM_BUILDING.assistantCoachCost +
-    team.cheerleaders * TEAM_BUILDING.cheerleaderCost;
+    (team.apothecary ? rules.apothecaryCost : 0) +
+    team.assistantCoaches * rules.assistantCoachCost +
+    team.cheerleaders * rules.cheerleaderCost;
   const tv = players + rerolls + staff;
   return { tv, ctv: tv - unavailable, players, rerolls, staff };
 }
@@ -110,27 +129,27 @@ export function teamValue(team: Team): TeamValue {
 // ---------------------------------------------------------------- validation
 
 /** Composition rules that must hold at all times (hiring, creation). */
-export function compositionErrors(team: Team): string[] {
+export function compositionErrors(team: Team, rules: Ruleset = DEFAULT_RULESET): string[] {
   const roster = requireRoster(team.rosterId);
   const errors: string[] = [];
   const active = activePlayers(team);
-  if (active.length > TEAM_BUILDING.maxPlayers) errors.push(`A Sevens roster may have at most ${TEAM_BUILDING.maxPlayers} players (has ${active.length}).`);
+  if (active.length > rules.maxPlayers) errors.push(`A roster may have at most ${rules.maxPlayers} players (has ${active.length}).`);
   let nonLine = 0;
   let bigGuys = 0;
   for (const pos of roster.positions) {
     const n = active.filter((p) => p.positionId === pos.id).length;
-    const max = sevensMax(pos);
+    const max = positionMax(pos, rules);
     if (n > max) errors.push(`At most ${max} × ${pos.name} allowed (has ${n}).`);
     if (!isLinemanType(pos)) nonLine += n;
     if (pos.bigGuy) bigGuys += n;
   }
-  if (nonLine > TEAM_BUILDING.maxNonLinemen) errors.push(`At most ${TEAM_BUILDING.maxNonLinemen} players without the Lineman keyword (has ${nonLine}).`);
-  if (roster.bigGuyLimit != null && bigGuys > roster.bigGuyLimit) errors.push(`${roster.name} may have at most ${roster.bigGuyLimit} Big Guy${roster.bigGuyLimit > 1 ? 's' : ''} in total (has ${bigGuys}).`);
-  if (team.rerolls > TEAM_BUILDING.maxRerolls) errors.push(`At most ${TEAM_BUILDING.maxRerolls} team re-rolls.`);
+  if (rules.maxNonLinemen != null && nonLine > rules.maxNonLinemen) errors.push(`At most ${rules.maxNonLinemen} players without the Lineman keyword (has ${nonLine}).`);
+  if (rules.bigGuyLimits && roster.bigGuyLimit != null && bigGuys > roster.bigGuyLimit) errors.push(`${roster.name} may have at most ${roster.bigGuyLimit} Big Guy${roster.bigGuyLimit > 1 ? 's' : ''} in total (has ${bigGuys}).`);
+  if (team.rerolls > rules.maxRerolls) errors.push(`At most ${rules.maxRerolls} team re-rolls.`);
   if (team.apothecary && !roster.apothecary) errors.push(`${roster.name} teams cannot have an Apothecary.`);
-  if (team.assistantCoaches > TEAM_BUILDING.maxAssistantCoaches) errors.push(`At most ${TEAM_BUILDING.maxAssistantCoaches} Assistant Coaches.`);
-  if (team.cheerleaders > TEAM_BUILDING.maxCheerleaders) errors.push(`At most ${TEAM_BUILDING.maxCheerleaders} Cheerleaders.`);
-  if (team.dedicatedFans < 1 || team.dedicatedFans > TEAM_BUILDING.dedicatedFansMax) errors.push(`Dedicated Fans must stay between 1 and ${TEAM_BUILDING.dedicatedFansMax}.`);
+  if (team.assistantCoaches > rules.maxAssistantCoaches) errors.push(`At most ${rules.maxAssistantCoaches} Assistant Coaches.`);
+  if (team.cheerleaders > rules.maxCheerleaders) errors.push(`At most ${rules.maxCheerleaders} Cheerleaders.`);
+  if (team.dedicatedFans < 1 || team.dedicatedFans > rules.dedicatedFansMax) errors.push(`Dedicated Fans must stay between 1 and ${rules.dedicatedFansMax}.`);
   const numbers = active.map((p) => p.number);
   const dupes = numbers.filter((n, i) => numbers.indexOf(n) !== i);
   if (dupes.length) errors.push(`Duplicate shirt numbers: ${[...new Set(dupes)].join(', ')}.`);
@@ -153,17 +172,17 @@ export interface NewTeamRequest {
 
 export interface CreationCost { players: number; rerolls: number; staff: number; fans: number; total: number; remaining: number }
 
-export function creationCost(req: NewTeamRequest, budget = TEAM_BUILDING.budget): CreationCost {
+export function creationCost(req: NewTeamRequest, rules: Ruleset = DEFAULT_RULESET): CreationCost {
   let players = 0;
   for (const p of req.players) players += getPosition(req.rosterId, p.positionId)?.cost ?? 0;
-  const rerolls = (req.rerolls || 0) * TEAM_BUILDING.rerollCost;
+  const rerolls = (req.rerolls || 0) * rerollDraftCost(req.rosterId, rules);
   const staff =
-    (req.apothecary ? TEAM_BUILDING.apothecaryCost : 0) +
-    (req.assistantCoaches || 0) * TEAM_BUILDING.assistantCoachCost +
-    (req.cheerleaders || 0) * TEAM_BUILDING.cheerleaderCost;
-  const fans = Math.max(0, (req.dedicatedFans || TEAM_BUILDING.dedicatedFansStart) - TEAM_BUILDING.dedicatedFansStart) * TEAM_BUILDING.dedicatedFansCost;
+    (req.apothecary ? rules.apothecaryCost : 0) +
+    (req.assistantCoaches || 0) * rules.assistantCoachCost +
+    (req.cheerleaders || 0) * rules.cheerleaderCost;
+  const fans = Math.max(0, (req.dedicatedFans || rules.dedicatedFansStart) - rules.dedicatedFansStart) * rules.dedicatedFansCost;
   const total = players + rerolls + staff + fans;
-  return { players, rerolls, staff, fans, total, remaining: budget - total };
+  return { players, rerolls, staff, fans, total, remaining: rules.budget - total };
 }
 
 function newPlayer(team: Team, positionId: string, name: string | undefined, number: number | undefined, cost: number): Player {
@@ -187,7 +206,7 @@ function newPlayer(team: Team, positionId: string, name: string | undefined, num
   };
 }
 
-export function buildNewTeam(req: NewTeamRequest): Team {
+export function buildNewTeam(req: NewTeamRequest, rules: Ruleset = DEFAULT_RULESET): Team {
   const roster = requireRoster(req.rosterId);
   const errors: string[] = [];
   const name = String(req.name ?? '').trim();
@@ -195,22 +214,23 @@ export function buildNewTeam(req: NewTeamRequest): Team {
   if (name.length > 48) errors.push('Team name is too long (max 48).');
   const ints = { rerolls: req.rerolls, assistantCoaches: req.assistantCoaches, cheerleaders: req.cheerleaders, dedicatedFans: req.dedicatedFans };
   for (const [key, v] of Object.entries(ints)) if (!Number.isInteger(v) || v < 0) errors.push(`Invalid value for ${key}.`);
-  if (req.dedicatedFans < TEAM_BUILDING.dedicatedFansStart || req.dedicatedFans > TEAM_BUILDING.dedicatedFansMaxAtCreation) {
-    errors.push(TEAM_BUILDING.dedicatedFansMaxAtCreation === TEAM_BUILDING.dedicatedFansStart
-      ? `Dedicated Fans start at ${TEAM_BUILDING.dedicatedFansStart}.`
-      : `Dedicated Fans must be between ${TEAM_BUILDING.dedicatedFansStart} and ${TEAM_BUILDING.dedicatedFansMaxAtCreation} at creation.`);
+  if (rules.allowedRosters.length && !rules.allowedRosters.includes(roster.id)) errors.push(`${roster.name} teams are not allowed under "${rules.name}".`);
+  if (req.dedicatedFans < rules.dedicatedFansStart || req.dedicatedFans > rules.dedicatedFansMaxAtCreation) {
+    errors.push(rules.dedicatedFansMaxAtCreation === rules.dedicatedFansStart
+      ? `Dedicated Fans start at ${rules.dedicatedFansStart}.`
+      : `Dedicated Fans must be between ${rules.dedicatedFansStart} and ${rules.dedicatedFansMaxAtCreation} at creation.`);
   }
   if (!Array.isArray(req.players)) throw new RuleError('Invalid roster.', ['No players given.']);
   for (const p of req.players) if (!getPosition(roster.id, p.positionId)) errors.push(`Unknown position ${p.positionId}.`);
-  if (req.players.length < TEAM_BUILDING.minPlayers) errors.push(`You need at least ${TEAM_BUILDING.minPlayers} players (have ${req.players.length}).`);
-  if (TEAM_BUILDING.veteranRequired && req.players.length) {
+  if (req.players.length < rules.minPlayers) errors.push(`You need at least ${rules.minPlayers} players (have ${req.players.length}).`);
+  if (rules.veteranRequired && req.players.length) {
     const v = req.veteranIndex != null ? req.players[req.veteranIndex] : undefined;
     const vp = v && getPosition(roster.id, v.positionId);
     if (!vp) errors.push('Name one of your players as the team Veteran.');
     else if (!isLinemanType(vp)) errors.push('The Veteran must be a player with the Lineman keyword.');
   }
-  const cost = creationCost(req);
-  if (cost.total > TEAM_BUILDING.budget) errors.push(`Over budget: ${k(cost.total)} of ${k(TEAM_BUILDING.budget)} spent.`);
+  const cost = creationCost(req, rules);
+  if (cost.total > rules.budget) errors.push(`Over budget: ${k(cost.total)} of ${k(rules.budget)} spent.`);
   if (errors.length) throw new RuleError('This roster is not legal.', errors);
 
   const team: Team = {
@@ -226,14 +246,15 @@ export function buildNewTeam(req: NewTeamRequest): Team {
     record: { w: 0, d: 0, l: 0 },
     seq: 0,
     season: 1,
+    rulesetId: rules.id,
   };
   req.players.forEach((p, i) => {
     const pos = getPosition(roster.id, p.positionId)!;
     const np = newPlayer(team, pos.id, p.name, p.number, pos.cost);
     team.players.push(np);
-    if (i === req.veteranIndex) team.veteranId = np.id;
+    if (rules.veteranRequired && i === req.veteranIndex) team.veteranId = np.id;
   });
-  const comp = compositionErrors(team);
+  const comp = compositionErrors(team, rules);
   if (comp.length) throw new RuleError('This roster is not legal.', comp);
   return team;
 }
@@ -243,9 +264,9 @@ export function buildNewTeam(req: NewTeamRequest): Team {
 export type SkillSource = 'primary' | 'secondary';
 export type CostKey = 'randomPrimary' | 'chosenPrimary' | 'chosenSecondary' | 'characteristic';
 
-export function advancementCost(player: Player, kind: CostKey): number | null {
+export function advancementCost(player: Player, kind: CostKey, rules: Ruleset = DEFAULT_RULESET): number | null {
   const n = player.advancements.length;
-  if (n >= MAX_ADVANCEMENTS) return null;
+  if (n >= Math.min(MAX_ADVANCEMENTS, rules.maxAdvancements)) return null;
   return ADVANCEMENT_COSTS[n][kind];
 }
 
@@ -289,8 +310,9 @@ export function statCanImprove(team: Team, player: Player, stat: StatKey): boole
 }
 
 /** Re-draft budget for a new season (Sevens: 600k + treasury, capped at 750k). */
-export function redraftBudget(team: Team) {
-  return Math.min(TEAM_BUILDING.redraftBase + team.treasury, TEAM_BUILDING.redraftCap);
+export function redraftBudget(team: Team, rules: Ruleset = DEFAULT_RULESET) {
+  const total = rules.redraftBase + team.treasury;
+  return rules.redraftCap == null ? total : Math.min(total, rules.redraftCap);
 }
 
 // ---------------------------------------------------------------- team actions
@@ -318,6 +340,7 @@ export type TeamAction =
   | { type: 'edit_player'; playerId: string; name?: string; number?: number }
   | { type: 'rename_player'; playerId: string; name?: string; number?: number }
   | { type: 'rename_team'; name: string }
+  | { type: 'set_colors'; primary: string; secondary: string }
   | { type: 'notes'; notes: string }
   | { type: 'redraft'; keep: string[]; rerolls: number; apothecary: boolean; assistantCoaches: number; cheerleaders: number }
   | { type: 'retire_team' }
@@ -343,7 +366,7 @@ const SPP_ONLY = new Set(['advance_skill', 'roll_characteristic', 'take_characte
 export function applyTeamAction(
   input: Team,
   action: TeamAction,
-  settings: LeagueSettings = DEFAULT_LEAGUE_SETTINGS,
+  rules: Ruleset = DEFAULT_RULESET,
   rng: () => number = Math.random,
 ): ActionResult {
   const team: Team = structuredClone(input);
@@ -355,15 +378,16 @@ export function applyTeamAction(
     return p;
   };
   const check = () => {
-    const errs = compositionErrors(team);
+    const errs = compositionErrors(team, rules);
     if (errs.length) throw new RuleError(errs[0], errs);
   };
   const spend = (amount: number, what: string) => {
     if (team.treasury < amount) throw new RuleError(`Not enough gold for ${what}: need ${k(amount)}, have ${k(team.treasury)}.`);
     team.treasury -= amount;
   };
-  if (SPP_ONLY.has(action.type) && settings.advancementMode !== 'spp') throw new RuleError('This league uses Sevens advancement, not SPP.');
-  if (action.type.startsWith('sevens_') && settings.advancementMode !== 'sevens') throw new RuleError('This league uses SPP advancement.');
+  if (SPP_ONLY.has(action.type) && rules.progression !== 'spp') throw new RuleError(`"${rules.name}" does not use SPP advancement.`);
+  if ((action.type.startsWith('sevens_') || action.type === 'pro_offer') && rules.progression !== 'sevens') throw new RuleError(`"${rules.name}" does not use Sevens advancement.`);
+  const banned = rules.bannedSkills;
   const token = () => {
     const t = team.sevensTokens?.[0];
     if (!t) throw new RuleError('No Sevens advancement is waiting for this team.');
@@ -374,7 +398,7 @@ export function applyTeamAction(
     p.advancements.push({ kind: 'skill', skill: skill.name, category: skill.category, source, method, spp: 0, value });
     team.sevensTokens!.shift();
     const msgs = [`#${p.number} ${p.name} learned ${skill.name} (${source}, +${k(value)} value).`];
-    if (settings.proTeamOffers) {
+    if (rules.proTeamOffers) {
       for (const q of activePlayers(team)) {
         const added = q.advancements.filter((a) => a.kind === 'skill').length;
         if (!added || team.proOffers?.some((o) => o.playerId === q.id)) continue;
@@ -400,13 +424,14 @@ export function applyTeamAction(
       return { team, message: `Hired #${p.number} ${p.name} (${pos.name}) for ${k(pos.cost)}.` };
     }
     case 'fire': {
-      if (!settings.allowFiring) throw new RuleError('Players cannot be released in this league (Sevens rule). Ask the commissioner.');
+      if (!rules.allowFiring) throw new RuleError(`Players cannot be released under "${rules.name}". Ask the commissioner.`);
       const p = findPlayer(action.playerId);
       if (p.status !== 'active') throw new RuleError('Player is not on the active roster.');
       p.status = 'retired';
       return { team, message: `Released #${p.number} ${p.name}.` };
     }
     case 'set_veteran': {
+      if (!rules.veteranRequired) throw new RuleError(`"${rules.name}" does not use a team Veteran.`);
       const p = findPlayer(action.playerId);
       const cur = team.veteranId ? team.players.find((x) => x.id === team.veteranId) : undefined;
       if (cur && cur.status === 'active') throw new RuleError(`${cur.name} is already the Veteran. The Veteran can only be replaced once they leave the team.`);
@@ -416,19 +441,20 @@ export function applyTeamAction(
       return { team, message: `#${p.number} ${p.name} is the new team Veteran.` };
     }
     case 'buy_reroll': {
-      spend(TEAM_BUILDING.rerollCost, 'a team re-roll');
+      const price = rerollPurchaseCost(team, rules);
+      spend(price, 'a team re-roll');
       team.rerolls += 1;
       check();
-      return { team, message: `Bought a team re-roll for ${k(TEAM_BUILDING.rerollCost)}.` };
+      return { team, message: `Bought a team re-roll for ${k(price)}.` };
     }
     case 'buy_staff': {
       if (action.staff === 'apothecary') {
         if (team.apothecary) throw new RuleError('Already have an Apothecary.');
         if (!roster.apothecary) throw new RuleError(`${roster.name} teams cannot hire an Apothecary.`);
-        spend(TEAM_BUILDING.apothecaryCost, 'an Apothecary');
+        spend(rules.apothecaryCost, 'an Apothecary');
         team.apothecary = true;
       } else {
-        const cost = action.staff === 'assistantCoaches' ? TEAM_BUILDING.assistantCoachCost : TEAM_BUILDING.cheerleaderCost;
+        const cost = action.staff === 'assistantCoaches' ? rules.assistantCoachCost : rules.cheerleaderCost;
         spend(cost, action.staff === 'assistantCoaches' ? 'an Assistant Coach' : 'a Cheerleader');
         team[action.staff] += 1;
       }
@@ -436,7 +462,7 @@ export function applyTeamAction(
       return { team, message: `Hired ${action.staff === 'apothecary' ? 'an Apothecary' : action.staff === 'assistantCoaches' ? 'an Assistant Coach' : 'a Cheerleader'}.` };
     }
     case 'drop_staff': {
-      if (!settings.allowFiring) throw new RuleError('Staff cannot be fired in this league (Sevens rule).');
+      if (!rules.allowFiring) throw new RuleError(`Staff cannot be released under "${rules.name}".`);
       if (action.staff === 'apothecary') {
         if (!team.apothecary) throw new RuleError('No Apothecary to release.');
         team.apothecary = false;
@@ -456,10 +482,10 @@ export function applyTeamAction(
       if (action.viaCharacteristic && action.method !== 'chosen') throw new RuleError('Only a chosen skill can replace a characteristic.');
       if (action.source === 'secondary' && action.method === 'random') throw new RuleError('Secondary skills must be chosen.');
       const costKey: CostKey = action.source === 'primary' ? (action.method === 'random' ? 'randomPrimary' : 'chosenPrimary') : 'chosenSecondary';
-      const spp = action.viaCharacteristic ? p.pendingCharacteristic!.spp : advancementCost(p, costKey);
+      const spp = action.viaCharacteristic ? p.pendingCharacteristic!.spp : advancementCost(p, costKey, rules);
       if (spp == null) throw new RuleError('This player has reached the maximum number of advancements.');
       if (!action.viaCharacteristic && sppAvailable(p) < spp) throw new RuleError(`Needs ${spp} SPP (has ${sppAvailable(p)}).`);
-      const pool = eligibleSkills(team, p, action.source);
+      const pool = eligibleSkills(team, p, action.source, { banned: rules.bannedSkills });
       if (!pool.length) throw new RuleError('No skills left to take from those categories.');
       const skillDef = action.method === 'random' ? pool[Math.floor(rng() * pool.length)] : pool.find((s) => s.name === action.skill);
       if (!skillDef) throw new RuleError(`${action.skill ?? 'That skill'} is not available to this player as a ${action.source} skill.`);
@@ -476,7 +502,7 @@ export function applyTeamAction(
       const p = findPlayer(action.playerId);
       if (p.status !== 'active') throw new RuleError('Only active players can advance.');
       if (p.pendingCharacteristic) throw new RuleError('Already rolled — choose the result.');
-      const spp = advancementCost(p, 'characteristic');
+      const spp = advancementCost(p, 'characteristic', rules);
       if (spp == null) throw new RuleError('This player has reached the maximum number of advancements.');
       if (sppAvailable(p) < spp) throw new RuleError(`Needs ${spp} SPP (has ${sppAvailable(p)}).`);
       const roll = die(8);
@@ -505,7 +531,7 @@ export function applyTeamAction(
       if (p.status !== 'active' || !t.eligible.includes(p.id)) throw new RuleError('That player is not eligible (must have played and not ended the game as a Casualty).');
       const names = action.skills ?? [];
       if (names.length !== 3) throw new RuleError('Name three skills: yours, your opponent\'s, and your second.');
-      const pool = eligibleSkills(team, p, 'primary', { banned: SEVENS_ADVANCEMENT.banned });
+      const pool = eligibleSkills(team, p, 'primary', { banned: banned });
       const defs = names.map((n) => pool.find((s) => s.name === n));
       const bad = names.filter((_, i) => !defs[i]);
       if (bad.length) throw new RuleError(`Not available as a Primary skill for this player: ${bad.join(', ')}.`);
@@ -519,7 +545,7 @@ export function applyTeamAction(
       if (t.secondaryPlayerId) throw new RuleError('A player has already been selected.');
       const candidates = t.eligible.filter((id) => {
         const p = team.players.find((x) => x.id === id);
-        return p && p.status === 'active' && eligibleSkills(team, p, 'secondary', { banned: SEVENS_ADVANCEMENT.banned }).length > 0;
+        return p && p.status === 'active' && eligibleSkills(team, p, 'secondary', { banned: banned }).length > 0;
       });
       if (!candidates.length) throw new RuleError('No eligible player can take a Secondary skill. Use the Primary route.');
       t.secondaryPlayerId = candidates[Math.floor(rng() * candidates.length)];
@@ -531,7 +557,7 @@ export function applyTeamAction(
       if (!t.secondaryPlayerId) throw new RuleError('Select the random player first.');
       if (t.secondaryOptions) throw new RuleError('Already rolled — pick one of the two skills.');
       const p = findPlayer(t.secondaryPlayerId);
-      const pool = eligibleSkills(team, p, 'secondary', { banned: SEVENS_ADVANCEMENT.banned, category: action.category });
+      const pool = eligibleSkills(team, p, 'secondary', { banned: banned, category: action.category });
       if (!pool.length) throw new RuleError(`No ${categoryName(action.category)} skills available as Secondary for this player.`);
       const first = pool[Math.floor(rng() * pool.length)];
       const rest = pool.filter((s) => s !== first);
@@ -582,12 +608,18 @@ export function applyTeamAction(
       team.name = name;
       return { team, message: `Renamed from "${old}" to "${name}".` };
     }
+    case 'set_colors': {
+      const hex = /^#[0-9a-fA-F]{6}$/;
+      if (!hex.test(String(action.primary)) || !hex.test(String(action.secondary))) throw new RuleError('Colours must be #rrggbb values.');
+      team.colors = { primary: action.primary, secondary: action.secondary };
+      return { team, message: '' };
+    }
     case 'notes': {
       team.notes = String(action.notes ?? '').slice(0, 4000);
       return { team, message: '' };
     }
     case 'redraft': {
-      const budget = redraftBudget(team);
+      const budget = redraftBudget(team, rules);
       const keep = new Set(action.keep ?? []);
       const kept = activePlayers(team).filter((p) => keep.has(p.id));
       for (const [key, v] of Object.entries({ rerolls: action.rerolls, assistantCoaches: action.assistantCoaches, cheerleaders: action.cheerleaders })) {
@@ -595,10 +627,10 @@ export function applyTeamAction(
       }
       const playersCost = kept.reduce((s, p) => s + playerValue(team, p), 0);
       const staffCost =
-        action.rerolls * TEAM_BUILDING.rerollCost +
-        (action.apothecary ? TEAM_BUILDING.apothecaryCost : 0) +
-        action.assistantCoaches * TEAM_BUILDING.assistantCoachCost +
-        action.cheerleaders * TEAM_BUILDING.cheerleaderCost;
+        action.rerolls * rerollDraftCost(team.rosterId, rules) +
+        (action.apothecary ? rules.apothecaryCost : 0) +
+        action.assistantCoaches * rules.assistantCoachCost +
+        action.cheerleaders * rules.cheerleaderCost;
       const total = playersCost + staffCost;
       if (total > budget) throw new RuleError(`Re-draft costs ${k(total)} but the budget is only ${k(budget)}.`);
       for (const p of activePlayers(team)) {
@@ -622,7 +654,7 @@ export function applyTeamAction(
       const parts: string[] = [];
       if (action.treasury != null) { team.treasury += action.treasury; parts.push(`treasury ${action.treasury >= 0 ? '+' : ''}${k(action.treasury)}`); }
       if (action.dedicatedFans != null) {
-        team.dedicatedFans = Math.min(TEAM_BUILDING.dedicatedFansMax, Math.max(1, team.dedicatedFans + action.dedicatedFans));
+        team.dedicatedFans = Math.min(rules.dedicatedFansMax, Math.max(1, team.dedicatedFans + action.dedicatedFans));
         parts.push(`dedicated fans ${action.dedicatedFans >= 0 ? '+' : ''}${action.dedicatedFans}`);
       }
       if (action.rerolls != null) { team.rerolls = Math.max(0, team.rerolls + action.rerolls); parts.push(`re-rolls ${action.rerolls >= 0 ? '+' : ''}${action.rerolls}`); }
@@ -655,3 +687,23 @@ export function applyTeamAction(
 }
 
 export { STATS };
+
+/** Can this player buy at least one advancement right now (SPP), or is a choice waiting? */
+export function canLevelUp(player: Player, rules: Ruleset = DEFAULT_RULESET): boolean {
+  if (player.status !== 'active' || rules.progression !== 'spp') return false;
+  if (player.pendingCharacteristic) return true;
+  const cost = advancementCost(player, 'randomPrimary', rules);
+  return cost != null && sppAvailable(player) >= cost;
+}
+
+/** Level-ups waiting on the team: players who can advance plus unspent Sevens advancements and pro offers. */
+export function pendingAdvancements(team: Team, rules: Ruleset = DEFAULT_RULESET): number {
+  if (rules.progression === 'spp') return activePlayers(team).filter((p) => canLevelUp(p, rules)).length;
+  if (rules.progression === 'sevens') return (team.sevensTokens?.length ?? 0) + (team.proOffers?.length ?? 0);
+  return 0;
+}
+
+/** SPP needed for the player's next (cheapest) advancement, or null at the cap. */
+export function nextAdvancementAt(player: Player, rules: Ruleset = DEFAULT_RULESET): number | null {
+  return advancementCost(player, 'randomPrimary', rules);
+}

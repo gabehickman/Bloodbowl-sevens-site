@@ -2,88 +2,148 @@ import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { api } from '../api.ts';
 import { useAuth } from '../main.tsx';
-import { Loading, Modal, gp, useApi } from '../util.tsx';
+import { Loading, Modal, gp, useApi, useRulesets } from '../util.tsx';
 import { ROSTERS } from '../../shared/rules.ts';
 import { DEFAULT_SETTINGS, type CompetitionSettings } from '../../shared/competition.ts';
+import { Empty, PageHeader, TeamCrest } from '../components/Ui.tsx';
+import { IconCalendar, IconFlag, IconPlus, IconScroll, IconSwords, IconTrophy } from '../art/Icons.tsx';
 
-interface CompListItem { id: number; name: string; format: string; status: string; settings: CompetitionSettings; teams: number }
+interface CompListItem {
+  id: number; name: string; format: string; status: string; settings: CompetitionSettings; teams: number;
+  rulesetId: number | null; rulesetName: string | null;
+}
 
 export const FORMAT_LABEL: Record<string, string> = {
   league: 'League (round robin)',
   knockout: 'Knockout (single elimination)',
   open: 'Open ladder (play anyone, any time)',
 };
+export const FORMAT_SHORT: Record<string, string> = { league: 'League', knockout: 'Knockout', open: 'Open ladder' };
+const FORMAT_ICON: Record<string, typeof IconTrophy> = { league: IconCalendar, knockout: IconTrophy, open: IconSwords };
+export const STATUS_LABEL: Record<string, string> = { signup: 'Sign-ups open', active: 'In progress', finished: 'Finished' };
 
 export function CompetitionsPage() {
   const { me } = useAuth();
   const { data, error } = useApi<CompListItem[]>('/competitions');
   const [creating, setCreating] = useState(false);
+  const [filter, setFilter] = useState<'all' | 'signup' | 'active' | 'finished'>('all');
   if (!data) return <Loading error={error} />;
+  const list = data.filter((c) => filter === 'all' || c.status === filter);
   return (
     <>
-      <div className="row between">
-        <h1>Competitions</h1>
-        {me?.is_admin ? <button className="primary" onClick={() => setCreating(true)}>+ New competition</button> : null}
-      </div>
-      {data.length === 0 && <p className="muted">No competitions yet{me?.is_admin ? ' — create one!' : '. Ask the commissioner to set one up.'}</p>}
-      <div className="grid cols-3">
-        {data.map((c) => (
-          <Link key={c.id} to={`/competitions/${c.id}`} className="card">
-            <div className="title">{c.name}</div>
-            <div className="muted">{FORMAT_LABEL[c.format]}</div>
-            <div className="row" style={{ marginTop: '0.4rem' }}>
-              <span className={`badge ${c.status === 'signup' ? 'green' : c.status === 'active' ? 'gold' : ''}`}>
-                {c.status === 'signup' ? 'sign-ups open' : c.status}
-              </span>
-              <span className="badge">{c.teams}{c.settings.maxTeams ? `/${c.settings.maxTeams}` : ''} teams</span>
-              {c.settings.maxTeamValue ? <span className="badge">TV ≤ {gp(c.settings.maxTeamValue)}</span> : null}
-            </div>
-          </Link>
+      <PageHeader
+        kicker="Leagues, cups & ladders"
+        title="Competitions"
+        sub="Each competition runs under one ruleset. Only teams built under that ruleset can join."
+        actions={me?.is_admin ? <button className="primary" onClick={() => setCreating(true)}><IconPlus size={16} /> New competition</button> : null}
+      />
+      <div className="tabs">
+        {(['all', 'signup', 'active', 'finished'] as const).map((f) => (
+          <button key={f} className={filter === f ? 'active' : ''} onClick={() => setFilter(f)}>
+            {f === 'all' ? 'All' : STATUS_LABEL[f]} ({f === 'all' ? data.length : data.filter((c) => c.status === f).length})
+          </button>
         ))}
+      </div>
+      {list.length === 0 && (
+        <div className="panel">
+          <Empty icon={<IconTrophy size={44} />}>
+            No competitions here yet{me?.is_admin ? '. Create one and pick its ruleset.' : '. Ask the commissioner to set one up.'}
+          </Empty>
+        </div>
+      )}
+      <div className="grid cards">
+        {list.map((c) => {
+          const Icon = FORMAT_ICON[c.format] ?? IconTrophy;
+          return (
+            <Link key={c.id} to={`/competitions/${c.id}`} className={`card comp-card status-${c.status}`}>
+              <div className="comp-icon"><Icon size={30} /></div>
+              <div style={{ minWidth: 0 }}>
+                <div className="title">{c.name}</div>
+                <div className="sub">{FORMAT_SHORT[c.format]} · {c.rulesetName ?? 'No ruleset'}</div>
+                <div className="meta">
+                  <span className={`badge ${c.status === 'signup' ? 'green' : c.status === 'active' ? 'gold' : 'dark'}`}>{STATUS_LABEL[c.status] ?? c.status}</span>
+                  <span className="badge">{c.teams}{c.settings.maxTeams ? `/${c.settings.maxTeams}` : ''} teams</span>
+                  {c.settings.maxTeamValue ? <span className="badge">TV ≤ {gp(c.settings.maxTeamValue)}</span> : null}
+                </div>
+              </div>
+            </Link>
+          );
+        })}
       </div>
       {creating && <CompetitionForm onClose={() => setCreating(false)} />}
     </>
   );
 }
 
-export function CompetitionForm({ onClose, existing }: { onClose: () => void; existing?: { id: number; name: string; format: string; settings: CompetitionSettings } }) {
+export function CompetitionForm({ onClose, existing, teamsJoined = 0 }: {
+  onClose: () => void;
+  existing?: { id: number; name: string; format: string; settings: CompetitionSettings; rulesetId: number | null };
+  teamsJoined?: number;
+}) {
   const nav = useNavigate();
+  const rulesets = useRulesets();
   const [name, setName] = useState(existing?.name ?? '');
   const [format, setFormat] = useState(existing?.format ?? 'league');
+  const [pickedRuleset, setRulesetId] = useState<string>(existing?.rulesetId ? String(existing.rulesetId) : '');
   const [s, setS] = useState<CompetitionSettings>(existing?.settings ?? DEFAULT_SETTINGS);
   const [err, setErr] = useState('');
+  if (!rulesets) return null;
+  const usable = rulesets.filter((r) => !r.archived || String(r.id) === pickedRuleset);
+  const rulesetId = pickedRuleset || (usable.length === 1 ? String(usable[0].id) : '');
+  const ruleset = rulesets.find((r) => String(r.id) === rulesetId);
+  const rosterChoices = ROSTERS.filter((r) => !ruleset?.allowedRosters.length || ruleset.allowedRosters.includes(r.id));
+  const lockedRuleset = !!existing && teamsJoined > 0;
+
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    setErr('');
+    if (!rulesetId) return setErr('Choose a ruleset.');
     try {
+      const settings = { ...s, allowedRosters: s.allowedRosters.filter((id) => rosterChoices.some((r) => r.id === id)) };
       if (existing) {
-        await api.put(`/competitions/${existing.id}`, { name, settings: s });
+        await api.put(`/competitions/${existing.id}`, { name, settings, rulesetId: +rulesetId });
         onClose();
         window.location.reload();
       } else {
-        const r = await api.post<{ id: number }>('/competitions', { name, format, settings: s });
+        const r = await api.post<{ id: number }>('/competitions', { name, format, settings, rulesetId: +rulesetId });
         nav(`/competitions/${r.id}`);
       }
     } catch (e) {
       setErr((e as Error).message);
     }
   };
+  const pts = (k: 'win' | 'draw' | 'loss', label: string) => (
+    <div className="field"><label>{label}</label><input className="num" type="number" value={s.points[k]} onChange={(e) => setS({ ...s, points: { ...s.points, [k]: +e.target.value } })} /></div>
+  );
   return (
-    <Modal title={existing ? 'Edit competition' : 'New competition'} onClose={onClose}>
+    <Modal title={existing ? 'Edit competition' : 'New competition'} onClose={onClose} wide>
       <form onSubmit={submit}>
-        <div className="field"><label>Name</label><input value={name} onChange={(e) => setName(e.target.value)} required /></div>
-        {!existing && (
+        <div className="form-grid">
+          <div className="field"><label>Name</label><input value={name} onChange={(e) => setName(e.target.value)} required maxLength={60} placeholder="e.g. Spring Sevens Cup" /></div>
           <div className="field">
             <label>Format</label>
-            <select value={format} onChange={(e) => setFormat(e.target.value)}>
+            <select value={format} onChange={(e) => setFormat(e.target.value)} disabled={!!existing}>
               {Object.entries(FORMAT_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
             </select>
           </div>
+          <div className="field">
+            <label>Ruleset</label>
+            <select value={rulesetId} onChange={(e) => setRulesetId(e.target.value)} disabled={lockedRuleset} required>
+              <option value="">— choose a ruleset —</option>
+              {usable.map((r) => <option key={r.id} value={r.id}>{r.name}{r.archived ? ' (archived)' : ''}</option>)}
+            </select>
+            {lockedRuleset && <small className="muted">Teams have joined, so the ruleset is locked.</small>}
+          </div>
+        </div>
+        {ruleset && (
+          <div className="card" style={{ marginBottom: '0.8rem' }}>
+            <div className="section-mini"><IconScroll size={16} /> {ruleset.name}</div>
+            <p className="muted" style={{ margin: 0 }}>{ruleset.description || 'No description.'} <Link to={`/rulesets/${ruleset.id}`} target="_blank">See the full ruleset</Link></p>
+          </div>
         )}
         <div className="field"><label>Description / house rules</label><textarea rows={3} value={s.description} onChange={(e) => setS({ ...s, description: e.target.value })} /></div>
-        <div className="row">
-          <div className="field"><label>Win pts</label><input className="num" type="number" value={s.points.win} onChange={(e) => setS({ ...s, points: { ...s.points, win: +e.target.value } })} /></div>
-          <div className="field"><label>Draw pts</label><input className="num" type="number" value={s.points.draw} onChange={(e) => setS({ ...s, points: { ...s.points, draw: +e.target.value } })} /></div>
-          <div className="field"><label>Loss pts</label><input className="num" type="number" value={s.points.loss} onChange={(e) => setS({ ...s, points: { ...s.points, loss: +e.target.value } })} /></div>
+        <div className="form-grid">
+          {pts('win', 'Win pts')}{pts('draw', 'Draw pts')}{pts('loss', 'Loss pts')}
           {format === 'league' && (
             <div className="field"><label>Rounds</label>
               <select value={s.rounds} onChange={(e) => setS({ ...s, rounds: +e.target.value as 1 | 2 })}>
@@ -91,27 +151,28 @@ export function CompetitionForm({ onClose, existing }: { onClose: () => void; ex
               </select>
             </div>
           )}
-        </div>
-        <div className="row">
           <div className="field"><label>Max teams (0 = any)</label><input className="num" type="number" min={0} value={s.maxTeams} onChange={(e) => setS({ ...s, maxTeams: +e.target.value })} /></div>
           <div className="field"><label>Max TV in k (0 = none)</label><input className="num" type="number" min={0} step={10} value={s.maxTeamValue / 1000} onChange={(e) => setS({ ...s, maxTeamValue: +e.target.value * 1000 })} /></div>
         </div>
-        <label className="row"><input type="checkbox" checked={s.oneTeamPerCoach} onChange={(e) => setS({ ...s, oneTeamPerCoach: e.target.checked })} /> One team per coach</label>
-        <label className="row"><input type="checkbox" checked={s.requireConfirmation} onChange={(e) => setS({ ...s, requireConfirmation: e.target.checked })} /> Opponent must confirm submitted results</label>
-        <details>
-          <summary>Allowed teams ({s.allowedRosters.length ? s.allowedRosters.length : 'all'})</summary>
-          <div className="grid cols-3" style={{ gap: '0.2rem' }}>
-            {ROSTERS.map((r) => (
-              <label key={r.id} className="row" style={{ margin: 0 }}>
-                <input type="checkbox" checked={s.allowedRosters.includes(r.id)}
-                  onChange={(e) => setS({ ...s, allowedRosters: e.target.checked ? [...s.allowedRosters, r.id] : s.allowedRosters.filter((x) => x !== r.id) })} />
-                {r.name}
-              </label>
-            ))}
+        <label className="check"><input type="checkbox" checked={s.oneTeamPerCoach} onChange={(e) => setS({ ...s, oneTeamPerCoach: e.target.checked })} /> <span>One team per coach</span></label>
+        <label className="check"><input type="checkbox" checked={s.requireConfirmation} onChange={(e) => setS({ ...s, requireConfirmation: e.target.checked })} /> <span>Opponent must confirm submitted results</span></label>
+        <details style={{ marginTop: '0.4rem' }}>
+          <summary><IconFlag size={14} /> Restrict team types ({s.allowedRosters.length ? `${s.allowedRosters.length} allowed` : `all ${rosterChoices.length} the ruleset allows`})</summary>
+          <div className="pick-grid" style={{ marginTop: '0.6rem' }}>
+            {rosterChoices.map((r) => {
+              const on = s.allowedRosters.includes(r.id);
+              return (
+                <button type="button" key={r.id} className={`card${on ? ' selected' : ''}`} aria-pressed={on}
+                  onClick={() => setS({ ...s, allowedRosters: on ? s.allowedRosters.filter((x) => x !== r.id) : [...s.allowedRosters, r.id] })}>
+                  <TeamCrest rosterId={r.id} size={40} />
+                  <div className="title">{r.name}</div>
+                </button>
+              );
+            })}
           </div>
         </details>
-        {err && <div className="alert error">{err}</div>}
-        <div className="row" style={{ marginTop: '0.8rem' }}><button className="primary">{existing ? 'Save' : 'Create'}</button></div>
+        {err && <div className="alert error" style={{ marginTop: '0.8rem' }}>{err}</div>}
+        <div className="btn-row" style={{ marginTop: '0.9rem' }}><button className="primary">{existing ? 'Save' : 'Create competition'}</button></div>
       </form>
     </Modal>
   );

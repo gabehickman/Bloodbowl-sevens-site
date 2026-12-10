@@ -4,14 +4,16 @@ import {
   applyTeamAction, buildNewTeam, compositionErrors, isLinemanType, playerProfile, redraftBudget, teamValue, RuleError, type NewTeamRequest,
 } from '../src/shared/engine.ts';
 import { applyMatch, computeWinnings, validateReport, type MatchReport } from '../src/shared/postgame.ts';
-import { DEFAULT_LEAGUE_SETTINGS, expensiveMistake, TEAM_BUILDING, type LeagueSettings } from '../src/shared/config.ts';
+import { expensiveMistake } from '../src/shared/config.ts';
+import { DEFAULT_RULESET, PRESETS, sanitizeRuleset, type Ruleset } from '../src/shared/ruleset.ts';
 import { roundRobin, standings, knockoutFirstRound } from '../src/shared/competition.ts';
 import type { Team } from '../src/shared/types.ts';
 
 const human = getRoster('human')!;
 const pos = (name: string) => human.positions.find((p) => p.name.includes(name))!.id;
-const SPP: LeagueSettings = { ...DEFAULT_LEAGUE_SETTINGS, advancementMode: 'spp' };
-const SEVENS: LeagueSettings = { ...DEFAULT_LEAGUE_SETTINGS, advancementMode: 'sevens', proTeamOffers: false };
+const SPP: Ruleset = DEFAULT_RULESET;
+const SEVENS: Ruleset = { ...PRESETS['sevens-official'], id: 2, proTeamOffers: false };
+const CLASSIC: Ruleset = { ...PRESETS['classic-bb2025'], id: 3 };
 
 function humanRequest(over: Partial<NewTeamRequest> = {}): NewTeamRequest {
   return {
@@ -130,7 +132,7 @@ describe('SPP advancement', () => {
   it('blocks SPP actions in Sevens mode', () => {
     const t = buildNewTeam(humanRequest());
     t.players[0].sppEarned = 20;
-    expect(() => applyTeamAction(t, { type: 'roll_characteristic', playerId: t.players[0].id }, SEVENS)).toThrow(/Sevens advancement/);
+    expect(() => applyTeamAction(t, { type: 'roll_characteristic', playerId: t.players[0].id }, SEVENS)).toThrow(/does not use SPP/);
   });
 });
 
@@ -241,4 +243,72 @@ describe('competitions', () => {
 
 it('composition stays valid after creation', () => {
   expect(compositionErrors(buildNewTeam(humanRequest()))).toEqual([]);
+});
+
+describe('rulesets', () => {
+  const orc = getRoster('orc')!;
+  const opos = (name: string) => orc.positions.find((p) => p.name === name)!.id;
+  const classicOrcs = (over: Partial<NewTeamRequest> = {}): NewTeamRequest => ({
+    name: 'Da Elevenz', rosterId: 'orc',
+    players: [
+      ...Array(2).fill({ positionId: opos('Orc Blitzer') }), ...Array(2).fill({ positionId: opos('Big Un Blocker') }),
+      ...Array(2).fill({ positionId: opos('Orc Thrower') }), ...Array(6).fill({ positionId: opos('Orc Lineman') }),
+    ],
+    veteranIndex: null, rerolls: 2, apothecary: true, assistantCoaches: 0, cheerleaders: 0, dedicatedFans: 3, ...over,
+  });
+
+  it('classic 11s: big budget, no non-Lineman cap, roster-priced re-rolls, bought fans', () => {
+    const t = buildNewTeam(classicOrcs(), CLASSIC);
+    expect(t.players).toHaveLength(12);
+    expect(t.veteranId).toBeUndefined();
+    expect(t.rulesetId).toBe(3);
+    const players = t.players.reduce((s, p) => s + getRoster('orc')!.positions.find((x) => x.id === p.positionId)!.cost, 0);
+    expect(t.treasury).toBe(1_000_000 - players - 2 * orc.rerollCost - 50_000 - 2 * 10_000);
+    expect(teamValue(t, CLASSIC).rerolls).toBe(2 * orc.rerollCost);
+    // The same squad breaks the Sevens limits
+    expect(() => buildNewTeam(classicOrcs(), SPP)).toThrow(RuleError);
+  });
+
+  it('classic 11s: re-rolls bought after the draft cost double but add base value', () => {
+    const t = buildNewTeam(classicOrcs({ rerolls: 1 }), CLASSIC);
+    t.treasury = 300_000;
+    const after = applyTeamAction(t, { type: 'buy_reroll' }, CLASSIC).team;
+    expect(t.treasury - after.treasury).toBe(2 * orc.rerollCost);
+    expect(teamValue(after, CLASSIC).rerolls - teamValue(t, CLASSIC).rerolls).toBe(orc.rerollCost);
+  });
+
+  it('enforces minimum players and allowed team types per ruleset', () => {
+    expect(() => buildNewTeam(humanRequest(), CLASSIC)).toThrow(RuleError); // 7 players < 11
+    const onlyOrcs: Ruleset = { ...SPP, allowedRosters: ['orc'] };
+    try { buildNewTeam(humanRequest(), onlyOrcs); expect.fail('should throw'); } catch (e) {
+      expect((e as RuleError).details.join()).toMatch(/not allowed/);
+    }
+  });
+
+  it('progression "none" awards no SPP and no Sevens advancement', () => {
+    const NONE: Ruleset = { ...SPP, progression: 'none' };
+    const h = buildNewTeam(humanRequest());
+    const a = buildNewTeam(humanRequest({ name: 'B' }));
+    const r: MatchReport = { fanAttendance: 6, home: { players: { [h.players[0].id]: { td: 2, mvp: true } } }, away: { players: {} } };
+    const res = applyMatch(h, a, r, NONE);
+    expect(res.home.players[0].sppEarned).toBe(0);
+    expect(res.home.sevensTokens ?? []).toHaveLength(0);
+    expect(res.home.players[0].career.td).toBe(2);
+  });
+
+  it('custom SPP awards are used', () => {
+    const h = buildNewTeam(humanRequest());
+    const a = buildNewTeam(humanRequest({ name: 'B' }));
+    const r: MatchReport = { fanAttendance: 6, home: { players: { [h.players[0].id]: { td: 1 } } }, away: { players: {} } };
+    const res = applyMatch(h, a, r, { ...SPP, sppAwards: { ...SPP.sppAwards, td: 5 } });
+    expect(res.home.players[0].sppEarned).toBe(5);
+  });
+
+  it('sanitizes untrusted ruleset input', () => {
+    const { data, errors } = sanitizeRuleset({ name: '  Test  ', budget: -5 as number, maxPlayers: 5, minPlayers: 9, progression: 'bogus' as never });
+    expect(data.name).toBe('Test');
+    expect(data.budget).toBe(0);
+    expect(data.progression).toBe('spp');
+    expect(errors.join()).toMatch(/Minimum players/);
+  });
 });

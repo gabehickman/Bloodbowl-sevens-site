@@ -1,9 +1,11 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { api } from '../api.ts';
 import { useAuth } from '../main.tsx';
-import { Loading, fmtDate, invalidateSettings, useApi } from '../util.tsx';
+import { Loading, fmtDate, invalidateSettings, useApi, useRulesets } from '../util.tsx';
 import type { LeagueSettings } from '../../shared/config.ts';
-import type { TeamSummary } from './Dashboard.tsx';
+import { PageHeader, type TeamSummary } from '../components/Ui.tsx';
+import { IconCog, IconScroll } from '../art/Icons.tsx';
 
 interface CoachRow { id: number; name: string; is_admin: number; created_at: string; teams: number }
 
@@ -22,7 +24,7 @@ export function AdminPage() {
 
   return (
     <>
-      <h1>{me?.is_admin ? 'Commissioner' : 'Account'}</h1>
+      <PageHeader kicker={me?.name} title={me?.is_admin ? "Commissioner's office" : 'Account'} sub={me?.is_admin ? 'League settings, coaches, team ownership and backups.' : 'Your PIN.'} />
       {msg && <div className={`alert ${msg.ok ? 'ok' : 'error'}`}>{msg.text}</div>}
       <section className="panel">
         <h2>Change my PIN</h2>
@@ -71,7 +73,7 @@ export function AdminPage() {
             <h2>Team ownership</h2>
             <p className="muted">Move a team to another coach (e.g. if someone registered twice).</p>
             {teams.data && coaches.data && (
-              <table>
+              <div className="table-wrap"><table>
                 <tbody>
                   {teams.data.map((t) => (
                     <tr key={t.id}>
@@ -84,7 +86,7 @@ export function AdminPage() {
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </table></div>
             )}
           </section>
           <section className="panel">
@@ -100,6 +102,7 @@ export function AdminPage() {
 
 function LeagueSettingsPanel({ onSaved, onError }: { onSaved: (t: string) => void; onError: (t: string) => void }) {
   const { data, setData } = useApi<LeagueSettings>('/settings');
+  const rulesets = useRulesets();
   if (!data) return null;
   const save = async (patch: Partial<LeagueSettings>) => {
     try {
@@ -111,22 +114,20 @@ function LeagueSettingsPanel({ onSaved, onError }: { onSaved: (t: string) => voi
   };
   return (
     <section className="panel">
-      <h2>League rules</h2>
+      <h2><IconCog size={18} /> League</h2>
       <div className="field">
         <label>League name</label>
-        <input defaultValue={data.leagueName} onBlur={(e) => e.target.value !== data.leagueName && save({ leagueName: e.target.value })} style={{ maxWidth: 320 }} />
+        <input defaultValue={data.leagueName} maxLength={60} onBlur={(e) => e.target.value.trim() && e.target.value !== data.leagueName && save({ leagueName: e.target.value.trim() })} style={{ maxWidth: 360 }} />
+        <small>Shown in the top bar and on the login screen.</small>
       </div>
-      <div className="field">
-        <label>Player advancement</label>
-        <select value={data.advancementMode} onChange={(e) => save({ advancementMode: e.target.value as LeagueSettings['advancementMode'] })} style={{ maxWidth: 520 }}>
-          <option value="spp">Star Player Points — core BB2025 advancement (optional Sevens rule)</option>
-          <option value="sevens">Official Sevens — no SPP, one skill per team after each game</option>
-        </select>
-        <small>Switching mid-season keeps everything already earned. SPP mode also uses the core Casualty table (Niggling and Lasting Injuries); Sevens mode uses Badly Hurt / Seriously Hurt / Dead.</small>
+      <div className="card">
+        <div className="section-mini"><IconScroll size={16} /> Rulesets</div>
+        <p className="muted" style={{ margin: '0 0 0.5rem' }}>
+          Team building, advancement, injuries and post-game rules live in rulesets. Each team picks one when it is created, and each competition only accepts teams built under its ruleset.
+          {rulesets ? ` ${rulesets.filter((r) => !r.archived).length} active.` : ''}
+        </p>
+        <Link className="btn small" to="/rulesets">Manage rulesets</Link>
       </div>
-      <label className="row"><input type="checkbox" checked={data.allowFiring} onChange={(e) => save({ allowFiring: e.target.checked })} /> Coaches may release players and staff</label>
-      <label className="row"><input type="checkbox" checked={data.expensiveMistakes} onChange={(e) => save({ expensiveMistakes: e.target.checked })} /> Expensive Mistakes step (treasury ≥ 100k)</label>
-      <label className="row"><input type="checkbox" checked={data.proTeamOffers} onChange={(e) => save({ proTeamOffers: e.target.checked })} disabled={data.advancementMode !== 'sevens'} /> Pro-team offers after Sevens advancement</label>
     </section>
   );
 }

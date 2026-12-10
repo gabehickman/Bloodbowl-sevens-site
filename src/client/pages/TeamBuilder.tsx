@@ -1,42 +1,119 @@
-import { useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useMemo, useState, type CSSProperties } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { api, ApiError } from '../api.ts';
-import { Errors, gp } from '../util.tsx';
+import { Errors, Loading, gp, useRulesets, type RulesetInfo } from '../util.tsx';
 import { ROSTERS, getRoster } from '../../shared/rules.ts';
-import { TEAM_BUILDING } from '../../shared/config.ts';
-import { buildNewTeam, creationCost, isLinemanType, sevensMax, RuleError, type NewTeamRequest } from '../../shared/engine.ts';
-import { PositionStats, StatHeader, Skills, cats } from '../components/Bits.tsx';
+import {
+  buildNewTeam, creationCost, isLinemanType, positionMax, rerollDraftCost, RuleError, type NewTeamRequest,
+} from '../../shared/engine.ts';
+import { randomPlayerName, randomTeamName } from '../../shared/names.ts';
+import { PositionStats, Skills, cats } from '../components/Bits.tsx';
+import { PageHeader, TeamCrest, teamColors } from '../components/Ui.tsx';
+import { RulesetFacts } from './Rulesets.tsx';
+import { IconDice, IconScroll } from '../art/Icons.tsx';
 
 interface Pick { positionId: string; name: string }
 
 export function TeamBuilder() {
-  const nav = useNavigate();
+  const rulesets = useRulesets();
+  const [rulesetId, setRulesetId] = useState<number | null>(null);
   const [rosterId, setRosterId] = useState('');
+  if (!rulesets) return <Loading />;
+  const usable = rulesets.filter((r) => !r.archived);
+  const rules = usable.find((r) => r.id === rulesetId) ?? (usable.length === 1 ? usable[0] : undefined);
+
+  if (!rules) return <ChooseRuleset rulesets={usable} onPick={setRulesetId} />;
+  if (!rosterId) return <ChooseRoster rules={rules} onPick={setRosterId} onBack={usable.length > 1 ? () => setRulesetId(null) : undefined} />;
+  return <Draft key={`${rules.id}-${rosterId}`} rules={rules} rosterId={rosterId} onBack={() => setRosterId('')} />;
+}
+
+function ChooseRuleset({ rulesets, onPick }: { rulesets: RulesetInfo[]; onPick: (id: number) => void }) {
+  return (
+    <>
+      <PageHeader kicker="Draft a team · step 1 of 3" title="Choose a ruleset" sub={<span>Your team is built and plays under this ruleset for its whole career. Competitions only accept teams with their ruleset.</span>} />
+      {rulesets.length === 0 && <div className="alert warn">The commissioner hasn’t set up any rulesets yet.</div>}
+      <div className="preset-cards">
+        {rulesets.map((r) => (
+          <button key={r.id} className="card panel" style={{ margin: 0, textAlign: 'left' }} onClick={() => onPick(r.id)}>
+            <div className="row between" style={{ alignItems: 'flex-start', flexWrap: 'nowrap' }}>
+              <div className="title" style={{ fontFamily: 'var(--display)', fontSize: '1.45rem', color: '#5e0e0e', flex: '1 1 0', minWidth: 0 }}>{r.name}</div>
+              <IconScroll size={26} />
+            </div>
+            <p className="muted" style={{ fontSize: '0.88rem', margin: '0.3rem 0 0' }}>{r.description}</p>
+            <RulesetFacts r={r} />
+            <div className="row" style={{ marginTop: '0.5rem', gap: '0.3rem' }}>
+              <span className="badge">{r.usage.teams} teams</span><span className="badge">{r.usage.competitions} competitions</span>
+            </div>
+          </button>
+        ))}
+      </div>
+    </>
+  );
+}
+
+function ChooseRoster({ rules, onPick, onBack }: { rules: RulesetInfo; onPick: (id: string) => void; onBack?: () => void }) {
   const [filter, setFilter] = useState('');
-  const roster = rosterId ? getRoster(rosterId) : undefined;
+  const allowed = ROSTERS.filter((r) => !rules.allowedRosters.length || rules.allowedRosters.includes(r.id));
+  const list = allowed.filter((r) => r.name.toLowerCase().includes(filter.toLowerCase()));
+  return (
+    <>
+      <PageHeader
+        kicker={`Draft a team · step 2 of 3 · ${rules.name}`}
+        title="Pick your team"
+        sub={<RulesetFacts r={rules} />}
+        actions={onBack && <button onClick={onBack}>← Change ruleset</button>}
+      />
+      <input placeholder="Search team types…" value={filter} onChange={(e) => setFilter(e.target.value)} style={{ maxWidth: 340, marginBottom: '1rem' }} />
+      <div className="grid cards">
+        {list.map((r) => {
+          const c = teamColors(r.id);
+          return (
+            <button key={r.id} className="card team-card iron" onClick={() => onPick(r.id)}
+              style={{ '--team-primary': c.primary, '--team-secondary': c.secondary } as CSSProperties}>
+              <TeamCrest rosterId={r.id} size={64} />
+              <div style={{ minWidth: 0 }}>
+                <div className="title" style={{ color: 'var(--gold-light)' }}>{r.name}</div>
+                <div className="sub">{r.specialRules.join(' · ') || r.leagues.join(', ')}</div>
+                <div className="meta">
+                  {r.sevensTier && rules.maxPlayers <= 11 ? <span className="badge gold">Sevens tier {r.sevensTier}</span> : null}
+                  {r.tier ? <span className="badge">Tier {r.tier}</span> : null}
+                  {!r.apothecary && <span className="badge red">No apothecary</span>}
+                  {rules.rerollPricing === 'roster' && <span className="badge">Re-roll {gp(r.rerollCost)}</span>}
+                </div>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    </>
+  );
+}
+
+function Draft({ rules, rosterId, onBack }: { rules: RulesetInfo; rosterId: string; onBack: () => void }) {
+  const nav = useNavigate();
+  const roster = getRoster(rosterId)!;
   const [name, setName] = useState('');
   const [picks, setPicks] = useState<Pick[]>([]);
   const [rerolls, setRerolls] = useState(0);
   const [apothecary, setApothecary] = useState(false);
   const [assistantCoaches, setCoaches] = useState(0);
   const [cheerleaders, setCheer] = useState(0);
-  const [dedicatedFans, setFans] = useState(TEAM_BUILDING.dedicatedFansStart);
+  const [dedicatedFans, setFans] = useState(rules.dedicatedFansStart);
   const [veteranIndex, setVeteran] = useState<number | null>(null);
+  const [colors, setColors] = useState(teamColors(rosterId));
   const [serverErrors, setServerErrors] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
 
-  const req: NewTeamRequest | null = roster
-    ? { name: name || 'x', rosterId: roster.id, players: picks, veteranIndex, rerolls, apothecary, assistantCoaches, cheerleaders, dedicatedFans }
-    : null;
-  const cost = req ? creationCost(req) : null;
+  const req: NewTeamRequest = { name: name || 'x', rosterId, players: picks, veteranIndex, rerolls, apothecary, assistantCoaches, cheerleaders, dedicatedFans };
+  const cost = creationCost(req, rules);
   const errors = useMemo(() => {
-    if (!req) return [];
-    try { buildNewTeam(req); return []; } catch (e) { return e instanceof RuleError ? e.details : [(e as Error).message]; }
-  }, [JSON.stringify(req)]); // eslint-disable-line react-hooks/exhaustive-deps
+    try { buildNewTeam(req, rules); return []; } catch (e) { return e instanceof RuleError ? e.details : [(e as Error).message]; }
+  }, [JSON.stringify(req), rules]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const pos = (id: string) => roster.positions.find((x) => x.id === id)!;
   const count = (pid: string) => picks.filter((p) => p.positionId === pid).length;
-  const nonLine = roster ? picks.filter((p) => !isLinemanType(roster.positions.find((x) => x.id === p.positionId)!)).length : 0;
-  const add = (pid: string) => setPicks([...picks, { positionId: pid, name: '' }]);
+  const nonLine = picks.filter((p) => !isLinemanType(pos(p.positionId))).length;
+  const add = (pid: string) => setPicks([...picks, { positionId: pid, name: randomPlayerName(rosterId, pos(pid).name) }]);
   const remove = (pid: string) => {
     const i = picks.map((p) => p.positionId).lastIndexOf(pid);
     if (i < 0) return;
@@ -44,16 +121,13 @@ export function TeamBuilder() {
     if (veteranIndex === i) setVeteran(null);
     else if (veteranIndex != null && veteranIndex > i) setVeteran(veteranIndex - 1);
   };
-  const choose = (id: string) => {
-    setRosterId(id); setPicks([]); setVeteran(null); setRerolls(0); setApothecary(false); setCoaches(0); setCheer(0); setFans(TEAM_BUILDING.dedicatedFansStart);
-  };
+  const rerollPrice = rerollDraftCost(rosterId, rules);
 
   const submit = async () => {
-    if (!req) return;
     setBusy(true);
     setServerErrors([]);
     try {
-      const r = await api.post<{ id: number }>('/teams', { ...req, name, players: picks.map((p, i) => ({ ...p, number: i + 1 })) });
+      const r = await api.post<{ id: number }>('/teams', { ...req, name, rulesetId: rules.id, colors, players: picks.map((p, i) => ({ ...p, number: i + 1 })) });
       nav(`/teams/${r.id}`);
     } catch (e) {
       setServerErrors(e instanceof ApiError && Array.isArray(e.details) ? (e.details as string[]) : [(e as Error).message]);
@@ -61,94 +135,91 @@ export function TeamBuilder() {
       setBusy(false);
     }
   };
-
-  if (!roster) {
-    const list = ROSTERS.filter((r) => r.name.toLowerCase().includes(filter.toLowerCase()));
-    return (
-      <>
-        <h1>Draft a new Sevens team</h1>
-        <p className="muted">
-          {gp(TEAM_BUILDING.budget)} gold · {TEAM_BUILDING.minPlayers}–{TEAM_BUILDING.maxPlayers} players · at most {TEAM_BUILDING.maxNonLinemen} players without
-          the Lineman keyword · one Lineman named as Veteran · re-rolls {gp(TEAM_BUILDING.rerollCost)} each. Pick a team type to start.
-        </p>
-        <input placeholder="Search teams…" value={filter} onChange={(e) => setFilter(e.target.value)} style={{ maxWidth: 320, marginBottom: '1rem' }} />
-        <div className="grid cols-3">
-          {list.map((r) => (
-            <button key={r.id} className="card" style={{ textAlign: 'left', display: 'block' }} onClick={() => choose(r.id)}>
-              <div className="title">{r.name}</div>
-              <div className="row" style={{ marginTop: '0.3rem' }}>
-                {r.sevensTier ? <span className="badge gold">Sevens tier {r.sevensTier}</span> : null}
-                {r.tier ? <span className="badge">Tier {r.tier}</span> : null}
-                {!r.apothecary && <span className="badge red">no apothecary</span>}
-              </div>
-              <small>{r.leagues.join(', ')}{r.specialRules.length ? ` · ${r.specialRules.join(', ')}` : ''}</small>
-            </button>
-          ))}
-        </div>
-      </>
-    );
-  }
+  const visibleErrors = errors.filter((e) => !(e.includes('team a name') && !name));
 
   return (
     <>
-      <div className="row between">
-        <h1>New {roster.name} team</h1>
-        <button onClick={() => setRosterId('')}>← Change team type</button>
-      </div>
+      <PageHeader
+        kicker={`Draft a team · step 3 of 3 · ${rules.name}`}
+        title={name || `New ${roster.name} team`}
+        crest={<TeamCrest rosterId={rosterId} colors={colors} size={72} />}
+        sub={<><span className="badge dark">{roster.name}</span><span>{gp(rules.budget)} to spend · {rules.minPlayers}–{rules.maxPlayers} players</span></>}
+        actions={<button onClick={onBack}>← Change team type</button>}
+      />
       <div className="grid builder">
         <div>
           <section className="panel">
-            <div className="field">
-              <label>Team name</label>
-              <input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. The Reikland Sevens" maxLength={48} />
+            <h2>Team identity</h2>
+            <div className="row top">
+              <label className="field grow" style={{ flexBasis: 260 }}>
+                <span>Team name</span>
+                <div className="row nowrap">
+                  <input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. The Reikland Reavers" maxLength={48} />
+                  <button className="icon" title="Random name" aria-label="Random team name" onClick={() => setName(randomTeamName(rosterId))}><IconDice size={20} /></button>
+                </div>
+              </label>
+              <div className="field">
+                <span>Team colours</span>
+                <div className="color-row">
+                  <input type="color" value={colors.primary} onChange={(e) => setColors({ ...colors, primary: e.target.value })} aria-label="Primary colour" />
+                  <input type="color" value={colors.secondary} onChange={(e) => setColors({ ...colors, secondary: e.target.value })} aria-label="Secondary colour" />
+                  <button className="small" onClick={() => setColors(teamColors(rosterId))}>Default</button>
+                </div>
+              </div>
             </div>
-            <div className="table-wrap">
-              <table>
-                <thead>
-                  <tr><th>Position</th><th className="c">Max</th><th className="c">Cost</th><th><StatHeader /></th><th>Skills</th><th className="c">Skill access</th><th className="c">Hired</th></tr>
-                </thead>
-                <tbody>
-                  {roster.positions.map((p) => {
-                    const n = count(p.id);
-                    const max = sevensMax(p);
-                    return (
-                      <tr key={p.id}>
-                        <td><strong>{p.name}</strong>{!isLinemanType(p) && <><br /><small>non-Lineman</small></>}{p.bigGuy && <span className="badge red">Big Guy</span>}</td>
-                        <td className="c">0–{max}</td>
-                        <td className="c money">{gp(p.cost)}</td>
-                        <td><PositionStats p={p} /></td>
-                        <td><Skills list={p.skills} /></td>
-                        <td className="c"><small>{cats(p.primary)} / {cats(p.secondary)}</small></td>
-                        <td className="c">
-                          <div className="row" style={{ flexWrap: 'nowrap', justifyContent: 'center' }}>
-                            <button className="small" onClick={() => remove(p.id)} disabled={n === 0}>−</button>
-                            <strong style={{ minWidth: '1.2rem' }}>{n}</strong>
-                            <button className="small" onClick={() => add(p.id)} disabled={n >= max || picks.length >= TEAM_BUILDING.maxPlayers}>+</button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+          </section>
+
+          <section className="panel">
+            <h2>Hire players <span className="muted">— {roster.name} roster</span></h2>
+            {roster.positions.map((p) => {
+              const n = count(p.id);
+              const max = positionMax(p, rules);
+              const full = n >= max || picks.length >= rules.maxPlayers || (!isLinemanType(p) && rules.maxNonLinemen != null && nonLine >= rules.maxNonLinemen);
+              return (
+                <div key={p.id} className="market-row">
+                  <div style={{ minWidth: 0 }}>
+                    <div className="name">{p.name}</div>
+                    <div className="row" style={{ gap: '0.25rem' }}>
+                      <span className="badge dark">{gp(p.cost)}</span>
+                      <span className="badge">0–{max}</span>
+                      {!isLinemanType(p) && rules.maxNonLinemen != null && <span className="badge">non-Lineman</span>}
+                      {p.bigGuy && <span className="badge red">Big Guy</span>}
+                      <span className="badge" title="Primary / secondary skill access">{cats(p.primary)}/{cats(p.secondary) || '–'}</span>
+                    </div>
+                  </div>
+                  <div className="stats"><PositionStats p={p} /></div>
+                  <div className="skills"><Skills list={p.skills} /></div>
+                  <div className="ctrl">
+                    <button className="small" onClick={() => remove(p.id)} disabled={n === 0} aria-label={`Remove ${p.name}`}>−</button>
+                    <span className="count">{n}</span>
+                    <button className="small primary" onClick={() => add(p.id)} disabled={full} aria-label={`Hire ${p.name}`}>+</button>
+                  </div>
+                </div>
+              );
+            })}
           </section>
 
           {picks.length > 0 && (
             <section className="panel">
-              <h3>Name your players & pick the Veteran</h3>
-              <p className="muted" style={{ marginTop: 0 }}>Names are optional. One player with the Lineman keyword must be your team's Veteran.</p>
-              <div className="grid cols-2" style={{ gap: '0.4rem' }}>
+              <h2>Your squad</h2>
+              <p className="muted" style={{ marginTop: 0 }}>
+                Names are pre-filled at random — change them or roll again.
+                {rules.veteranRequired ? ' Pick one player with the Lineman keyword as your team Veteran.' : ''}
+              </p>
+              <div className="stack" style={{ gap: '0.4rem' }}>
                 {picks.map((p, i) => {
-                  const pp = roster.positions.find((x) => x.id === p.positionId)!;
+                  const pp = pos(p.positionId);
                   return (
-                    <div key={i} className="row" style={{ flexWrap: 'nowrap' }}>
-                      <span className="badge" style={{ minWidth: '2rem', textAlign: 'center' }}>#{i + 1}</span>
-                      <input value={p.name} placeholder={pp.name}
+                    <div key={i} className="squad-row">
+                      <span className="badge dark" style={{ minWidth: '2.4rem', justifyContent: 'center' }}>#{i + 1}</span>
+                      <input value={p.name} placeholder={pp.name} aria-label={`Name of player ${i + 1}`}
                         onChange={(e) => setPicks(picks.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} />
-                      {isLinemanType(pp) && (
-                        <label className="row" style={{ margin: 0, flexWrap: 'nowrap' }} title="Team Veteran">
-                          <input type="radio" name="veteran" checked={veteranIndex === i} onChange={() => setVeteran(i)} /> Vet
+                      <button className="icon" title="Random name" aria-label={`Random name for player ${i + 1}`}
+                        onClick={() => setPicks(picks.map((x, j) => (j === i ? { ...x, name: randomPlayerName(rosterId, pp.name) } : x)))}><IconDice size={18} /></button>
+                      <span className="muted ellipsis squad-pos" title={pp.name}>{pp.name}</span>
+                      {rules.veteranRequired && isLinemanType(pp) && (
+                        <label className="check nowrap squad-vet" title="Team Veteran" style={{ padding: 0 }}>
+                          <input type="radio" name="veteran" checked={veteranIndex === i} onChange={() => setVeteran(i)} /> <span>Veteran</span>
                         </label>
                       )}
                     </div>
@@ -160,50 +231,47 @@ export function TeamBuilder() {
         </div>
 
         <aside className="panel sticky-side">
-          <h3>Team staff</h3>
-          <Counter label={`Team re-rolls (${gp(TEAM_BUILDING.rerollCost)} each)`} value={rerolls} set={setRerolls} max={TEAM_BUILDING.maxRerolls} />
-          <Counter label={`Assistant coaches (${gp(TEAM_BUILDING.assistantCoachCost)})`} value={assistantCoaches} set={setCoaches} max={TEAM_BUILDING.maxAssistantCoaches} />
-          <Counter label={`Cheerleaders (${gp(TEAM_BUILDING.cheerleaderCost)})`} value={cheerleaders} set={setCheer} max={TEAM_BUILDING.maxCheerleaders} />
-          {TEAM_BUILDING.dedicatedFansMaxAtCreation > TEAM_BUILDING.dedicatedFansStart ? (
-            <Counter label={`Dedicated fans (first free, +${gp(TEAM_BUILDING.dedicatedFansCost)} each)`} value={dedicatedFans} set={setFans} min={TEAM_BUILDING.dedicatedFansStart} max={TEAM_BUILDING.dedicatedFansMaxAtCreation} />
-          ) : <p className="muted" style={{ fontSize: '0.85rem', margin: '0.3rem 0' }}>Dedicated Fans start at {TEAM_BUILDING.dedicatedFansStart} (max {TEAM_BUILDING.dedicatedFansMax}).</p>}
-          {roster.apothecary ? (
-            <label className="row" style={{ margin: '0.4rem 0' }}>
-              <input type="checkbox" checked={apothecary} onChange={(e) => setApothecary(e.target.checked)} /> Apothecary ({gp(TEAM_BUILDING.apothecaryCost)})
-            </label>
-          ) : <p className="muted">This team cannot hire an Apothecary.</p>}
-          <hr style={{ borderColor: 'var(--line)' }} />
-          {cost && (
-            <div className="stat-tiles">
-              <div className="tile"><div className="k">Players</div><div className="v">{picks.length}/{TEAM_BUILDING.maxPlayers}</div></div>
-              <div className="tile"><div className="k">Non-Linemen</div><div className="v">{nonLine}/{TEAM_BUILDING.maxNonLinemen}</div></div>
-              <div className="tile"><div className="k">Spent</div><div className="v">{gp(cost.total)}</div></div>
-              <div className="tile"><div className="k">Left</div><div className="v" style={{ color: cost.remaining < 0 ? 'var(--blood)' : undefined }}>{gp(cost.remaining)}</div></div>
-            </div>
-          )}
-          <div style={{ marginTop: '0.8rem' }}>
-            {errors.length ? <Errors list={errors.filter((e) => !(e.includes('team a name') && !name))} /> : <div className="alert ok">Roster is legal ✔</div>}
-            {!name && <div className="alert warn">Give your team a name.</div>}
-            <Errors list={serverErrors} />
+          <h2>Treasury & staff</h2>
+          <div className="stat-tiles" style={{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' }}>
+            <div className="tile"><div className="k">Players</div><div className="v">{picks.length}<small>/{rules.maxPlayers}</small></div></div>
+            {rules.maxNonLinemen != null
+              ? <div className="tile"><div className="k">Non-Linemen</div><div className="v">{nonLine}<small>/{rules.maxNonLinemen}</small></div></div>
+              : <div className="tile"><div className="k">Minimum</div><div className="v">{rules.minPlayers}</div></div>}
+            <div className="tile"><div className="k">Spent</div><div className="v">{gp(cost.total)}</div></div>
+            <div className="tile"><div className="k">Left</div><div className="v" style={{ color: cost.remaining < 0 ? '#ff6b5b' : undefined }}>{gp(cost.remaining)}</div></div>
           </div>
-          <button className="primary" style={{ width: '100%', justifyContent: 'center', marginTop: '0.6rem' }} disabled={busy || errors.length > 0 || !name} onClick={submit}>
-            Found team
-          </button>
-          <p className="muted" style={{ fontSize: '0.8rem' }}>Unspent gold goes into the team treasury.</p>
+          <Counter label="Team re-rolls" price={rerollPrice} value={rerolls} set={setRerolls} max={rules.maxRerolls} />
+          <Counter label="Assistant Coaches" price={rules.assistantCoachCost} value={assistantCoaches} set={setCoaches} max={rules.maxAssistantCoaches} />
+          <Counter label="Cheerleaders" price={rules.cheerleaderCost} value={cheerleaders} set={setCheer} max={rules.maxCheerleaders} />
+          {rules.dedicatedFansMaxAtCreation > rules.dedicatedFansStart ? (
+            <Counter label={`Dedicated Fans (first ${rules.dedicatedFansStart} free)`} price={rules.dedicatedFansCost} value={dedicatedFans} set={setFans} min={rules.dedicatedFansStart} max={rules.dedicatedFansMaxAtCreation} />
+          ) : <p className="muted" style={{ fontSize: '0.85rem', margin: '0.4rem 0' }}>Dedicated Fans start at {rules.dedicatedFansStart} (max {rules.dedicatedFansMax}).</p>}
+          {roster.apothecary ? (
+            <label className="check">
+              <input type="checkbox" checked={apothecary} onChange={(e) => setApothecary(e.target.checked)} />
+              <span>Apothecary <small>{gp(rules.apothecaryCost)}</small></span>
+            </label>
+          ) : <p className="muted" style={{ fontSize: '0.85rem' }}>{roster.name} teams cannot hire an Apothecary.</p>}
+          <hr />
+          {visibleErrors.length ? <Errors list={visibleErrors} /> : name ? <div className="alert ok">Roster is legal.</div> : null}
+          {!name && <div className="alert warn">Give your team a name.</div>}
+          <Errors list={serverErrors} />
+          <button className="primary" style={{ width: '100%' }} disabled={busy || errors.length > 0 || !name} onClick={submit}>Found the team</button>
+          <p className="muted" style={{ fontSize: '0.8rem', margin: '0.5rem 0 0' }}>Unspent gold goes into the treasury. <Link to={`/rulesets/${rules.id}`}>Ruleset details</Link></p>
         </aside>
       </div>
     </>
   );
 }
 
-function Counter({ label, value, set, min = 0, max }: { label: string; value: number; set: (n: number) => void; min?: number; max: number }) {
+function Counter({ label, price, value, set, min = 0, max }: { label: string; price: number; value: number; set: (n: number) => void; min?: number; max: number }) {
   return (
-    <div className="row between" style={{ margin: '0.35rem 0', flexWrap: 'nowrap' }}>
-      <span style={{ fontSize: '0.9rem' }}>{label}</span>
-      <span className="row" style={{ flexWrap: 'nowrap' }}>
-        <button className="small" onClick={() => set(value - 1)} disabled={value <= min}>−</button>
-        <strong style={{ minWidth: '1.2rem', textAlign: 'center' }}>{value}</strong>
-        <button className="small" onClick={() => set(value + 1)} disabled={value >= max}>+</button>
+    <div className="row between nowrap" style={{ margin: '0.4rem 0' }}>
+      <span style={{ fontSize: '0.92rem', minWidth: 0 }}>{label} <small className="muted nowrap">{gp(price)}</small></span>
+      <span className="row nowrap" style={{ gap: '0.3rem' }}>
+        <button className="small" onClick={() => set(value - 1)} disabled={value <= min} aria-label={`Fewer ${label}`}>−</button>
+        <strong style={{ minWidth: '1.4rem', textAlign: 'center', fontFamily: 'var(--label)', fontSize: '1.1rem' }}>{value}</strong>
+        <button className="small" onClick={() => set(value + 1)} disabled={value >= max} aria-label={`More ${label}`}>+</button>
       </span>
     </div>
   );

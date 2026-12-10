@@ -1,15 +1,19 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api } from '../api.ts';
 import { useAuth } from '../main.tsx';
 import { Loading, gp, useApi } from '../util.tsx';
 import type { CompetitionSettings, Standing } from '../../shared/competition.ts';
-import { MatchLine, type MatchSummary, type TeamSummary } from './Dashboard.tsx';
-import { CompetitionForm, FORMAT_LABEL } from './Competitions.tsx';
+import type { Ruleset } from '../../shared/ruleset.ts';
+import { Empty, Fixture, PageHeader, TeamCrest, type MatchSummary, type TeamSummary } from '../components/Ui.tsx';
+import { CompetitionForm, FORMAT_LABEL, STATUS_LABEL } from './Competitions.tsx';
+import { IconBall, IconCalendar, IconScroll, IconShield, IconSkull, IconStar, IconSwords, IconTrophy } from '../art/Icons.tsx';
 
+interface Leader { teamId: number; teamName: string; playerId: string; name: string; number: number; td: number; cas: number; cmp: number; int: number; mvp: number; kills: number; spp: number }
 interface CompDetail {
-  id: number; name: string; format: string; status: string; settings: CompetitionSettings;
+  id: number; name: string; format: string; status: string; settings: CompetitionSettings; rulesetId: number | null; rules: Ruleset;
   teams: TeamSummary[]; matches: MatchSummary[]; standings: Standing[];
+  leaders: Record<'td' | 'cas' | 'cmp' | 'int' | 'mvp' | 'spp', Leader[]>;
 }
 
 export function CompetitionPage() {
@@ -17,112 +21,170 @@ export function CompetitionPage() {
   const { me } = useAuth();
   const nav = useNavigate();
   const { data, error, reload } = useApi<CompDetail>(`/competitions/${id}`);
-  const myTeams = useApi<TeamSummary[]>('/teams');
+  const allTeams = useApi<TeamSummary[]>('/teams');
   const [err, setErr] = useState('');
   const [joinId, setJoinId] = useState('');
   const [editing, setEditing] = useState(false);
   const [opp, setOpp] = useState({ mine: '', theirs: '' });
+  const [tab, setTab] = useState<'table' | 'fixtures' | 'leaders'>('table');
   if (!data) return <Loading error={error} />;
 
   const act = async (fn: () => Promise<unknown>) => {
     setErr('');
     try { await fn(); reload(); } catch (e) { setErr((e as Error).message); }
   };
-  const teamName = (tid: number) => data.teams.find((t) => t.id === tid)?.name ?? `#${tid}`;
-  const mine = (myTeams.data ?? []).filter((t) => t.coachId === me?.id && t.status === 'active');
-  const joinable = mine.filter((t) => !data.teams.some((x) => x.id === t.id));
+  const teamById = (tid: number) => data.teams.find((t) => t.id === tid);
+  const mine = (allTeams.data ?? []).filter((t) => t.coachId === me?.id && t.status === 'active' && !data.teams.some((x) => x.id === t.id));
+  const joinable = mine.filter((t) => t.rulesetId === data.rulesetId && (!data.settings.allowedRosters.length || data.settings.allowedRosters.includes(t.rosterId)));
+  const wrongRuleset = mine.filter((t) => t.rulesetId !== data.rulesetId);
   const myInComp = data.teams.filter((t) => t.coachId === me?.id);
   const rounds = [...new Set(data.matches.map((m) => m.round ?? 0))].sort((a, b) => a - b);
   const canJoin = data.status === 'signup' || (data.format === 'open' && data.status !== 'finished');
+  const played = data.matches.filter((m) => m.status === 'confirmed').length;
+  const champion = (() => {
+    if (data.status !== 'finished') return null;
+    if (data.format === 'knockout') {
+      const last = data.matches.filter((m) => m.status === 'confirmed').at(-1);
+      if (!last?.score) return null;
+      const c = last.score[0] > last.score[1] ? last.home : last.away;
+      return c ? teamById(c.id) ?? null : null;
+    }
+    return data.standings[0] ? teamById(data.standings[0].teamId) ?? null : null;
+  })();
 
   return (
     <>
-      <div className="row between">
-        <div>
-          <h1>{data.name}</h1>
-          <div className="row">
-            <span className="badge">{FORMAT_LABEL[data.format]}</span>
-            <span className={`badge ${data.status === 'signup' ? 'green' : 'gold'}`}>{data.status === 'signup' ? 'sign-ups open' : data.status}</span>
-            <span className="badge">W/D/L = {data.settings.points.win}/{data.settings.points.draw}/{data.settings.points.loss} pts</span>
+      <PageHeader
+        kicker={<>{FORMAT_LABEL[data.format]} · <Link to={`/rulesets/${data.rulesetId ?? ''}`}>{data.rules.name}</Link></>}
+        title={data.name}
+        sub={
+          <>
+            <span className={`badge ${data.status === 'signup' ? 'green' : data.status === 'active' ? 'gold' : 'dark'}`}>{STATUS_LABEL[data.status] ?? data.status}</span>
+            <span className="badge">{data.teams.length}{data.settings.maxTeams ? `/${data.settings.maxTeams}` : ''} teams</span>
+            <span className="badge">W/D/L {data.settings.points.win}/{data.settings.points.draw}/{data.settings.points.loss} pts</span>
             {data.settings.maxTeamValue ? <span className="badge">TV cap {gp(data.settings.maxTeamValue)}</span> : null}
-          </div>
-        </div>
-        {me?.is_admin ? (
-          <div className="row">
-            <button onClick={() => setEditing(true)}>Edit</button>
+          </>
+        }
+        actions={me?.is_admin ? (
+          <>
             {data.status === 'signup' && data.format !== 'open' && (
-              <button className="primary" onClick={() => act(() => api.post(`/competitions/${id}/start`))}>Start & generate fixtures</button>
+              <button className="primary" disabled={data.teams.length < 2} onClick={() => act(() => api.post(`/competitions/${id}/start`))}>Start & generate fixtures</button>
             )}
             {data.status === 'active' && data.format === 'knockout' && (
               <button className="primary" onClick={() => act(() => api.post(`/competitions/${id}/next-round`))}>Next round</button>
             )}
+            <button className="ghost" onClick={() => setEditing(true)}>Edit</button>
             {data.status !== 'finished' && (
-              <button onClick={() => confirm('Finish this competition? Unplayed fixtures become void.') && act(() => api.post(`/competitions/${id}/finish`))}>Finish</button>
+              <button className="ghost" onClick={() => confirm('Finish this competition? Unplayed fixtures become void.') && act(() => api.post(`/competitions/${id}/finish`))}>Finish</button>
             )}
             {!data.matches.some((m) => m.status === 'confirmed') && (
               <button className="danger" onClick={() => confirm('Delete this competition?') && api.del(`/competitions/${id}`).then(() => nav('/competitions'))}>Delete</button>
             )}
-          </div>
+          </>
         ) : null}
-      </div>
+      />
+
+      {champion && (
+        <div className="champion-banner">
+          <IconTrophy size={46} />
+          <TeamCrest rosterId={champion.rosterId} colors={champion.colors} size={54} />
+          <div style={{ minWidth: 0 }}>
+            <div className="kicker">Champions</div>
+            <Link to={`/teams/${champion.id}`} className="champ-name">{champion.name}</Link>
+            <div className="muted">coach {champion.coachName}</div>
+          </div>
+        </div>
+      )}
       {data.settings.description && <div className="panel rule-text">{data.settings.description}</div>}
       {err && <div className="alert error">{err}</div>}
 
-      <div className="grid cols-2">
-        <section className="panel">
-          <h2>{data.format === 'knockout' ? 'Teams' : 'Standings'}</h2>
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr><th>#</th><th>Team</th><th className="c">P</th><th className="c">W</th><th className="c">D</th><th className="c">L</th><th className="c">TD±</th><th className="c">CAS±</th><th className="c">Pts</th></tr>
-              </thead>
-              <tbody>
-                {data.standings.map((s, i) => {
-                  const t = data.teams.find((x) => x.id === s.teamId)!;
-                  return (
-                    <tr key={s.teamId}>
-                      <td>{i + 1}</td>
-                      <td><Link to={`/teams/${s.teamId}`}>{t?.name}</Link><br /><small>{t?.rosterName} · {t?.coachName}</small></td>
-                      <td className="c">{s.played}</td><td className="c">{s.won}</td><td className="c">{s.drawn}</td><td className="c">{s.lost}</td>
-                      <td className="c">{s.tdFor - s.tdAgainst > 0 ? '+' : ''}{s.tdFor - s.tdAgainst}</td>
-                      <td className="c">{s.casFor - s.casAgainst > 0 ? '+' : ''}{s.casFor - s.casAgainst}</td>
-                      <td className="c"><strong>{s.points}</strong></td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-          {data.teams.length === 0 && <p className="muted">No teams have joined yet.</p>}
-
-          {canJoin && joinable.length > 0 && (
-            <div className="row" style={{ marginTop: '0.8rem' }}>
-              <select value={joinId} onChange={(e) => setJoinId(e.target.value)} style={{ maxWidth: 260 }}>
+      {canJoin && (joinable.length > 0 || wrongRuleset.length > 0) && (
+        <section className="panel join-panel">
+          <h2>Enter a team</h2>
+          {joinable.length > 0 ? (
+            <div className="row">
+              <select value={joinId} onChange={(e) => setJoinId(e.target.value)} style={{ flex: '1 1 220px', width: 'auto', minWidth: 0 }}>
                 <option value="">— choose your team —</option>
                 {joinable.map((t) => <option key={t.id} value={t.id}>{t.name} (TV {gp(t.tv)})</option>)}
               </select>
               <button className="primary" disabled={!joinId} onClick={() => act(() => api.post(`/competitions/${id}/join`, { teamId: +joinId }))}>Join</button>
             </div>
+          ) : (
+            <p className="muted" style={{ margin: 0 }}>None of your teams can enter yet.</p>
           )}
-          {data.status === 'signup' && myInComp.map((t) => (
-            <button key={t.id} className="small" style={{ marginTop: '0.5rem' }} onClick={() => act(() => api.post(`/competitions/${id}/leave`, { teamId: t.id }))}>
-              Withdraw {t.name}
-            </button>
-          ))}
+          {wrongRuleset.length > 0 && (
+            <p className="muted" style={{ margin: '0.5rem 0 0' }}>
+              Only teams built under <strong>{data.rules.name}</strong> can join. Not eligible: {wrongRuleset.map((t) => `${t.name} (${t.rulesetName})`).join(', ')}.
+              {' '}<Link to="/teams/new">Build a team for this ruleset</Link>.
+            </p>
+          )}
         </section>
+      )}
 
+      <div className="tabs">
+        <button className={tab === 'table' ? 'active' : ''} onClick={() => setTab('table')}>{data.format === 'knockout' ? 'Teams' : 'Standings'}</button>
+        <button className={tab === 'fixtures' ? 'active' : ''} onClick={() => setTab('fixtures')}>Fixtures ({played}/{data.matches.filter((m) => m.status !== 'void').length})</button>
+        <button className={tab === 'leaders' ? 'active' : ''} onClick={() => setTab('leaders')}>Leaderboards</button>
+      </div>
+
+      {tab === 'table' && (
+        <section className="panel flush">
+          {data.teams.length === 0 ? <Empty icon={<IconShield size={44} />}>No teams have joined yet.</Empty> : (
+            <div className="table-wrap">
+              <table className="standings">
+                <thead>
+                  <tr><th className="c">#</th><th>Team</th><th className="c">P</th><th className="c">W</th><th className="c">D</th><th className="c">L</th><th className="c">TD±</th><th className="c">CAS±</th><th className="c">Pts</th></tr>
+                </thead>
+                <tbody>
+                  {data.standings.map((s, i) => {
+                    const t = teamById(s.teamId);
+                    const diff = (n: number) => `${n > 0 ? '+' : ''}${n}`;
+                    return (
+                      <tr key={s.teamId} className={t?.coachId === me?.id ? 'highlight' : ''}>
+                        <td className="num">{i + 1}</td>
+                        <td style={{ minWidth: 180 }}>
+                          <div className="row" style={{ flexWrap: 'nowrap', gap: '0.55rem' }}>
+                            {t && <TeamCrest rosterId={t.rosterId} colors={t.colors} size={30} />}
+                            <div style={{ minWidth: 0 }}>
+                              <Link to={`/teams/${s.teamId}`} className="pname">{t?.name}</Link>
+                              <div className="ppos">{t?.rosterName} · {t?.coachName}</div>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="c">{s.played}</td><td className="c">{s.won}</td><td className="c">{s.drawn}</td><td className="c">{s.lost}</td>
+                        <td className="c">{diff(s.tdFor - s.tdAgainst)}</td>
+                        <td className="c">{diff(s.casFor - s.casAgainst)}</td>
+                        <td className="c"><strong className="pts">{s.points}</strong></td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {data.status === 'signup' && myInComp.length > 0 && (
+            <div className="panel-foot btn-row">
+              {myInComp.map((t) => (
+                <button key={t.id} className="small ghost" onClick={() => act(() => api.post(`/competitions/${id}/leave`, { teamId: t.id }))}>Withdraw {t.name}</button>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {tab === 'fixtures' && (
         <section className="panel">
           <h2>Fixtures & results</h2>
           {data.format === 'open' && data.status !== 'finished' && myInComp.length > 0 && (
             <div className="card" style={{ marginBottom: '0.8rem' }}>
-              <strong>Arrange a match</strong>
-              <div className="row" style={{ marginTop: '0.4rem' }}>
-                <select value={opp.mine} onChange={(e) => setOpp({ ...opp, mine: e.target.value })} style={{ maxWidth: 200 }}>
+              <div className="section-mini"><IconSwords size={16} /> Arrange a match</div>
+              <div className="row">
+                <select value={opp.mine} onChange={(e) => setOpp({ ...opp, mine: e.target.value })} style={{ flex: '1 1 160px', width: 'auto', minWidth: 0 }}>
                   <option value="">your team</option>
                   {myInComp.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
                 </select>
-                <span>vs</span>
-                <select value={opp.theirs} onChange={(e) => setOpp({ ...opp, theirs: e.target.value })} style={{ maxWidth: 200 }}>
+                <span className="vs">vs</span>
+                <select value={opp.theirs} onChange={(e) => setOpp({ ...opp, theirs: e.target.value })} style={{ flex: '1 1 160px', width: 'auto', minWidth: 0 }}>
                   <option value="">opponent</option>
                   {data.teams.filter((t) => t.coachId !== me?.id).map((t) => <option key={t.id} value={t.id}>{t.name} ({t.coachName})</option>)}
                 </select>
@@ -134,23 +196,61 @@ export function CompetitionPage() {
               </div>
             </div>
           )}
-          {data.matches.length === 0 && <p className="muted">{data.status === 'signup' ? 'Fixtures are generated when the commissioner starts the competition.' : 'No matches yet.'}</p>}
-          {rounds.map((r) => (
-            <div key={r}>
-              {r > 0 && <h3>{data.format === 'knockout' ? knockoutRoundName(r, data.matches) : `Round ${r}`}</h3>}
-              {data.matches.filter((m) => (m.round ?? 0) === r && m.status !== 'void').map((m) => <MatchLine key={m.id} m={m} />)}
-            </div>
-          ))}
-          {data.status === 'finished' && data.format === 'knockout' && (() => {
-            const last = data.matches.filter((m) => m.status === 'confirmed').at(-1);
-            if (!last || !last.score) return null;
-            const champ = last.score[0] > last.score[1] ? last.home : last.away;
-            return champ ? <div className="alert ok">🏆 Champion: <strong>{teamName(champ.id)}</strong></div> : null;
-          })()}
+          {data.matches.length === 0 && (
+            <Empty icon={<IconCalendar size={44} />}>
+              {data.status === 'signup' ? 'Fixtures are generated when the commissioner starts the competition.' : 'No matches yet.'}
+            </Empty>
+          )}
+          {rounds.map((r) => {
+            const ms = data.matches.filter((m) => (m.round ?? 0) === r && m.status !== 'void');
+            if (!ms.length) return null;
+            return (
+              <div key={r} className="round">
+                {r > 0 && <h3 className="round-title">{data.format === 'knockout' ? knockoutRoundName(r, data.matches) : `Round ${r}`}</h3>}
+                {ms.map((m) => <Fixture key={m.id} m={m} />)}
+              </div>
+            );
+          })}
         </section>
-      </div>
-      {editing && <CompetitionForm existing={data} onClose={() => setEditing(false)} />}
+      )}
+
+      {tab === 'leaders' && (
+        <section className="panel">
+          <h2>Leaderboards</h2>
+          {played === 0 ? <Empty icon={<IconStar size={44} />}>Leaderboards fill up once results are confirmed.</Empty> : (
+            <div className="grid cols-3">
+              <LeaderBoard title="Touchdowns" icon={<IconBall size={16} />} list={data.leaders.td} k="td" />
+              <LeaderBoard title="Casualties" icon={<IconSkull size={16} />} list={data.leaders.cas} k="cas" />
+              {data.rules.progression === 'spp' && <LeaderBoard title="Star Player Points" icon={<IconStar size={16} />} list={data.leaders.spp} k="spp" />}
+              <LeaderBoard title="Completions" icon={<IconScroll size={16} />} list={data.leaders.cmp} k="cmp" />
+              <LeaderBoard title="Interceptions" icon={<IconShield size={16} />} list={data.leaders.int} k="int" />
+              <LeaderBoard title="MVP awards" icon={<IconTrophy size={16} />} list={data.leaders.mvp} k="mvp" />
+            </div>
+          )}
+        </section>
+      )}
+
+      {editing && <CompetitionForm existing={data} teamsJoined={data.teams.length} onClose={() => setEditing(false)} />}
     </>
+  );
+}
+
+function LeaderBoard({ title, icon, list, k }: { title: string; icon: ReactNode; list: Leader[]; k: keyof Leader }) {
+  return (
+    <div className="card">
+      <div className="section-mini">{icon} {title}</div>
+      {list.length === 0 ? <p className="muted" style={{ margin: 0 }}>No one yet.</p> : (
+        <ol className="leader-list">
+          {list.map((l, i) => (
+            <li key={`${l.teamId}:${l.playerId}`}>
+              <span className="rank">{i + 1}</span>
+              <Link to={`/teams/${l.teamId}`} className="who-l"><b>{l.name}</b><small className="muted">#{l.number} · {l.teamName}</small></Link>
+              <span className="val">{l[k]}</span>
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
   );
 }
 

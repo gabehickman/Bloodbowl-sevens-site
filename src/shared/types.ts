@@ -127,6 +127,10 @@ export interface Team {
   proOffers?: ProOffer[];
   /** Number of re-drafts (seasons) completed. */
   season?: number;
+  /** Ruleset the team was built under (fixed for the team's life). */
+  rulesetId?: number;
+  /** Team colours for the crest and roster sheet. */
+  colors?: { primary: string; secondary: string };
 }
 
 export const emptyCareer = (): CareerStats => ({ games: 0, td: 0, cas: 0, cmp: 0, int: 0, def: 0, ttm: 0, mvp: 0, kills: 0 });

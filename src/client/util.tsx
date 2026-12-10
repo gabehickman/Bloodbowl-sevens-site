@@ -74,3 +74,17 @@ export function useLeague(): LeagueSettings | null {
   }, []);
   return s;
 }
+
+// ---- rulesets (fetched once per page load, refreshed after edits)
+import type { Ruleset } from '../shared/ruleset.ts';
+export type RulesetInfo = Ruleset & { archived: boolean; usage: { teams: number; competitions: number } };
+let rulesetCache: Promise<RulesetInfo[]> | null = null;
+export function invalidateRulesets() { rulesetCache = null; }
+export function useRulesets(): RulesetInfo[] | null {
+  const [s, setS] = useState<RulesetInfo[] | null>(null);
+  useEffect(() => {
+    rulesetCache ??= api.get<RulesetInfo[]>('/rulesets');
+    rulesetCache.then(setS).catch(() => { rulesetCache = null; });
+  }, []);
+  return s;
+}

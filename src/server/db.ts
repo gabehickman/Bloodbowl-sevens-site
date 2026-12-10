@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
+import { PRESETS, PRESET_IDS, type PresetId, type RulesetData } from '../shared/ruleset.ts';
 
 const DB_PATH = process.env.DB_PATH ?? path.resolve('data/league.db');
 
@@ -79,5 +80,48 @@ function migrate(db: DB) {
       played_at TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+    CREATE TABLE IF NOT EXISTS rulesets (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      data TEXT NOT NULL,
+      archived INTEGER NOT NULL DEFAULT 0,
+      created_by INTEGER REFERENCES coaches(id),
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
   `);
+  addColumn(db, 'teams', 'ruleset_id', 'INTEGER REFERENCES rulesets(id)');
+  addColumn(db, 'competitions', 'ruleset_id', 'INTEGER REFERENCES rulesets(id)');
+  seedRulesets(db);
+}
+
+function addColumn(db: DB, table: string, column: string, type: string) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+  if (!cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+}
+
+/**
+ * First run: create one ruleset per preset. Databases from before rulesets existed carry
+ * their old league-wide options into the matching preset, and their teams and competitions
+ * are assigned to it.
+ */
+function seedRulesets(db: DB) {
+  const count = (db.prepare('SELECT COUNT(*) AS n FROM rulesets').get() as { n: number }).n;
+  if (count > 0) return;
+  const legacyRow = db.prepare(`SELECT value FROM settings WHERE key = 'league'`).get() as { value: string } | undefined;
+  const legacy = legacyRow ? (JSON.parse(legacyRow.value) as Record<string, unknown>) : {};
+  const legacyPreset: PresetId = legacy.advancementMode === 'sevens' ? 'sevens-official' : 'sevens-spp';
+  const ids: Partial<Record<PresetId, number>> = {};
+  const ins = db.prepare('INSERT INTO rulesets (name, data) VALUES (?, ?)');
+  for (const id of PRESET_IDS) {
+    const data: RulesetData = structuredClone(PRESETS[id]);
+    if (id === legacyPreset && legacyRow) {
+      for (const key of ['allowFiring', 'expensiveMistakes', 'proTeamOffers'] as const) {
+        if (typeof legacy[key] === 'boolean') data[key] = legacy[key] as boolean;
+      }
+    }
+    ids[id] = Number(ins.run(data.name, JSON.stringify(data)).lastInsertRowid);
+  }
+  const fallback = ids[legacyPreset]!;
+  db.prepare('UPDATE teams SET ruleset_id = ? WHERE ruleset_id IS NULL').run(fallback);
+  db.prepare('UPDATE competitions SET ruleset_id = ? WHERE ruleset_id IS NULL').run(fallback);
 }

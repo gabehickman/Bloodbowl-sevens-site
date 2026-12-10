@@ -1,13 +1,15 @@
 # Blood Bowl Sevens League
 
-A small web app for running an in-person Blood Bowl Sevens (BB2025) league with friends.
+A small web app for running in-person Blood Bowl leagues with friends: Sevens, classic 11-a-side, or your own mix of the two.
 Games are played on the table; everything else happens here:
 
-- **Roster builder** with live validation: 600k budget, 7–11 players, at most 4 non-Linemen, positional limits, the required Lineman Veteran, staff, re-rolls and fans.
-- **Roster manager**: hire players, buy re-rolls and staff, rename players, write notes, release players (if the league allows it), re-draft between seasons and retire teams.
+- **Rulesets**: the commissioner builds rule combinations from presets: **Official Sevens**, **Sevens + BB2025 progression** (Sevens team building with core SPP level-ups and injuries), and **Classic BB2025 (11s)**. Every value is editable: budget, roster size, non-Lineman cap, Big Guy limits, Veteran, re-roll pricing, staff costs and caps, fans, re-draft budget, SPP awards, max advancements, banned skills, injury table, firing, Expensive Mistakes, winnings and allowed teams. Each team is built under one ruleset for life, and each competition accepts only teams of its ruleset, so one site can host several leagues with different formats.
+
+- **Roster builder** in three steps (ruleset, team type, draft) with live validation against the chosen ruleset, random race-flavoured player and team names, and team colours for the crest.
+- **Roster manager** in the style of the BB2 video game: team crest and colours, glowing **Level up** buttons, SPP progress bars, player cards with advancement history and career stats, a team Stats tab with leaders, hire players (with random names), buy re-rolls and staff, release players (if the ruleset allows it), re-draft between seasons and retire teams.
 - **Match reports**: either coach enters the result. The opponent confirms it, then the whole post-game sequence runs automatically: winnings, Dedicated Fans, SPP or Sevens advancement, injuries, missed games, Expensive Mistakes and records.
-- **Level-ups**: the official Sevens rule (one skill per team per game, Primary D3 route or random Secondary route) or the core BB2025 SPP rules. The commissioner chooses which.
-- **Competitions**: round-robin leagues (single or double), knockouts or open play, with standings, fixtures and points settings.
+- **Level-ups**: the official Sevens rule (one skill per team per game, Primary D3 route or random Secondary route), the core BB2025 SPP rules, or none, set per ruleset.
+- **Competitions**: round-robin leagues (single or double), knockouts or open play, each tied to a ruleset, with standings, fixtures, leaderboards (TD, CAS, SPP, completions, interceptions, MVPs) and points settings.
 - **Rules reference**: Sevens rules, all 31 rosters, skills and traits, advancement and injury tables, and the latest FAQs, each with its source and a confidence level. See [RULES.md](RULES.md).
 - **PIN login**: coaches pick their name and enter a 4–8 digit PIN. The first coach to register becomes the **commissioner** (admin).
 
@@ -69,18 +71,16 @@ The commissioner can download a full JSON backup from the **Commissioner** page 
 
 ## How a league runs
 
-1. The first person to register is the commissioner. They open **Commissioner → League settings** and choose:
-   - **Advancement**: `SPP (core BB2025)`, the default, or `Official Sevens`, with no SPP and one skill per team per game.
-   - Whether players and staff can be **fired**.
-   - Whether **Expensive Mistakes** apply.
-   - Whether **pro-team offers** are used (Sevens advancement only).
-2. Everyone registers with a PIN and builds a team with **New team**.
-3. The commissioner creates a **competition**. Coaches join with a team, then the commissioner starts it, which generates fixtures.
+1. The first person to register is the commissioner. The three preset rulesets exist from the start. On the **Rulesets** page the commissioner can edit them or create new ones, from a preset or as a copy of another ruleset. A ruleset in use can be archived but not deleted.
+2. Everyone registers with a PIN and drafts a team with **Draft a team**, choosing the ruleset first.
+3. The commissioner creates a **competition** and picks its ruleset. Coaches join with a team built under that ruleset, then the commissioner starts it, which generates fixtures. Friendlies are only possible between teams of the same ruleset.
 4. After a tabletop game, either coach opens the fixture and enters the report. The report covers fan rolls, TDs, casualties, completions, interceptions, MVP, injuries, stalling, concessions and Expensive Mistakes rolls. Dice can be rolled in-app or typed in from the table.
 5. The **opponent confirms** the report, which applies it to both teams. If a coach owns both teams, the report applies at once. The commissioner can revert a confirmed report as long as neither team has changed since.
 6. Coaches spend their advancements on the team page with **Level up**.
 
 The commissioner can also reset PINs, promote other commissioners, transfer teams and use **Adjust** on any team. Adjust fixes treasury, fans, re-rolls, SPP and injuries, and grants Sevens advancements; every change is logged.
+
+A database from an earlier version is migrated automatically: the three presets are created, and existing teams and competitions are given the preset that matches the old league settings.
 
 ## Project layout
 
@@ -90,10 +90,13 @@ src/shared/     rules engine shared by server and client
   engine.ts     team building, validation, TV, all roster actions and level-ups
   postgame.ts   match report validation and the post-game sequence
   competition.ts schedules and standings
-  config.ts     costs and tables; change these if your printed rules differ
+  ruleset.ts    ruleset model, the three presets and validation
+  names.ts      random player and team names per race
+  config.ts     shared tables (advancement costs, characteristic table, Expensive Mistakes)
   reference.ts  rules text, FAQ and sources shown on the Rules page
 src/server/     Express API, SQLite, PIN auth
 src/client/     React UI
+  art/          original SVG art: team crests, icons, stadium hero, textures (open /art for the gallery)
 test/           Vitest suites
 ```
 
