@@ -5,7 +5,7 @@ import { useAuth } from '../main.tsx';
 import { Loading, gp, useApi } from '../util.tsx';
 import { teamsPerCoachLimit, type CompetitionSettings, type Standing } from '../../shared/competition.ts';
 import type { Ruleset } from '../../shared/ruleset.ts';
-import { Empty, Fixture, PageHeader, TeamCrest, type MatchSummary, type TeamSummary } from '../components/Ui.tsx';
+import { Empty, Fixture, PageHeader, TeamCrest, fmtDay, localToday, type MatchSummary, type TeamSummary } from '../components/Ui.tsx';
 import { CompetitionForm, FORMAT_LABEL, STATUS_LABEL } from './Competitions.tsx';
 import { IconBall, IconCalendar, IconScroll, IconShield, IconSkull, IconStar, IconSwords, IconTrophy } from '../art/Icons.tsx';
 
@@ -211,7 +211,17 @@ export function CompetitionPage() {
             if (!ms.length) return null;
             return (
               <div key={r} className="round">
-                {r > 0 && <h3 className="round-title">{data.format === 'knockout' ? knockoutRoundName(r, data.matches) : `Round ${r}`}</h3>}
+                {r > 0 && (
+                  <div className="round-head">
+                    <h3 className="round-title">{data.format === 'knockout' ? knockoutRoundName(r, data.matches) : `Round ${r}`}</h3>
+                    <PlayBy due={data.settings.deadlines[r]} open={ms.some((m) => m.status !== 'confirmed')} admin={!!me?.is_admin && data.status !== 'finished'}
+                      onChange={(v) => act(() => {
+                        const deadlines = { ...data.settings.deadlines };
+                        if (v) deadlines[r] = v; else delete deadlines[r];
+                        return api.put(`/competitions/${id}`, { settings: { deadlines } });
+                      })} />
+                  </div>
+                )}
                 {ms.map((m) => <Fixture key={m.id} m={m} />)}
               </div>
             );
@@ -237,6 +247,22 @@ export function CompetitionPage() {
 
       {editing && <CompetitionForm existing={data} teamsJoined={data.teams.length} onClose={() => setEditing(false)} />}
     </>
+  );
+}
+
+/** A round's play-by date: shown to everyone, set by the commissioner. Coaches get an email reminder two days before. */
+function PlayBy({ due, open, admin, onChange }: { due?: string; open: boolean; admin: boolean; onChange: (v: string) => void }) {
+  const overdue = open && !!due && localToday() > due;
+  return (
+    <div className="row play-by">
+      {due && !admin && <span className={`badge ${overdue ? 'red' : open ? '' : 'dark'}`}>{overdue ? 'Overdue: ' : ''}play by {fmtDay(due)}</span>}
+      {admin && (
+        <label className="row" style={{ margin: 0 }} title="Coaches with unplayed games get an email reminder two days before">
+          {overdue ? <span className="badge red">Overdue</span> : null} Play by
+          <input type="date" value={due ?? ''} onChange={(e) => onChange(e.target.value)} aria-label="Play-by date" style={{ width: 'auto' }} />
+        </label>
+      )}
+    </div>
   );
 }
 

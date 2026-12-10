@@ -99,7 +99,13 @@ export interface MatchSummary {
   id: number; competitionId: number | null; competitionName: string | null; round: number | null; status: string;
   home: MatchSide | null; away: MatchSide | null; score: [number, number] | null; cas: [number, number] | null;
   winnerId: number | null; playedAt: string | null; submittedBy: number | null;
+  /** The round's play-by date (YYYY-MM-DD), if the commissioner set one. */
+  playBy?: string | null;
 }
+
+/** Today as YYYY-MM-DD in the viewer's own time zone. */
+export const localToday = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+export const fmtDay = (s: string) => new Date(`${s}T12:00:00`).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
 
 const STATUS_LABEL: Record<string, string> = { scheduled: 'vs', submitted: 'awaiting confirmation', confirmed: 'full time', void: 'void' };
 
@@ -123,6 +129,9 @@ export function Fixture({ m, showComp = false }: { m: MatchSummary; showComp?: b
           {showComp && m.competitionName ? `${m.competitionName}${m.round ? ` · R${m.round}` : ''}` : m.round ? `Round ${m.round}` : m.competitionName ? '' : 'Friendly'}
           {m.status !== 'confirmed' ? ` ${STATUS_LABEL[m.status] ?? m.status}` : ''}
         </small>
+        {m.playBy && m.status === 'scheduled' && (
+          <small className={localToday() > m.playBy ? 'overdue' : 'muted'}>{localToday() > m.playBy ? 'overdue · ' : ''}play by {fmtDay(m.playBy)}</small>
+        )}
       </div>
       {side(m.away, true)}
     </Link>

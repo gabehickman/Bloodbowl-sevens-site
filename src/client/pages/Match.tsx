@@ -14,6 +14,7 @@ import {
 import type { Team } from '../../shared/types.ts';
 import { TeamCrest, teamColors, type MatchSide, type MatchSummary } from '../components/Ui.tsx';
 import { IconDice, IconPitch, IconStar } from '../art/Icons.tsx';
+import { GameNightPanel, type GameNightData } from '../components/GameNight.tsx';
 
 interface MatchDetail extends MatchSummary {
   report: MatchReport | null;
@@ -21,6 +22,7 @@ interface MatchDetail extends MatchSummary {
   homeTeam: Team; awayTeam: Team; homeValue: TeamValue; awayValue: TeamValue; rules: Ruleset;
   requireConfirmation: boolean; canSubmit: boolean; canConfirm: boolean; canRevert: boolean;
   competitionFormat: string | null;
+  gameNight: GameNightData['gameNight']; gameBudgets: GameNightData['gameBudgets']; mySides: Record<'home' | 'away', boolean>;
 }
 
 type Side = 'home' | 'away';
@@ -31,11 +33,27 @@ function emptySide(team: Team): SideReport {
   return { players, stalled: false, fansRoll: null, otherCas: 0, journeymen: 0 };
 }
 
+const hasGameNight = (gn: GameNightData['gameNight']) =>
+  !!(gn.weather || gn.kickoffs.length || gn.home.fanFactor != null || gn.away.fanFactor != null || gn.home.ready || gn.away.ready);
+
+/** A new report, with what the pre-game tools already know filled in. */
+function prefilled(data: MatchDetail): MatchReport {
+  const gn = data.gameNight;
+  const side = (s: Side, team: Team): SideReport => ({
+    ...emptySide(team),
+    fanFactor: gn[s].fanFactor,
+    journeymen: data.gameBudgets[s].journeymen || 0,
+    inducementSpend: gn[s].ready && data.gameBudgets[s].fromTreasury ? data.gameBudgets[s].fromTreasury : undefined,
+  });
+  const ff = (gn.home.fanFactor ?? 0) + (gn.away.fanFactor ?? 0);
+  return { fanAttendance: ff, conceded: null, knockoutWinner: null, home: side('home', data.homeTeam), away: side('away', data.awayTeam), notes: '' };
+}
+
 export function MatchPage() {
   const { id } = useParams();
   const { me } = useAuth();
   const nav = useNavigate();
-  const { data, error, reload } = useApi<MatchDetail>(`/matches/${id}`);
+  const { data, error, reload, setData } = useApi<MatchDetail>(`/matches/${id}`);
   const [msg, setMsg] = useState<{ ok: boolean; text: string; details?: string[] } | null>(null);
   const [editing, setEditing] = useState(false);
   if (!data) return <Loading error={error} />;
@@ -111,6 +129,12 @@ export function MatchPage() {
         </>
       )}
 
+      {data.status !== 'void' && (data.status === 'scheduled' ? data.canSubmit : hasGameNight(data.gameNight)) && (
+        <GameNightPanel matchId={id!} data={data} teams={{ home: data.homeTeam, away: data.awayTeam }} rules={rules}
+          mySides={data.mySides} isAdmin={!!me?.is_admin} readOnly={data.status !== 'scheduled'}
+          onChange={(gn) => setData({ ...data, ...gn })} />
+      )}
+
       {showForm && (
         <ReportForm data={data} rules={rules} initial={editing ? data.report : null}
           onSubmit={(report, applyNow) => run(() => api.post(`/matches/${id}/report`, { report, applyNow }), 'Report submitted.')}
@@ -155,6 +179,7 @@ function ReportView({ data, report }: { data: MatchDetail; report: MatchReport; 
             </table></div>
             <p className="muted" style={{ marginBottom: 0 }}>
               Fan attendance {report.fanAttendance}{side.stalled ? ' · stalled' : ''}{side.fansRoll ? ` · fans roll ${side.fansRoll}` : ''}
+              {side.inducementSpend ? ` · ${gp(side.inducementSpend)} of Treasury on inducements` : ''}
               {side.mistakesLabel ? ` · ${side.mistakesLabel}` : ''}{report.conceded === s ? ' · CONCEDED' : ''}
             </p>
           </section>
@@ -168,9 +193,7 @@ function ReportForm({ data, rules, initial, onSubmit, isAdmin }: {
   data: MatchDetail; rules: Ruleset; initial: MatchReport | null; isAdmin: boolean;
   onSubmit: (r: MatchReport, applyNow: boolean) => void;
 }) {
-  const [report, setReport] = useState<MatchReport>(
-    () => initial ?? { fanAttendance: 0, conceded: null, knockoutWinner: null, home: emptySide(data.homeTeam), away: emptySide(data.awayTeam), notes: '' },
-  );
+  const [report, setReport] = useState<MatchReport>(() => initial ?? prefilled(data));
   const [fanFactor, setFanFactor] = useState<Record<Side, number>>({ home: report.home.fanFactor ?? 0, away: report.away.fanFactor ?? 0 });
   const [applyNow, setApplyNow] = useState(false);
   const teams: Record<Side, Team> = { home: data.homeTeam, away: data.awayTeam };
@@ -364,7 +387,8 @@ function PostGameSide({ s, team, report, setSide, rules, result }: {
   const side = report[s];
   const winnings = computeWinnings(report, s, rules);
   // Expensive Mistakes is judged on the treasury at that step: after this game's winnings.
-  const treasury = team.treasury + winnings;
+  const spend = Math.min(team.treasury, side.inducementSpend ?? 0);
+  const treasury = team.treasury - spend + winnings;
   const mistakesApply = rules.expensiveMistakes && treasury >= POSTGAME.expensiveMistakesThreshold;
   const conceding = report.conceded === s && !report.concededWithoutPenalty;
   const fansChange =
@@ -406,12 +430,16 @@ function PostGameSide({ s, team, report, setSide, rules, result }: {
       </div>}
       {mistakesApply ? (
         <div className="row" style={{ marginTop: '0.4rem' }}>
-          <span>Expensive Mistakes (treasury after winnings {gp(treasury)}):</span>
+          <span>Expensive Mistakes (treasury after {spend ? 'inducements and ' : ''}winnings {gp(treasury)}):</span>
           <button className="small" onClick={rollMistakes}><IconDice size={14} /> Roll</button>
           {side.mistakesLabel && <span className="badge red">{side.mistakesLabel}: −{gp(side.mistakesLoss ?? 0)}</span>}
         </div>
       ) : <p className="muted" style={{ fontSize: '0.85rem', margin: '0.4rem 0 0' }}>No Expensive Mistakes roll{rules.expensiveMistakes ? ` (treasury under ${gp(POSTGAME.expensiveMistakesThreshold)})` : ` under ${rules.name}`}.</p>}
       <div className="row" style={{ marginTop: '0.4rem' }}>
+        <label className="row" style={{ margin: 0 }} title="Gold taken from the Treasury for inducements before the game (not petty cash)">Treasury spent on inducements (k)
+          <input className="num" type="number" min={0} step={5} value={side.inducementSpend ? side.inducementSpend / 1000 : ''} placeholder="0"
+            onChange={(e) => setSide({ ...side, inducementSpend: e.target.value === '' ? undefined : Math.max(0, Math.round(+e.target.value)) * 1000 })} />
+        </label>
         <label className="row" style={{ margin: 0 }}>Override winnings (k)
           <input className="num" type="number" min={0} value={side.winningsOverride != null ? side.winningsOverride / 1000 : ''} placeholder="auto"
             onChange={(e) => setSide({ ...side, winningsOverride: e.target.value === '' ? null : +e.target.value * 1000 })} />

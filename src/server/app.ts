@@ -4,7 +4,7 @@ import {
   clearFailures, createSession, hashPin, loginLocked, recordFailure, requireAdmin, requireCoach,
   sessionMiddleware, setSessionCookie, validPin, verifyPin, COOKIE,
 } from './auth.ts';
-import type { Team } from '../shared/types.ts';
+import type { Player, Team } from '../shared/types.ts';
 import {
   RuleError, buildNewTeam, applyTeamAction, teamValue, pendingAdvancements, type TeamAction, type NewTeamRequest,
 } from '../shared/engine.ts';
@@ -14,6 +14,7 @@ import {
   DEFAULT_SETTINGS, knockoutFirstRound, teamsPerCoachLimit, cleanSettings, roundRobin, standings, type CompetitionFormat, type CompetitionSettings, type ResultRow,
 } from '../shared/competition.ts';
 import { getRoster } from '../shared/rules.ts';
+import { GameNightError, applyGameNight, budgets, parseGameNight, type GameNightAction } from '../shared/gamenight.ts';
 import { BoardError, applyBoardAction, newBoard, type BoardAction, type BoardState, type Side } from '../shared/board.ts';
 import { DEFAULT_LEAGUE_SETTINGS, EMAIL_KINDS, type EmailKind, type LeagueSettings } from '../shared/config.ts';
 import { BackupError, createBackup, isBackupName, listBackups, restoreBackup } from './backup.ts';
@@ -37,7 +38,7 @@ interface TeamRow { id: number; coach_id: number; name: string; roster_id: strin
 interface RulesetRow { id: number; name: string; data: string; archived: number; created_by: number | null; created_at: string }
 interface MatchRow {
   id: number; competition_id: number | null; round: number | null; home_team_id: number; away_team_id: number; status: string;
-  report: string | null; outcome: string | null; submitted_by: number | null; confirmed_by: number | null; played_at: string | null; created_at: string;
+  report: string | null; outcome: string | null; gamenight?: string | null; submitted_by: number | null; confirmed_by: number | null; played_at: string | null; created_at: string;
 }
 interface CompRow { id: number; name: string; format: CompetitionFormat; status: string; settings: string; ruleset_id: number | null; created_by: number; created_at: string }
 
@@ -119,9 +120,10 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     const home = getTeamRow(m.home_team_id);
     const away = getTeamRow(m.away_team_id);
     const outcome = m.outcome ? JSON.parse(m.outcome) : null;
-    const comp = m.competition_id ? (db.prepare('SELECT id, name FROM competitions WHERE id = ?').get(m.competition_id) as { id: number; name: string }) : null;
+    const comp = m.competition_id ? (db.prepare('SELECT id, name, settings FROM competitions WHERE id = ?').get(m.competition_id) as { id: number; name: string; settings: string }) : null;
+    const playBy = comp && m.round ? compSettings(comp.settings).deadlines[m.round] ?? null : null;
     return {
-      id: m.id, competitionId: m.competition_id, competitionName: comp?.name ?? null, round: m.round, status: m.status,
+      id: m.id, competitionId: m.competition_id, competitionName: comp?.name ?? null, round: m.round, status: m.status, playBy,
       home: home ? { id: home.id, name: home.name, coachId: home.coach_id, coachName: home.coach_name, rosterId: home.roster_id, colors: parseTeam(home).colors ?? null, image: teamImageUrl(home) } : null,
       away: away ? { id: away.id, name: away.name, coachId: away.coach_id, coachName: away.coach_name, rosterId: away.roster_id, colors: parseTeam(away).colors ?? null, image: teamImageUrl(away) } : null,
       score: outcome ? outcome.score : null, cas: outcome ? outcome.cas : null, winnerId: outcome ? outcome.winner : null, playedAt: m.played_at, submittedBy: m.submitted_by,
@@ -133,8 +135,8 @@ export function createApp(db: DB, opts: AppOptions = {}) {
       return { home: m.home_team_id, away: m.away_team_id, homeScore: o.score[0], awayScore: o.score[1], homeCas: o.cas[0], awayCas: o.cas[1], concededBy: o.concededBy ?? null };
     });
 
-  /** Who won a competition: the knockout final's winner, or the top of the league table. */
-  const championOf = (compId: number): string | null => {
+  /** Who won a competition (team id): the knockout final's winner, or the top of the league table. */
+  const championIdOf = (compId: number): number | null => {
     const c = getComp(compId);
     if (!c) return null;
     if (c.format === 'knockout') {
@@ -142,15 +144,14 @@ export function createApp(db: DB, opts: AppOptions = {}) {
       const open = (db.prepare(`SELECT COUNT(*) AS n FROM matches WHERE competition_id = ? AND status IN ('scheduled','submitted')`).get(compId) as { n: number }).n;
       const rounds = db.prepare(`SELECT round, COUNT(*) AS n FROM matches WHERE competition_id = ? AND status = 'confirmed' GROUP BY round ORDER BY round DESC LIMIT 1`).get(compId) as { round: number; n: number } | undefined;
       if (!fin || open || rounds?.n !== 1) return null;
-      const w = JSON.parse(fin.outcome).winner as number | null;
-      return w ? getTeamRow(w)?.name ?? null : null;
+      return (JSON.parse(fin.outcome).winner as number | null) ?? null;
     }
     const ids = (db.prepare('SELECT team_id FROM competition_teams WHERE competition_id = ?').all(compId) as { team_id: number }[]).map((r) => r.team_id);
     const results = compResults(compId);
     if (!results.length) return null;
-    const top = standings(ids, results, compSettings(c.settings).points)[0];
-    return top ? getTeamRow(top.teamId)?.name ?? null : null;
+    return standings(ids, results, compSettings(c.settings).points)[0]?.teamId ?? null;
   };
+  const championOf = (compId: number): string | null => { const id = championIdOf(compId); return id ? getTeamRow(id)?.name ?? null : null; };
 
   /** Player leaderboards for a competition, from confirmed match reports. */
   const leaders = (compId: number, rules: Ruleset) => {
@@ -372,6 +373,106 @@ export function createApp(db: DB, opts: AppOptions = {}) {
       (SELECT COUNT(*) FROM competition_teams ct WHERE ct.competition_id = c.id) AS teams
       FROM competitions c LEFT JOIN rulesets r ON r.id = c.ruleset_id WHERE c.status != 'finished' ORDER BY c.id DESC`).all());
     res.json({ myTeams, myMatches: mine, recent, competitions });
+  }));
+
+  // ---------- league history ----------
+  api.get('/history', wrap((_req, res) => {
+    const rows = db.prepare(`SELECT t.*, c.name AS coach_name FROM teams t JOIN coaches c ON c.id = t.coach_id`).all() as unknown as TeamRow[];
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    const teams = new Map(rows.map((r) => [r.id, parseTeam(r)]));
+    const info = (id: number) => {
+      const r = byId.get(id);
+      return r ? { id: r.id, name: r.name, coachId: r.coach_id, coachName: r.coach_name, rosterId: r.roster_id, colors: teams.get(id)!.colors ?? null, image: teamImageUrl(r) } : null;
+    };
+
+    // Champions of finished competitions, newest first
+    const comps = db.prepare(`SELECT * FROM competitions WHERE status = 'finished' ORDER BY id DESC`).all() as unknown as CompRow[];
+    const titles = new Map<number, number>();
+    const champions = comps.map((c) => {
+      const winner = championIdOf(c.id);
+      if (winner) titles.set(winner, (titles.get(winner) ?? 0) + 1);
+      const last = db.prepare(`SELECT MAX(played_at) AS d FROM matches WHERE competition_id = ? AND status = 'confirmed'`).get(c.id) as { d: string | null };
+      return { id: c.id, name: c.name, format: c.format, rulesetName: rulesFor(c).name, champion: winner ? info(winner) : null, finishedOn: last.d };
+    });
+
+    // All-time team and coach records, from every confirmed match (friendlies too)
+    type Rec = { played: number; won: number; drawn: number; lost: number; tdFor: number; tdAgainst: number; casFor: number; casAgainst: number; titles: number };
+    const blank = (): Rec => ({ played: 0, won: 0, drawn: 0, lost: 0, tdFor: 0, tdAgainst: 0, casFor: 0, casAgainst: 0, titles: 0 });
+    const teamRec = new Map<number, Rec>();
+    const games: { id: number; home: ReturnType<typeof info>; away: ReturnType<typeof info>; score: [number, number]; cas: [number, number]; playedAt: string | null }[] = [];
+    const fallen: { teamId: number; teamName: string; playerId: string; name: string; number: number; position: string; career: Player['career']; matchId: number | null; opponent: string | null; diedOn: string | null }[] = [];
+    const ms = db.prepare(`SELECT * FROM matches WHERE status = 'confirmed' ORDER BY played_at, id`).all() as unknown as MatchRow[];
+    const deaths = new Map<string, { matchId: number; opponent: string | null; diedOn: string | null }>();
+    for (const m of ms) {
+      const o = JSON.parse(m.outcome!) as { score: [number, number]; cas: [number, number]; winner: number | null };
+      const sides = [[m.home_team_id, 0], [m.away_team_id, 1]] as const;
+      for (const [id, i] of sides) {
+        const r = teamRec.get(id) ?? blank();
+        r.played++;
+        r.tdFor += o.score[i]; r.tdAgainst += o.score[1 - i];
+        r.casFor += o.cas[i]; r.casAgainst += o.cas[1 - i];
+        if (o.score[0] === o.score[1] && !o.winner) r.drawn++;
+        else if (o.winner === id || (!o.winner && o.score[i] > o.score[1 - i])) r.won++;
+        else r.lost++;
+        teamRec.set(id, r);
+      }
+      games.push({ id: m.id, home: info(m.home_team_id), away: info(m.away_team_id), score: o.score, cas: o.cas, playedAt: m.played_at });
+      const report = m.report ? JSON.parse(m.report) as MatchReport : null;
+      for (const [s, id, opp] of [['home', m.home_team_id, m.away_team_id], ['away', m.away_team_id, m.home_team_id]] as const) {
+        for (const [pid, line] of Object.entries(report?.[s]?.players ?? {})) {
+          if (line.injury === 'dead') deaths.set(`${id}:${pid}`, { matchId: m.id, opponent: byId.get(opp)?.name ?? null, diedOn: m.played_at });
+        }
+      }
+    }
+    for (const [id, n] of titles) { const r = teamRec.get(id) ?? blank(); r.titles = n; teamRec.set(id, r); }
+
+    const coachRec = new Map<number, Rec & { coachId: number; coachName: string; teams: number }>();
+    for (const [id, r] of teamRec) {
+      const row = byId.get(id);
+      if (!row) continue;
+      const c = coachRec.get(row.coach_id) ?? { ...blank(), coachId: row.coach_id, coachName: row.coach_name ?? '', teams: 0 };
+      for (const k of Object.keys(blank()) as (keyof Rec)[]) c[k] += r[k];
+      c.teams++;
+      coachRec.set(row.coach_id, c);
+    }
+    const rate = (r: Rec) => (r.played ? (r.won + r.drawn / 2) / r.played : 0);
+    const order = (a: Rec, b: Rec) => b.titles - a.titles || b.won - a.won || rate(b) - rate(a) || b.tdFor - a.tdFor;
+
+    // Players: career leaders (the living, the retired and the dead) and the fallen
+    type P = { teamId: number; teamName: string; playerId: string; name: string; number: number; status: string; td: number; cas: number; kills: number; cmp: number; int: number; mvp: number; games: number; spp: number };
+    const players: P[] = [];
+    for (const [id, t] of teams) {
+      const row = byId.get(id)!;
+      for (const p of t.players) {
+        if (p.journeyman && !p.career.games) continue;
+        players.push({ teamId: id, teamName: row.name, playerId: p.id, name: p.name, number: p.number, status: p.status, ...p.career, spp: p.sppEarned });
+        if (p.status === 'dead') {
+          const d = deaths.get(`${id}:${p.id}`);
+          fallen.push({
+            teamId: id, teamName: row.name, playerId: p.id, name: p.name, number: p.number,
+            position: getRoster(t.rosterId)?.positions.find((x) => x.id === p.positionId)?.name ?? p.positionId,
+            career: p.career, matchId: d?.matchId ?? null, opponent: d?.opponent ?? null, diedOn: d?.diedOn ?? null,
+          });
+        }
+      }
+    }
+    fallen.sort((a, b) => (b.diedOn ?? '').localeCompare(a.diedOn ?? ''));
+    const top = (k: keyof P) => players.filter((p) => (p[k] as number) > 0).sort((a, b) => (b[k] as number) - (a[k] as number) || b.games - a.games).slice(0, 5);
+    const topGames = (score: (g: typeof games[number]) => number) => games.filter((g) => score(g) > 0).sort((a, b) => score(b) - score(a) || b.id - a.id).slice(0, 3);
+
+    res.json({
+      champions,
+      teams: [...teamRec].map(([id, r]) => ({ ...info(id)!, ...r, status: byId.get(id)!.status })).sort(order),
+      coaches: [...coachRec.values()].sort(order),
+      players: { td: top('td'), cas: top('cas'), kills: top('kills'), spp: top('spp'), mvp: top('mvp'), cmp: top('cmp'), games: top('games') },
+      games: {
+        biggestWin: topGames((g) => Math.abs(g.score[0] - g.score[1])),
+        mostTouchdowns: topGames((g) => g.score[0] + g.score[1]),
+        mostCasualties: topGames((g) => g.cas[0] + g.cas[1]),
+      },
+      fallen,
+      totals: { matches: ms.length, touchdowns: games.reduce((t, g) => t + g.score[0] + g.score[1], 0), casualties: games.reduce((t, g) => t + g.cas[0] + g.cas[1], 0), deaths: fallen.length },
+    });
   }));
 
   // ---------- teams ----------
@@ -668,9 +769,13 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     const away = getTeamRow(m.away_team_id)!;
     const outcome = m.outcome ? JSON.parse(m.outcome) : null;
     const comp = m.competition_id ? getComp(m.competition_id) : null;
+    const gameNight = parseGameNight(m.gamenight);
+    const ctx = { home: parseTeam(home), away: parseTeam(away), rules: matchRules(m) };
     res.json({
       ...matchSummary(m),
       report: m.report ? JSON.parse(m.report) : null,
+      gameNight, gameBudgets: budgets(gameNight, ctx),
+      mySides: { home: canEditTeam(req, home), away: canEditTeam(req, away) },
       outcome: outcome ? { ...outcome, before: undefined, after: undefined } : null,
       homeTeam: parseTeam(home), awayTeam: parseTeam(away), rules: matchRules(m),
       homeValue: teamValue(parseTeam(home), rulesFor(home)), awayValue: teamValue(parseTeam(away), rulesFor(away)),
@@ -707,6 +812,26 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     log(homeRow.id, coachId, 'match', `Match #${m.id}: ${line}. ${result.homeLog.join(' ')}`);
     log(awayRow.id, coachId, 'match', `Match #${m.id}: ${line}. ${result.awayLog.join(' ')}`);
   };
+
+  // Pre-game sequence: weather, kick-offs, fans and inducements. The server rolls the dice.
+  api.post('/matches/:id/gamenight', wrap((req, res) => {
+    const m = getMatch(Number(req.params.id));
+    if (!m) return res.status(404).json({ error: 'Match not found.' });
+    if (m.status !== 'scheduled') return res.status(400).json({ error: 'The pre-game tools are only used before the result is entered.' });
+    const home = getTeamRow(m.home_team_id)!;
+    const away = getTeamRow(m.away_team_id)!;
+    const may = { home: canEditTeam(req, home), away: canEditTeam(req, away) };
+    if (!may.home && !may.away) return res.status(403).json({ error: 'Only the two coaches (or the commissioner) can use the pre-game tools.' });
+    const ctx = { home: parseTeam(home), away: parseTeam(away), rules: matchRules(m) };
+    try {
+      const next = applyGameNight(parseGameNight(m.gamenight), req.body as GameNightAction, ctx, { may: (s) => may[s], admin: req.coach!.is_admin === 1 });
+      db.prepare('UPDATE matches SET gamenight = ? WHERE id = ?').run(JSON.stringify(next), m.id);
+      res.json({ gameNight: next, gameBudgets: budgets(next, ctx) });
+    } catch (e) {
+      if (e instanceof GameNightError) return res.status(400).json({ error: e.message });
+      throw e;
+    }
+  }));
 
   api.post('/matches/:id/report', wrap((req, res) => {
     const m = getMatch(Number(req.params.id));

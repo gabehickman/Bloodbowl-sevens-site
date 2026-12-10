@@ -22,10 +22,11 @@ import { MatchPage } from './pages/Match.tsx';
 import { BoardPage } from './pages/Board.tsx';
 import { RulesPage } from './pages/Rules.tsx';
 import { AdminPage } from './pages/Admin.tsx';
+import { HistoryPage } from './pages/History.tsx';
 import ArtGallery from './art/ArtGallery.tsx';
 import { RulesetsPage, RulesetPage } from './pages/Rulesets.tsx';
 import { SpikedBall } from './art/Football.tsx';
-import { IconBook, IconCog, IconHelmet, IconPitch, IconScroll, IconTrophy } from './art/Icons.tsx';
+import { IconBook, IconCog, IconHelmet, IconPitch, IconScroll, IconStar, IconTrophy } from './art/Icons.tsx';
 import { useLeague } from './util.tsx';
 
 export interface Me { id: number; name: string; is_admin: number }
@@ -58,6 +59,7 @@ function TopBar() {
           <NavLink to="/" end><IconPitch size={18} />Home</NavLink>
           <NavLink to="/teams"><IconHelmet size={18} />Teams</NavLink>
           <NavLink to="/competitions"><IconTrophy size={18} />Competitions</NavLink>
+          <NavLink to="/history"><IconStar size={18} />History</NavLink>
           <NavLink to="/rulesets"><IconScroll size={18} />Rulesets</NavLink>
           <NavLink to="/rules"><IconBook size={18} />Rules</NavLink>
           <NavLink to="/admin"><IconCog size={18} />{me.is_admin ? 'Commissioner' : 'Account'}</NavLink>
@@ -118,6 +120,7 @@ function App() {
             <Route path="/competitions/:id" element={<RequireAuth><CompetitionPage /></RequireAuth>} />
             <Route path="/matches/:id" element={<RequireAuth><MatchPage /></RequireAuth>} />
             <Route path="/matches/:id/board" element={<RequireAuth><BoardPage /></RequireAuth>} />
+            <Route path="/history" element={<RequireAuth><HistoryPage /></RequireAuth>} />
             <Route path="/rules" element={<RequireAuth><RulesPage /></RequireAuth>} />
             <Route path="/rules/:tab" element={<RequireAuth><RulesPage /></RequireAuth>} />
             <Route path="/admin" element={<RequireAuth><AdminPage /></RequireAuth>} />

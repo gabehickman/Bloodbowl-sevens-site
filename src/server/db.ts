@@ -106,6 +106,7 @@ function migrate(db: DB) {
   addColumn(db, 'competitions', 'ruleset_id', 'INTEGER REFERENCES rulesets(id)');
   addColumn(db, 'coaches', 'email', 'TEXT');
   addColumn(db, 'coaches', 'email_prefs', 'TEXT');
+  addColumn(db, 'matches', 'gamenight', 'TEXT');
   db.exec(`
     CREATE TABLE IF NOT EXISTS pin_resets (
       token_hash TEXT PRIMARY KEY,

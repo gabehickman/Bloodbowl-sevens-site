@@ -61,6 +61,8 @@ export interface SideReport {
   quitRolls?: Record<string, number>;
   /** Journeymen used this game (not tracked on the roster). */
   journeymen?: number;
+  /** Gold taken from the Treasury for inducements before the game (petty cash is not included). */
+  inducementSpend?: number;
 }
 
 export interface MatchReport {
@@ -169,6 +171,11 @@ function validateSide(team: Team, side: SideReport, label: string, rules: Rulese
   }
   if (side.mistakesLoss != null && (!Number.isFinite(side.mistakesLoss) || side.mistakesLoss < 0)) errors.push(`${label}: invalid Expensive Mistakes amount.`);
   if (side.otherCas != null && (!Number.isInteger(side.otherCas) || side.otherCas < 0)) errors.push(`${label}: invalid other casualties.`);
+  if (side.inducementSpend != null) {
+    const v = side.inducementSpend;
+    if (!Number.isInteger(v) || v < 0) errors.push(`${label}: invalid Treasury spent on inducements.`);
+    else if (v > team.treasury) errors.push(`${label}: cannot spend ${v / 1000}k on inducements with ${team.treasury / 1000}k in the Treasury.`);
+  }
   return errors;
 }
 
@@ -233,6 +240,13 @@ function applySide(
   if (result === 'W') team.record.w++;
   else if (result === 'D') team.record.d++;
   else team.record.l++;
+
+  // Inducements were paid for before the game.
+  if (side.inducementSpend) {
+    const spend = Math.min(team.treasury, side.inducementSpend);
+    team.treasury -= spend;
+    log.push(`Spent ${k(spend)} from the Treasury on inducements.`);
+  }
 
   // 1. Winnings
   team.treasury += winnings;
