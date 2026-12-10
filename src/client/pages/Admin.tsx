@@ -3,11 +3,11 @@ import { Link } from 'react-router-dom';
 import { api } from '../api.ts';
 import { useAuth } from '../main.tsx';
 import { Loading, fmtDate, invalidateSettings, useApi, useRulesets } from '../util.tsx';
-import type { LeagueSettings } from '../../shared/config.ts';
+import { EMAIL_KINDS, type EmailKind, type LeagueSettings } from '../../shared/config.ts';
 import { PageHeader, type TeamSummary } from '../components/Ui.tsx';
 import { IconCog, IconScroll } from '../art/Icons.tsx';
 
-interface CoachRow { id: number; name: string; is_admin: number; created_at: string; teams: number }
+interface CoachRow { id: number; name: string; is_admin: number; created_at: string; teams: number; has_email: number }
 
 export function AdminPage() {
   const { me } = useAuth();
@@ -24,7 +24,7 @@ export function AdminPage() {
 
   return (
     <>
-      <PageHeader kicker={me?.name} title={me?.is_admin ? "Commissioner's office" : 'Account'} sub={me?.is_admin ? 'League settings, coaches, team ownership and backups.' : 'Your PIN.'} />
+      <PageHeader kicker={me?.name} title={me?.is_admin ? "Commissioner's office" : 'Account'} sub={me?.is_admin ? 'League settings, coaches, team ownership, email and backups.' : 'Your PIN and email.'} />
       {msg && <div className={`alert ${msg.ok ? 'ok' : 'error'}`}>{msg.text}</div>}
       <section className="panel">
         <h2>Change my PIN</h2>
@@ -34,6 +34,7 @@ export function AdminPage() {
           <button onClick={() => run(() => api.post('/auth/pin', own), 'PIN changed.')}>Change PIN</button>
         </div>
       </section>
+      <EmailPanel admin={!!me?.is_admin} onMsg={setMsg} />
       {me?.is_admin ? (
         <>
           <LeagueSettingsPanel onSaved={(t) => setMsg({ ok: true, text: t })} onError={(t) => setMsg({ ok: false, text: t })} />
@@ -42,11 +43,12 @@ export function AdminPage() {
             {!coaches.data ? <Loading error={coaches.error} /> : (
               <div className="table-wrap">
                 <table>
-                  <thead><tr><th>Name</th><th>Joined</th><th className="c">Teams</th><th>Role</th><th>Reset PIN</th></tr></thead>
+                  <thead><tr><th>Name</th><th>Email</th><th>Joined</th><th className="c">Teams</th><th>Role</th><th>Reset PIN</th></tr></thead>
                   <tbody>
                     {coaches.data.map((c) => (
                       <tr key={c.id}>
                         <td>{c.name}</td>
+                        <td>{c.has_email ? 'yes' : <span className="muted">—</span>}</td>
                         <td>{fmtDate(c.created_at)}</td>
                         <td className="c">{c.teams}</td>
                         <td>
@@ -89,11 +91,8 @@ export function AdminPage() {
               </table></div>
             )}
           </section>
-          <section className="panel">
-            <h2>Backup</h2>
-            <p className="muted">Download everything (teams, matches, competitions) as JSON. PINs are not included.</p>
-            <a className="btn" href="/api/admin/backup">Download backup</a>
-          </section>
+          <MailStatusPanel />
+          <BackupPanel onMsg={setMsg} />
         </>
       ) : null}
     </>
@@ -128,6 +127,145 @@ function LeagueSettingsPanel({ onSaved, onError }: { onSaved: (t: string) => voi
         </p>
         <Link className="btn small" to="/rulesets">Manage rulesets</Link>
       </div>
+    </section>
+  );
+}
+
+interface BackupInfo { name: string; kind: 'auto' | 'manual' | 'before-restore'; size: number; at: string }
+const KIND: Record<BackupInfo['kind'], string> = { auto: 'Daily', manual: 'Made by hand', 'before-restore': 'Before a restore' };
+
+function BackupPanel({ onMsg }: { onMsg: (m: { ok: boolean; text: string }) => void }) {
+  const list = useApi<{ enabled: boolean; backups: BackupInfo[] }>('/admin/backups');
+  const [busy, setBusy] = useState(false);
+  const run = async (fn: () => Promise<unknown>, ok: string) => {
+    setBusy(true);
+    try { await fn(); onMsg({ ok: true, text: ok }); list.reload(); } catch (e) { onMsg({ ok: false, text: (e as Error).message }); }
+    setBusy(false);
+  };
+  const restored = (r: { coaches: number; teams: number; loggedOut: boolean }) => {
+    onMsg({ ok: true, text: `Restored: ${r.coaches} coaches and ${r.teams} teams. Everyone else needs to log in again.${r.loggedOut ? ' You are not in that backup, so you are logged out too.' : ''} Reloading…` });
+    setTimeout(() => window.location.reload(), 1500);
+  };
+  const restore = async (b: BackupInfo) => {
+    if (!confirm(`Put the whole league back to how it was on ${fmtWhen(b.at)}?\n\nEverything after that is undone. A copy of the league as it is now is saved first, so this can be undone.`)) return;
+    setBusy(true);
+    try { restored(await api.post(`/admin/backups/${b.name}/restore`)); } catch (e) { onMsg({ ok: false, text: (e as Error).message }); setBusy(false); }
+  };
+  const restoreFile = async (file: File) => {
+    if (!confirm(`Replace the whole league with the contents of "${file.name}"?\n\nA copy of the league as it is now is saved first, so this can be undone.`)) return;
+    setBusy(true);
+    try { restored(await api.upload('/admin/restore', file)); } catch (e) { onMsg({ ok: false, text: (e as Error).message }); setBusy(false); }
+  };
+  return (
+    <section className="panel">
+      <h2>Backups</h2>
+      {!list.data ? <Loading error={list.error} /> : !list.data.enabled ? (
+        <p className="muted">Backups are not set up on this server.</p>
+      ) : (
+        <>
+          <p className="muted" style={{ marginTop: 0 }}>
+            A full copy of the league is saved automatically once a day (the last 14 are kept), next to the league's database.
+            Download one now and then to keep a copy somewhere else too.
+          </p>
+          <div className="btn-row" style={{ marginBottom: '0.7rem' }}>
+            <button className="primary" disabled={busy} onClick={() => run(() => api.post('/admin/backups'), 'Backup saved.')}>Back up now</button>
+            <label className={`btn${busy ? ' disabled' : ''}`}>
+              Restore from a file…
+              <input type="file" accept=".db" aria-label="Backup file to restore" style={{ display: 'none' }} disabled={busy}
+                onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void restoreFile(f); }} />
+            </label>
+          </div>
+          {list.data.backups.length === 0 ? <p className="muted">No backups yet. The first one is made within the hour.</p> : (
+            <div className="table-wrap"><table>
+              <thead><tr><th>Saved</th><th>Kind</th><th className="r">Size</th><th /></tr></thead>
+              <tbody>
+                {list.data.backups.map((b) => (
+                  <tr key={b.name}>
+                    <td>{fmtWhen(b.at)}</td>
+                    <td>{KIND[b.kind]}</td>
+                    <td className="r">{fmtSize(b.size)}</td>
+                    <td className="r">
+                      <div className="btn-row" style={{ justifyContent: 'flex-end', flexWrap: 'nowrap' }}>
+                        <a className="btn small ghost" href={`/api/admin/backups/${b.name}`} download>Download</a>
+                        <button className="small danger" disabled={busy} onClick={() => restore(b)}>Restore</button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table></div>
+          )}
+        </>
+      )}
+      <p className="muted" style={{ marginBottom: 0, fontSize: '0.85rem' }}>
+        Want to read the data rather than restore it? <a href="/api/admin/backup">Download it as JSON</a> (PINs are not included).
+      </p>
+    </section>
+  );
+}
+
+const fmtWhen = (iso: string) => new Date(iso).toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+const fmtSize = (n: number) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
+
+interface Account { email: string; prefs: Record<EmailKind, boolean>; mailEnabled: boolean }
+
+/** Every coach: their email address and which emails they want. */
+function EmailPanel({ admin, onMsg }: { admin: boolean; onMsg: (m: { ok: boolean; text: string }) => void }) {
+  const acc = useApi<Account>('/account');
+  const [email, setEmail] = useState<string | null>(null);
+  if (!acc.data) return <section className="panel"><h2>Email</h2><Loading error={acc.error} /></section>;
+  const a = acc.data;
+  const value = email ?? a.email;
+  const save = async (prefs: Partial<Record<EmailKind, boolean>> = {}, text = 'Email settings saved.') => {
+    try {
+      acc.setData(await api.put<Account>('/account', { email: value, prefs }));
+      setEmail(null);
+      onMsg({ ok: true, text });
+    } catch (e) { onMsg({ ok: false, text: (e as Error).message }); }
+  };
+  const test = async () => {
+    try { await api.post('/account/test-email'); onMsg({ ok: true, text: `Test email sent to ${a.email}. If it doesn't arrive in a few minutes, check the spam folder.` }); }
+    catch (e) { onMsg({ ok: false, text: (e as Error).message }); }
+  };
+  const kinds = (Object.keys(EMAIL_KINDS) as EmailKind[]).filter((k) => admin || !EMAIL_KINDS[k].adminOnly);
+  return (
+    <section className="panel">
+      <h2>Email</h2>
+      {!a.mailEnabled && <div className="alert warn">Email isn't set up on this site yet{admin ? ' (see "Email" in the README)' : ''}. You can still save your address for when it is.</div>}
+      <p className="muted">Used for result confirmations, fixtures, play-by reminders and resetting a forgotten PIN. Only the league sees it.</p>
+      <div className="row">
+        <input type="email" style={{ maxWidth: 320 }} placeholder="you@example.com" value={value} onChange={(e) => setEmail(e.target.value)} aria-label="Email address" />
+        <button onClick={() => save()} disabled={email === null || email === a.email}>Save address</button>
+        {a.mailEnabled && a.email && <button className="small" onClick={test}>Send me a test</button>}
+      </div>
+      <div className="email-prefs">
+        {kinds.map((k) => (
+          <label key={k} className="row" style={{ margin: '6px 0', alignItems: 'flex-start' }}>
+            <input type="checkbox" checked={a.prefs[k]} onChange={(e) => save({ [k]: e.target.checked }, `${EMAIL_KINDS[k].label}: ${e.target.checked ? 'on' : 'off'}.`)} />
+            <span><b>{EMAIL_KINDS[k].label}</b> <small>— {EMAIL_KINDS[k].help}</small></span>
+          </label>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+/** Commissioner: is email working? */
+function MailStatusPanel() {
+  const s = useApi<{ enabled: boolean; describe: string | null; sent: number; lastError: { at: string; message: string } | null }>('/admin/email');
+  if (!s.data) return null;
+  const d = s.data;
+  return (
+    <section className="panel">
+      <h2>Email delivery</h2>
+      {d.enabled ? (
+        <>
+          <p>Sending through <b>{d.describe}</b>. {d.sent} email{d.sent === 1 ? '' : 's'} sent since the server started.</p>
+          {d.lastError && <div className="alert error">Last failure ({fmtWhen(d.lastError.at)}): {d.lastError.message}</div>}
+        </>
+      ) : (
+        <p className="muted">Off. Set SMTP_URL (or SMTP_HOST, SMTP_USER, SMTP_PASS), MAIL_FROM and SITE_URL on the server to turn it on. The README has the steps for a Gmail account.</p>
+      )}
     </section>
   );
 }

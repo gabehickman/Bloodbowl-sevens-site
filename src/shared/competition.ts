@@ -20,6 +20,8 @@ export interface CompetitionSettings {
   /** Whether the opponent must confirm a submitted result before it is applied. */
   requireConfirmation: boolean;
   description: string;
+  /** Play-by dates: round number → 'YYYY-MM-DD' (league and knockout rounds). */
+  deadlines: Record<number, string>;
 }
 
 export const DEFAULT_SETTINGS: CompetitionSettings = {
@@ -31,6 +33,7 @@ export const DEFAULT_SETTINGS: CompetitionSettings = {
   maxTeamValue: 0,
   requireConfirmation: true,
   description: '',
+  deadlines: {},
 };
 
 /** Teams-per-coach limit, honouring settings saved before the limit was a number. */
@@ -61,7 +64,30 @@ export function cleanSettings(raw: unknown): CompetitionSettings {
     maxTeamValue: wholeNumber(v.maxTeamValue, d.maxTeamValue),
     requireConfirmation: typeof v.requireConfirmation === 'boolean' ? v.requireConfirmation : d.requireConfirmation,
     description: typeof v.description === 'string' ? v.description.slice(0, 2000) : d.description,
+    deadlines: cleanDeadlines(v.deadlines),
   };
+}
+
+/** A real calendar date written YYYY-MM-DD. */
+export function isDate(s: unknown): s is string {
+  if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const d = new Date(`${s}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+}
+
+function cleanDeadlines(raw: unknown): Record<number, string> {
+  const out: Record<number, string> = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const [k, v] of Object.entries(raw)) {
+    const round = Number(k);
+    if (Number.isInteger(round) && round >= 1 && round <= 200 && isDate(v)) out[round] = v;
+  }
+  return out;
+}
+
+/** Whether a round's play-by date has passed (the day after it, local to the given "today"). */
+export function isOverdue(deadline: string | null | undefined, today: string): boolean {
+  return !!deadline && today > deadline;
 }
 
 export interface Fixture { round: number; home: number; away: number }

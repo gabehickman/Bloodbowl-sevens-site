@@ -97,3 +97,13 @@ export function expensiveMistake(treasury: number, d6: number): MistakeResult {
   if (!row) return CA;
   return row.results[d6 - 1];
 }
+
+/** The kinds of email a coach can switch on or off on their Account page. */
+export const EMAIL_KINDS = {
+  results: { label: 'Match results', help: 'A result is waiting for you to confirm, or a result of yours was confirmed, rejected or reverted.', adminOnly: false },
+  fixtures: { label: 'Fixtures', help: 'A competition you are in starts or moves to the next round, someone arranges a match with you, or a competition finishes.', adminOnly: false },
+  reminders: { label: 'Play-by reminders', help: 'A reminder two days before a round must be played, if you still have a game in it.', adminOnly: false },
+  backups: { label: 'Weekly backup', help: 'A copy of the whole league once a week, as an attachment (commissioners only).', adminOnly: true },
+} as const;
+export type EmailKind = keyof typeof EMAIL_KINDS;
+export const DEFAULT_EMAIL_PREFS: Record<EmailKind, boolean> = { results: true, fixtures: true, reminders: true, backups: true };

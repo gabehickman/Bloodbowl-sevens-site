@@ -30,7 +30,16 @@ async function request<T>(method: string, url: string, body?: unknown): Promise<
   return data as T;
 }
 
+/** Sends a file as-is (for restoring a backup). */
+async function upload<T>(url: string, file: Blob): Promise<T> {
+  const res = await fetch(`/api${url}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file, credentials: 'same-origin' });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new ApiError(data?.error ?? res.statusText, res.status);
+  return data as T;
+}
+
 export const api = {
+  upload,
   get: <T>(url: string) => request<T>('GET', url),
   post: <T>(url: string, body?: unknown) => request<T>('POST', url, body ?? {}),
   put: <T>(url: string, body?: unknown) => request<T>('PUT', url, body ?? {}),

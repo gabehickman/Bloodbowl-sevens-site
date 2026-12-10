@@ -11,7 +11,7 @@ import '@fontsource/barlow/500.css';
 import '@fontsource/barlow/600.css';
 import './art/art.css';
 import './styles.css';
-import { LoginPage } from './pages/Login.tsx';
+import { LoginPage, ResetPinPage } from './pages/Login.tsx';
 import { Dashboard } from './pages/Dashboard.tsx';
 import { TeamsPage } from './pages/Teams.tsx';
 import { TeamBuilder } from './pages/TeamBuilder.tsx';
@@ -109,6 +109,7 @@ function App() {
         <main>
           <Routes>
             <Route path="/login" element={me ? <Navigate to="/" replace /> : <LoginPage />} />
+            <Route path="/reset-pin" element={me ? <Navigate to="/" replace /> : <ResetPinPage />} />
             <Route path="/" element={<RequireAuth><Dashboard /></RequireAuth>} />
             <Route path="/teams" element={<RequireAuth><TeamsPage /></RequireAuth>} />
             <Route path="/teams/new" element={<RequireAuth><TeamBuilder /></RequireAuth>} />

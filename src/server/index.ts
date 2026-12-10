@@ -2,10 +2,23 @@ import express from 'express';
 import path from 'node:path';
 import fs from 'node:fs';
 import { openDb } from './db.ts';
-import { createApp } from './app.ts';
+import { createApp, type Jobs } from './app.ts';
+import { startBackupSchedule } from './backup.ts';
+import { mailerFromEnv } from './mail.ts';
 
-const db = openDb();
-const app = createApp(db);
+const dbFile = process.env.DB_PATH ?? path.resolve('data/league.db');
+const db = openDb(dbFile);
+// Daily backups next to the database (on the same disk/volume), unless BACKUP_DIR says otherwise.
+const backupDir = process.env.BACKUP_DIR ?? path.join(path.dirname(path.resolve(dbFile)), 'backups');
+// Email is optional: set SMTP_URL (or SMTP_HOST etc.) and MAIL_FROM to turn it on. See the README.
+const mailer = mailerFromEnv(process.env);
+const app = createApp(db, { backupDir, mailer, siteUrl: process.env.SITE_URL || undefined });
+startBackupSchedule(db, backupDir);
+console.log(mailer ? `Email: on (${mailer.describe})` : 'Email: off (no SMTP settings)');
+// Play-by reminders and the weekly backup email: a few minutes after start, then hourly.
+const jobs = app.locals.jobs as Jobs;
+setTimeout(() => jobs.run(), 5 * 60_000).unref();
+setInterval(() => jobs.run(), 60 * 60_000).unref();
 
 const devMode = process.env.NODE_ENV !== 'production';
 const clientDir = path.resolve('dist/client');

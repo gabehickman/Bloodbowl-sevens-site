@@ -3,7 +3,7 @@ import { api } from '../api.ts';
 import { useAuth, type Me } from '../main.tsx';
 import { HeroArt } from '../art/HeroArt.tsx';
 
-interface Status { coaches: string[]; needsInvite: boolean; firstRun: boolean; leagueName: string }
+interface Status { coaches: string[]; needsInvite: boolean; firstRun: boolean; leagueName: string; email: boolean }
 
 export function LoginPage() {
   const { setMe } = useAuth();
@@ -15,6 +15,18 @@ export function LoginPage() {
   const [invite, setInvite] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+
+  const forgot = async () => {
+    setError(''); setNotice('');
+    if (!name) return setError('Pick your name first, then press “Forgot your PIN?” again.');
+    try {
+      const r = await api.post<{ message: string }>('/auth/forgot', { name });
+      setNotice(r.message);
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
 
   useEffect(() => {
     api.get<Status>('/auth/status').then((s) => {
@@ -90,11 +102,66 @@ export function LoginPage() {
             </>
           )}
           {error && <div className="alert error">{error}</div>}
+          {notice && <div className="alert">{notice}</div>}
           <button className="primary" disabled={busy} style={{ width: '100%' }}>
             {mode === 'login' ? 'Enter the stadium' : 'Create coach'}
           </button>
+          {mode === 'login' && status && !status.firstRun && (
+            <p className="muted small" style={{ textAlign: 'center', marginTop: 10 }}>
+              {status.email
+                ? <button type="button" className="linklike" onClick={forgot}>Forgot your PIN?</button>
+                : 'Forgot your PIN? Ask the commissioner to reset it.'}
+            </p>
+          )}
         </form>
       </div>
     </>
+  );
+}
+
+/** Opened from the "Reset your PIN" email. */
+export function ResetPinPage() {
+  const { setMe } = useAuth();
+  const token = new URLSearchParams(window.location.search).get('token') ?? '';
+  const [pin, setPin] = useState('');
+  const [pin2, setPin2] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setError('');
+    if (pin !== pin2) return setError('PINs do not match.');
+    setBusy(true);
+    try {
+      const r = await api.post<{ coach: Me }>('/auth/reset', { token, pin });
+      window.history.replaceState(null, '', '/');
+      setMe(r.coach);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="panel" style={{ maxWidth: 460, margin: '40px auto' }}>
+      <h2>Choose a new PIN</h2>
+      {!token ? <div className="alert error">This link is missing its code. Open the link from the email again.</div> : (
+        <form onSubmit={submit}>
+          <label className="field">
+            <span>New PIN (4–8 digits)</span>
+            <input className="pin-input" type="password" inputMode="numeric" pattern="\d{4,8}" value={pin}
+              onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} maxLength={8} required autoFocus />
+          </label>
+          <label className="field">
+            <span>Confirm PIN</span>
+            <input className="pin-input" type="password" inputMode="numeric" value={pin2}
+              onChange={(e) => setPin2(e.target.value.replace(/\D/g, ''))} maxLength={8} required />
+          </label>
+          {error && <div className="alert error">{error}</div>}
+          <button className="primary" disabled={busy} style={{ width: '100%' }}>Save PIN and log in</button>
+        </form>
+      )}
+      <p className="muted small" style={{ marginTop: 10 }}><a href="/login">Back to the log-in page</a></p>
+    </div>
   );
 }

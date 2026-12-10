@@ -104,6 +104,16 @@ function migrate(db: DB) {
   addColumn(db, 'teams', 'ruleset_id', 'INTEGER REFERENCES rulesets(id)');
   addColumn(db, 'teams', 'image_v', 'INTEGER NOT NULL DEFAULT 0');
   addColumn(db, 'competitions', 'ruleset_id', 'INTEGER REFERENCES rulesets(id)');
+  addColumn(db, 'coaches', 'email', 'TEXT');
+  addColumn(db, 'coaches', 'email_prefs', 'TEXT');
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS pin_resets (
+      token_hash TEXT PRIMARY KEY,
+      coach_id INTEGER NOT NULL REFERENCES coaches(id) ON DELETE CASCADE,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
   seedRulesets(db);
 }
 

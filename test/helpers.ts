@@ -6,7 +6,8 @@ import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import { expect } from 'vitest';
 import { openDb, type DB } from '../src/server/db.ts';
-import { createApp } from '../src/server/app.ts';
+import { createApp, type Jobs } from '../src/server/app.ts';
+import type { Mail, Mailer } from '../src/server/mail.ts';
 import { getRoster } from '../src/shared/rules.ts';
 import type { Team } from '../src/shared/types.ts';
 import type { Ruleset } from '../src/shared/ruleset.ts';
@@ -18,9 +19,22 @@ export class TestServer {
   private server!: Server;
   readonly dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bb7-test-'));
   readonly file = path.join(this.dir, 'league.db');
+  readonly backupDir = path.join(this.dir, 'backups');
+  /** Emails the site "sent" (only with { mail: true }). */
+  readonly sent: Mail[] = [];
+  /** Make the next sends fail, as if the mail server were down. */
+  failMail = false;
+  jobs!: Jobs;
+  constructor(private opts: { mail?: boolean; siteUrl?: string } = {}) {}
   async start() {
     this.db = openDb(this.file);
-    this.server = createApp(this.db).listen(0);
+    const mailer: Mailer | null = this.opts.mail ? {
+      describe: 'test mailbox',
+      send: async (m) => { if (this.failMail) throw new Error('Mail server unavailable'); this.sent.push(m); },
+    } : null;
+    const app = createApp(this.db, { backupDir: this.backupDir, mailer, siteUrl: this.opts.siteUrl });
+    this.jobs = app.locals.jobs as Jobs;
+    this.server = app.listen(0);
     await new Promise((r) => this.server.once('listening', r));
     this.base = `http://127.0.0.1:${(this.server.address() as AddressInfo).port}`;
   }
@@ -29,6 +43,8 @@ export class TestServer {
     await new Promise((r) => this.server.close(r));
     this.db.close();
   }
+  /** Emails to one address, after letting pending sends finish. */
+  async mailTo(to: string) { await new Promise((r) => setTimeout(r, 5)); return this.sent.filter((m) => m.to === to); }
   async dispose() {
     await this.stop();
     fs.rmSync(this.dir, { recursive: true, force: true });

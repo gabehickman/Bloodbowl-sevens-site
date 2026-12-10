@@ -8,14 +8,30 @@ import type { Team } from '../shared/types.ts';
 import {
   RuleError, buildNewTeam, applyTeamAction, teamValue, pendingAdvancements, type TeamAction, type NewTeamRequest,
 } from '../shared/engine.ts';
-import { applyMatch, sppFor, validateReport, type MatchReport } from '../shared/postgame.ts';
+import { applyMatch, sideScore, sppFor, validateReport, type MatchReport } from '../shared/postgame.ts';
 import { DEFAULT_RULESET, PRESETS, PRESET_IDS, sanitizeRuleset, type PresetId, type Ruleset, type RulesetData } from '../shared/ruleset.ts';
 import {
   DEFAULT_SETTINGS, knockoutFirstRound, teamsPerCoachLimit, cleanSettings, roundRobin, standings, type CompetitionFormat, type CompetitionSettings, type ResultRow,
 } from '../shared/competition.ts';
 import { getRoster } from '../shared/rules.ts';
 import { BoardError, applyBoardAction, newBoard, type BoardAction, type BoardState, type Side } from '../shared/board.ts';
-import { DEFAULT_LEAGUE_SETTINGS, type LeagueSettings } from '../shared/config.ts';
+import { DEFAULT_LEAGUE_SETTINGS, EMAIL_KINDS, type EmailKind, type LeagueSettings } from '../shared/config.ts';
+import { BackupError, createBackup, isBackupName, listBackups, restoreBackup } from './backup.ts';
+import { validEmail, type Mailer } from './mail.ts';
+import { createNotifier, prefsOf } from './notify.ts';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+export interface AppOptions {
+  /** Where backups are kept. Without it, the backup tools say backups are not set up. */
+  backupDir?: string;
+  /** Sends the league emails. Without it, nothing is emailed. */
+  mailer?: Mailer | null;
+  /** The site's public address for links in emails (otherwise the address visitors use). */
+  siteUrl?: string;
+}
 
 interface TeamRow { id: number; coach_id: number; name: string; roster_id: string; status: string; data: string; ruleset_id: number | null; image_v: number; created_at: string; updated_at: string; coach_name?: string }
 interface RulesetRow { id: number; name: string; data: string; archived: number; created_by: number | null; created_at: string }
@@ -45,7 +61,7 @@ const wrap = (fn: (req: Request, res: Response) => unknown) => (req: Request, re
   }
 };
 
-export function createApp(db: DB) {
+export function createApp(db: DB, opts: AppOptions = {}) {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
   app.use(sessionMiddleware(db));
@@ -117,6 +133,25 @@ export function createApp(db: DB) {
       return { home: m.home_team_id, away: m.away_team_id, homeScore: o.score[0], awayScore: o.score[1], homeCas: o.cas[0], awayCas: o.cas[1], concededBy: o.concededBy ?? null };
     });
 
+  /** Who won a competition: the knockout final's winner, or the top of the league table. */
+  const championOf = (compId: number): string | null => {
+    const c = getComp(compId);
+    if (!c) return null;
+    if (c.format === 'knockout') {
+      const fin = db.prepare(`SELECT outcome FROM matches WHERE competition_id = ? AND status = 'confirmed' ORDER BY round DESC, id DESC LIMIT 1`).get(compId) as { outcome: string } | undefined;
+      const open = (db.prepare(`SELECT COUNT(*) AS n FROM matches WHERE competition_id = ? AND status IN ('scheduled','submitted')`).get(compId) as { n: number }).n;
+      const rounds = db.prepare(`SELECT round, COUNT(*) AS n FROM matches WHERE competition_id = ? AND status = 'confirmed' GROUP BY round ORDER BY round DESC LIMIT 1`).get(compId) as { round: number; n: number } | undefined;
+      if (!fin || open || rounds?.n !== 1) return null;
+      const w = JSON.parse(fin.outcome).winner as number | null;
+      return w ? getTeamRow(w)?.name ?? null : null;
+    }
+    const ids = (db.prepare('SELECT team_id FROM competition_teams WHERE competition_id = ?').all(compId) as { team_id: number }[]).map((r) => r.team_id);
+    const results = compResults(compId);
+    if (!results.length) return null;
+    const top = standings(ids, results, compSettings(c.settings).points)[0];
+    return top ? getTeamRow(top.teamId)?.name ?? null : null;
+  };
+
   /** Player leaderboards for a competition, from confirmed match reports. */
   const leaders = (compId: number, rules: Ruleset) => {
     type Row = { teamId: number; teamName: string; playerId: string; name: string; number: number; td: number; cas: number; cmp: number; int: number; mvp: number; kills: number; spp: number };
@@ -144,10 +179,58 @@ export function createApp(db: DB) {
     return { td: top('td'), cas: top('cas'), cmp: top('cmp'), int: top('int'), mvp: top('mvp'), spp: rules.progression === 'spp' ? top('spp') : [] };
   };
 
+  // ---------- email ----------
+  let seenOrigin: string | null = null;
+  app.use((req, _res, next) => {
+    if (!opts.siteUrl && req.headers.host) seenOrigin = `${String(req.headers['x-forwarded-proto'] ?? req.protocol).split(',')[0]}://${req.headers.host}`;
+    next();
+  });
+  const notify = createNotifier({
+    db,
+    mailer: opts.mailer ?? null,
+    siteUrl: () => opts.siteUrl ?? seenOrigin,
+    pending: (teamId) => { const row = getTeamRow(teamId); return row ? pendingAdvancements(parseTeam(row), rulesFor(row)) : 0; },
+    roundDeadline: (compId, round) => { const c = getComp(compId); return c && round ? compSettings(c.settings).deadlines[round] ?? null : null; },
+  });
+  /** Runs anything that must not break the request it follows (emails). */
+  const quietly = (fn: () => void) => { try { fn(); } catch (e) { console.error('Notification failed:', e); } };
+
   // ---------- auth ----------
   api.get('/auth/status', wrap((_req, res) => {
     const coaches = (db.prepare('SELECT name FROM coaches ORDER BY name').all() as { name: string }[]).map((r) => r.name);
-    res.json({ coaches, needsInvite: !!process.env.INVITE_CODE, firstRun: coaches.length === 0, leagueName: getSettings().leagueName });
+    res.json({ coaches, needsInvite: !!process.env.INVITE_CODE, firstRun: coaches.length === 0, leagueName: getSettings().leagueName, email: !!opts.mailer });
+  }));
+
+  // Forgotten PIN: a one-hour link by email (only for coaches who added an email address).
+  const lastResetMail = new Map<number, number>();
+  api.post('/auth/forgot', wrap((req, res) => {
+    if (!opts.mailer) return res.status(400).json({ error: "Email isn't set up on this site. Ask the commissioner to reset your PIN." });
+    const row = db.prepare('SELECT id, email FROM coaches WHERE name = ?').get(String(req.body.name ?? '').trim()) as { id: number; email: string | null } | undefined;
+    const answer = { ok: true, message: 'If that coach has an email address on the site, a link to choose a new PIN is on its way. No email? Ask the commissioner.' };
+    if (!row?.email) return res.json(answer);
+    if (Date.now() - (lastResetMail.get(row.id) ?? 0) < 2 * 60_000) return res.json(answer);
+    lastResetMail.set(row.id, Date.now());
+    const token = crypto.randomBytes(24).toString('hex');
+    const hash = crypto.createHash('sha256').update(token).digest('hex');
+    db.prepare(`DELETE FROM pin_resets WHERE coach_id = ? OR expires_at < datetime('now')`).run(row.id);
+    db.prepare(`INSERT INTO pin_resets (token_hash, coach_id, expires_at) VALUES (?, ?, datetime('now', '+1 hour'))`).run(hash, row.id);
+    quietly(() => notify.pinReset(row.id, token));
+    res.json(answer);
+  }));
+  api.post('/auth/reset', wrap((req, res) => {
+    const hash = crypto.createHash('sha256').update(String(req.body.token ?? '')).digest('hex');
+    const r = db.prepare(`SELECT coach_id FROM pin_resets WHERE token_hash = ? AND expires_at > datetime('now')`).get(hash) as { coach_id: number } | undefined;
+    if (!r) return res.status(400).json({ error: 'That link has expired or was already used. Ask for a new one.' });
+    if (!validPin(req.body.pin)) return res.status(400).json({ error: 'PIN must be 4–8 digits.' });
+    const coach = db.prepare('SELECT id, name, is_admin FROM coaches WHERE id = ?').get(r.coach_id) as { id: number; name: string; is_admin: number };
+    tx(() => {
+      db.prepare('UPDATE coaches SET pin_hash = ? WHERE id = ?').run(hashPin(req.body.pin), coach.id);
+      db.prepare('DELETE FROM pin_resets WHERE coach_id = ?').run(coach.id);
+      db.prepare('DELETE FROM sessions WHERE coach_id = ?').run(coach.id);
+    });
+    clearFailures(coach.name);
+    setSessionCookie(res, createSession(db, coach.id));
+    res.json({ coach });
   }));
 
   api.get('/auth/me', (req, res) => { res.json({ coach: req.coach ?? null }); });
@@ -202,6 +285,26 @@ export function createApp(db: DB) {
 
   // everything below needs a logged-in coach
   api.use(requireCoach);
+
+  // ---------- my account: email address and which emails I want ----------
+  const accountOf = (id: number) => {
+    const row = db.prepare('SELECT email, email_prefs, is_admin FROM coaches WHERE id = ?').get(id) as { email: string | null; email_prefs: string | null; is_admin: number };
+    return { email: row.email ?? '', prefs: prefsOf(row), mailEnabled: !!opts.mailer };
+  };
+  api.get('/account', wrap((req, res) => { res.json(accountOf(req.coach!.id)); }));
+  api.put('/account', wrap((req, res) => {
+    const email = String(req.body.email ?? '').trim();
+    if (email && !validEmail(email)) return res.status(400).json({ error: "That doesn't look like an email address." });
+    const prefs = prefsOf(db.prepare('SELECT email_prefs FROM coaches WHERE id = ?').get(req.coach!.id) as { email_prefs: string | null });
+    for (const k of Object.keys(EMAIL_KINDS) as EmailKind[]) if (typeof req.body.prefs?.[k] === 'boolean') prefs[k] = req.body.prefs[k];
+    db.prepare('UPDATE coaches SET email = ?, email_prefs = ? WHERE id = ?').run(email || null, JSON.stringify(prefs), req.coach!.id);
+    res.json(accountOf(req.coach!.id));
+  }));
+  api.post('/account/test-email', wrap((req, res) => {
+    const problem = notify.test(req.coach!.id);
+    if (problem) return res.status(400).json({ error: problem });
+    res.json({ ok: true });
+  }));
 
   // ---------- league settings ----------
   api.put('/settings', requireAdmin, wrap((req, res) => {
@@ -485,6 +588,8 @@ export function createApp(db: DB) {
       if (c.format === 'knockout') for (const f of knockoutFirstRound(ids).fixtures) ins.run(c.id, 1, f.home, f.away);
       db.prepare(`UPDATE competitions SET status = 'active' WHERE id = ?`).run(c.id);
     });
+    const ms = (db.prepare('SELECT id FROM matches WHERE competition_id = ?').all(c.id) as { id: number }[]).map((r) => r.id);
+    quietly(() => notify.fixtures(c.id, ms, 'The fixtures are out'));
     res.json({ ok: true });
   }));
 
@@ -509,18 +614,23 @@ export function createApp(db: DB) {
     }
     if (winners.length < 2) {
       db.prepare(`UPDATE competitions SET status = 'finished' WHERE id = ?`).run(c.id);
+      quietly(() => notify.competitionFinished(c.id, winners[0] ? getTeamRow(winners[0])?.name ?? null : null));
       return res.json({ ok: true, champion: winners[0] ?? null });
     }
     const ins = db.prepare('INSERT INTO matches (competition_id, round, home_team_id, away_team_id) VALUES (?, ?, ?, ?)');
-    tx(() => { for (let i = 0; i + 1 < winners.length; i += 2) ins.run(c.id, last + 1, winners[i], winners[i + 1]); });
+    const added: number[] = [];
+    tx(() => { for (let i = 0; i + 1 < winners.length; i += 2) added.push(Number(ins.run(c.id, last + 1, winners[i], winners[i + 1]).lastInsertRowid)); });
+    quietly(() => notify.fixtures(c.id, added, `Round ${last + 1} is drawn`));
     res.json({ ok: true });
   }));
 
   api.post('/competitions/:id/finish', requireAdmin, wrap((req, res) => {
     const c = getComp(Number(req.params.id));
     if (!c) return res.status(404).json({ error: 'Competition not found.' });
+    const wasFinished = c.status === 'finished';
     db.prepare(`UPDATE competitions SET status = 'finished' WHERE id = ?`).run(c.id);
     db.prepare(`UPDATE matches SET status = 'void' WHERE competition_id = ? AND status = 'scheduled'`).run(c.id);
+    if (!wasFinished) quietly(() => notify.competitionFinished(c.id, championOf(c.id)));
     res.json({ ok: true });
   }));
 
@@ -545,7 +655,9 @@ export function createApp(db: DB) {
       compId = c.id;
     }
     const r = db.prepare('INSERT INTO matches (competition_id, home_team_id, away_team_id) VALUES (?, ?, ?)').run(compId, home.id, away.id);
-    res.json({ id: Number(r.lastInsertRowid) });
+    const id = Number(r.lastInsertRowid);
+    quietly(() => notify.matchArranged(id, req.coach!.id));
+    res.json({ id });
   }));
 
   api.get('/matches/:id', wrap((req, res) => {
@@ -616,7 +728,12 @@ export function createApp(db: DB) {
         applyConfirmed({ ...m, status: 'submitted' }, report, req.coach!.id);
       }
     });
-    res.json({ ok: true, status: getMatch(m.id)!.status });
+    const status = getMatch(m.id)!.status;
+    quietly(() => {
+      if (status === 'confirmed') notify.resultConfirmed(m.id, req.coach!.id);
+      else notify.resultSubmitted(m.id, req.coach!.id, [sideScore(report.home), sideScore(report.away)]);
+    });
+    res.json({ ok: true, status });
   }));
 
   api.post('/matches/:id/confirm', wrap((req, res) => {
@@ -630,6 +747,7 @@ export function createApp(db: DB) {
     const errors = validateReport(parseTeam(homeRow), parseTeam(awayRow), report, matchRules(m));
     if (errors.length) return res.status(400).json({ error: 'The report no longer matches the rosters.', details: errors });
     tx(() => applyConfirmed(m, report, req.coach!.id));
+    quietly(() => notify.resultConfirmed(m.id, req.coach!.id));
     res.json({ ok: true });
   }));
 
@@ -640,6 +758,7 @@ export function createApp(db: DB) {
     const awayRow = getTeamRow(m.away_team_id)!;
     if (!canEditTeam(req, homeRow) && !canEditTeam(req, awayRow)) return res.status(403).json({ error: 'Not your match.' });
     db.prepare(`UPDATE matches SET status = 'scheduled', submitted_by = NULL WHERE id = ?`).run(m.id);
+    quietly(() => notify.resultRejected(m.id, req.coach!.id, m.submitted_by));
     res.json({ ok: true });
   }));
 
@@ -659,6 +778,7 @@ export function createApp(db: DB) {
       log(homeRow.id, req.coach!.id, 'revert', `Result of match #${m.id} reverted by the commissioner.`);
       log(awayRow.id, req.coach!.id, 'revert', `Result of match #${m.id} reverted by the commissioner.`);
     });
+    quietly(() => notify.resultReverted(m.id, req.coach!.id));
     res.json({ ok: true });
   }));
 
@@ -677,7 +797,7 @@ export function createApp(db: DB) {
 
   // ---------- admin ----------
   api.get('/admin/coaches', requireAdmin, wrap((_req, res) => {
-    res.json(db.prepare(`SELECT c.id, c.name, c.is_admin, c.created_at, (SELECT COUNT(*) FROM teams t WHERE t.coach_id = c.id) AS teams FROM coaches c ORDER BY c.name`).all());
+    res.json(db.prepare(`SELECT c.id, c.name, c.is_admin, c.created_at, c.email IS NOT NULL AS has_email, (SELECT COUNT(*) FROM teams t WHERE t.coach_id = c.id) AS teams FROM coaches c ORDER BY c.name`).all());
   }));
   const getCoach = (id: number) => db.prepare('SELECT id, name, is_admin FROM coaches WHERE id = ?').get(id) as { id: number; name: string; is_admin: number } | undefined;
   api.post('/admin/coaches/:id/pin', requireAdmin, wrap((req, res) => {
@@ -715,6 +835,59 @@ export function createApp(db: DB) {
     for (const c of dump.coaches as { pin_hash?: string }[]) delete c.pin_hash;
     res.setHeader('Content-Disposition', `attachment; filename="sevens-league-${new Date().toISOString().slice(0, 10)}.json"`);
     res.json(dump);
+  }));
+
+  // ---------- full backups (SQLite copies) and restore ----------
+  const backupDir = () => {
+    if (!opts.backupDir) throw new BackupError('Backups are not set up on this server.');
+    return opts.backupDir;
+  };
+  const backupFile = (name: string) => {
+    if (!isBackupName(name)) return null;
+    const file = path.join(backupDir(), name);
+    return fs.existsSync(file) ? file : null;
+  };
+  const afterRestore = (req: Request, res: Response, r: { coaches: number; teams: number; safety: { name: string } }) => {
+    // everyone is logged out by a restore; keep the commissioner who did it logged in if they exist in the backup
+    const me = db.prepare('SELECT id, is_admin FROM coaches WHERE name = ?').get(req.coach!.name) as { id: number; is_admin: number } | undefined;
+    const stayed = !!me?.is_admin;
+    if (stayed) setSessionCookie(res, createSession(db, me!.id));
+    res.json({ ok: true, coaches: r.coaches, teams: r.teams, safety: r.safety.name, loggedOut: !stayed });
+  };
+  const backupErrors = (fn: (req: Request, res: Response) => unknown) => wrap((req, res) => {
+    try { return fn(req, res); } catch (e) {
+      if (e instanceof BackupError) return res.status(400).json({ error: e.message });
+      throw e;
+    }
+  });
+  api.get('/admin/email', requireAdmin, wrap((_req, res) => { res.json(notify.status()); }));
+
+  api.get('/admin/backups', requireAdmin, backupErrors((_req, res) => {
+    res.json({ enabled: !!opts.backupDir, backups: opts.backupDir ? listBackups(opts.backupDir) : [] });
+  }));
+  api.post('/admin/backups', requireAdmin, backupErrors((_req, res) => {
+    res.json(createBackup(db, backupDir(), 'manual'));
+  }));
+  api.get('/admin/backups/:name', requireAdmin, backupErrors((req, res) => {
+    const file = backupFile(String(req.params.name));
+    if (!file) return res.status(404).json({ error: 'Backup not found.' });
+    res.download(file, String(req.params.name));
+  }));
+  api.post('/admin/backups/:name/restore', requireAdmin, backupErrors((req, res) => {
+    const file = backupFile(String(req.params.name));
+    if (!file) return res.status(404).json({ error: 'Backup not found.' });
+    afterRestore(req, res, restoreBackup(db, backupDir(), file));
+  }));
+  api.post('/admin/restore', requireAdmin, express.raw({ type: () => true, limit: '200mb' }), backupErrors((req, res) => {
+    const body = req.body as Buffer;
+    if (!Buffer.isBuffer(body) || body.length === 0) return res.status(400).json({ error: 'Choose a backup file to restore.' });
+    const dir = backupDir();
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bb7-upload-'));
+    try {
+      const file = path.join(tmp, 'upload.db');
+      fs.writeFileSync(file, body);
+      afterRestore(req, res, restoreBackup(db, dir, file));
+    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
   }));
 
   // ---------- virtual pitch ----------
@@ -792,5 +965,47 @@ export function createApp(db: DB) {
     res.status(500).json({ error: 'Server error.' });
   });
 
+  // ---------- timed jobs (run hourly by the server; tests call them directly) ----------
+  const getMark = (key: string) => (db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined)?.value ?? null;
+  const setMark = (key: string, value: string) => db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value);
+  const jobs = {
+    /** Emails coaches whose game is due within two days and still unplayed (once per round). */
+    reminders(now = new Date()) {
+      const today = now.toISOString().slice(0, 10);
+      const soon = new Date(now.getTime() + 2 * 86_400_000).toISOString().slice(0, 10);
+      let sent = 0;
+      for (const c of db.prepare(`SELECT id, settings FROM competitions WHERE status = 'active'`).all() as { id: number; settings: string }[]) {
+        for (const [round, due] of Object.entries(compSettings(c.settings).deadlines)) {
+          if (due < today || due > soon) continue;
+          const key = `reminded:${c.id}:${round}:${due}`;
+          if (getMark(key)) continue;
+          const ids = (db.prepare(`SELECT id FROM matches WHERE competition_id = ? AND round = ? AND status = 'scheduled'`).all(c.id, Number(round)) as { id: number }[]).map((r) => r.id);
+          if (!ids.length) continue;
+          setMark(key, now.toISOString());
+          sent += notify.deadlineReminder(c.id, Number(round), due, ids);
+        }
+      }
+      return sent;
+    },
+    /** Emails the commissioners a copy of the league once a week. */
+    weeklyBackup(now = new Date()) {
+      if (!opts.mailer || !opts.backupDir) return 0;
+      const last = getMark('weekly_backup_mail');
+      if (last && now.getTime() - Date.parse(last) < 7 * 86_400_000 - 3_600_000) return 0;
+      if (!(db.prepare('SELECT COUNT(*) AS n FROM coaches').get() as { n: number }).n) return 0;
+      const b = createBackup(db, opts.backupDir, 'auto', now);
+      setMark('weekly_backup_mail', now.toISOString());
+      return notify.weeklyBackup(path.join(opts.backupDir, b.name), b.name);
+    },
+    run(now = new Date()) {
+      quietly(() => jobs.reminders(now));
+      quietly(() => jobs.weeklyBackup(now));
+    },
+  };
+  app.locals.notifier = notify;
+  app.locals.jobs = jobs;
+
   return app;
 }
+
+export type Jobs = { reminders(now?: Date): number; weeklyBackup(now?: Date): number; run(now?: Date): void };
