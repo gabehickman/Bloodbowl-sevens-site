@@ -12,7 +12,12 @@ async function request<T>(method: string, url: string, body?: unknown): Promise<
     credentials: 'same-origin',
   });
   const text = await res.text();
-  const data = text ? JSON.parse(text) : null;
+  let data: { error?: string; details?: unknown } | null = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    throw new ApiError('The server sent an unexpected reply. Is the API running?', 502);
+  }
   if (!res.ok) throw new ApiError(data?.error ?? res.statusText, res.status, data?.details);
   return data as T;
 }

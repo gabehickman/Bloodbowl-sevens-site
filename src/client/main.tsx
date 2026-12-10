@@ -1,7 +1,7 @@
-import { StrictMode, createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { Component, StrictMode, createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom';
-import { api } from './api.ts';
+import { api, ApiError } from './api.ts';
 import './styles.css';
 import { LoginPage } from './pages/Login.tsx';
 import { Dashboard } from './pages/Dashboard.tsx';
@@ -58,15 +58,31 @@ function TopBar() {
 
 function App() {
   const [me, setMe] = useState<Me | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [state, setState] = useState<'loading' | 'ready' | 'offline'>('loading');
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
+    let done = false;
+    const timer = setTimeout(() => { if (!done) setState('offline'); }, 10_000);
     api
       .get<{ coach: Me | null }>('/auth/me')
-      .then((r) => setMe(r.coach))
-      .catch(() => setMe(null))
-      .finally(() => setLoading(false));
-  }, []);
-  if (loading) return null;
+      .then((r) => { setMe(r.coach); setState('ready'); })
+      .catch((e) => {
+        // 401/403 just means "not logged in"; anything else means the server is unreachable.
+        if (e instanceof ApiError && e.status < 500) { setMe(null); setState('ready'); } else setState('offline');
+      })
+      .finally(() => { done = true; clearTimeout(timer); });
+    return () => { done = true; clearTimeout(timer); };
+  }, [attempt]);
+  if (state === 'loading') return <p className="boot">Loading the league…</p>;
+  if (state === 'offline') {
+    return (
+      <div className="boot">
+        <h2>Can't reach the league server</h2>
+        <p>The page loaded, but the server behind it (port 3000) didn't answer. If you run it in Docker, check the container's log for errors, then try again.</p>
+        <button onClick={() => { setState('loading'); setAttempt((n) => n + 1); }}>Retry</button>
+      </div>
+    );
+  }
   return (
     <AuthCtx.Provider value={{ me, setMe }}>
       <BrowserRouter>
@@ -92,8 +108,26 @@ function App() {
   );
 }
 
+/** Shows the error instead of a blank page if a screen crashes. */
+class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+  state = { error: null as Error | null };
+  static getDerivedStateFromError(error: Error) { return { error }; }
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <div className="boot">
+        <h2>Something went wrong on this page</h2>
+        <pre className="boot-error">{this.state.error.message}</pre>
+        <button onClick={() => { this.setState({ error: null }); location.href = '/'; }}>Back to the home page</button>
+      </div>
+    );
+  }
+}
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App />
+    <ErrorBoundary>
+      <App />
+    </ErrorBoundary>
   </StrictMode>,
 );

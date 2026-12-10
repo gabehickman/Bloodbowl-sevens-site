@@ -142,3 +142,7 @@ details summary { cursor: pointer; color: var(--gold); margin: 0.3rem 0; }
   .sticky-side { position: static; }
 }
 .veteran { color: var(--gold); font-weight: 700; }
+
+/* startup / crash screens */
+.boot { max-width: 560px; margin: 4rem auto; padding: 0 1rem; color: var(--text); }
+.boot-error { white-space: pre-wrap; background: var(--panel2); padding: 0.6rem; border-radius: 6px; }

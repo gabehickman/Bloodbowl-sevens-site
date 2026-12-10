@@ -13,7 +13,8 @@ export default defineConfig({
   server: {
     port: 5173,
     host: inDocker ? '0.0.0.0' : 'localhost',
-    proxy: { '/api': 'http://localhost:3000' },
+    // Trailing slash matters: '/api' would also capture the client module /api.ts.
+    proxy: { '/api/': 'http://localhost:3000' },
     watch: inDocker ? { usePolling: true, interval: 300 } : undefined,
   },
 });
