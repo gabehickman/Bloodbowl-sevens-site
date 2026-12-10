@@ -1,5 +1,5 @@
 /** Match report validation and the post-game sequence. */
-import { LASTING_INJURIES, POSTGAME } from './config.ts';
+import { LASTING_INJURIES, POSTGAME, expensiveMistake } from './config.ts';
 import { DEFAULT_RULESET, type Ruleset, type SppAwards } from './ruleset.ts';
 import { activePlayers, playerProfile, positionFor, RuleError } from './engine.ts';
 import { getRoster } from './rules.ts';
@@ -203,6 +203,20 @@ export interface MatchApplication {
 
 const k = (n: number) => `${n / 1000}k`;
 
+/** Roll on the Expensive Mistakes table for a Treasury: the result, and how much gold it costs. */
+export function rollExpensiveMistakes(treasury: number, rng: () => number = Math.random, d6?: number): { roll: number; result: string; loss: number; label: string } {
+  const die = (n: number) => 1 + Math.floor(rng() * n);
+  const roll = d6 ?? die(6);
+  const result = expensiveMistake(treasury, roll);
+  let loss = 0;
+  let label: string = result;
+  if (result === 'Minor Incident') { const d3 = die(3); loss = d3 * 10_000; label = `Minor Incident (D3=${d3})`; }
+  // "lose half the gold in your Treasury, rounding down to the nearest 5,000": what is left is rounded down
+  if (result === 'Major Incident') loss = treasury - Math.floor(treasury / 2 / 5_000) * 5_000;
+  if (result === 'Catastrophe') { const a = die(6), b = die(6); loss = Math.max(0, treasury - (a + b) * 10_000); label = `Catastrophe (2D6=${a + b})`; }
+  return { roll, result, loss, label: `${label}, rolled ${roll}` };
+}
+
 function applySide(
   team: Team, side: SideReport, result: 'W' | 'D' | 'L', winnings: number, rules: Ruleset, matchId: number,
   conceded: boolean, rng: () => number,
@@ -256,9 +270,12 @@ function applySide(
   const before = team.dedicatedFans;
   if (rules.dedicatedFansChange && conceded) {
     team.dedicatedFans = Math.max(1, team.dedicatedFans - (side.fansRoll ?? 1 + Math.floor(rng() * 3)));
-  } else if (rules.dedicatedFansChange && side.fansRoll != null) {
-    if (result === 'W' && side.fansRoll >= team.dedicatedFans) team.dedicatedFans = Math.min(rules.dedicatedFansMax, team.dedicatedFans + 1);
-    if (result === 'L' && side.fansRoll < team.dedicatedFans) team.dedicatedFans = Math.max(1, team.dedicatedFans - 1);
+  } else if (rules.dedicatedFansChange && result !== 'D') {
+    // Nobody entered the roll: the site rolls it, so the step is never skipped.
+    const roll = side.fansRoll ?? 1 + Math.floor(rng() * 6);
+    if (side.fansRoll == null) log.push(`Dedicated Fans roll: ${roll} (rolled by the site).`);
+    if (result === 'W' && roll >= team.dedicatedFans) team.dedicatedFans = Math.min(rules.dedicatedFansMax, team.dedicatedFans + 1);
+    if (result === 'L' && roll < team.dedicatedFans) team.dedicatedFans = Math.max(1, team.dedicatedFans - 1);
   }
   if (team.dedicatedFans !== before) log.push(`Dedicated Fans ${before} → ${team.dedicatedFans}.`);
 
@@ -278,10 +295,15 @@ function applySide(
   }
 
   // 5. Expensive Mistakes: judged on the treasury at this step (after winnings).
-  if (rules.expensiveMistakes && side.mistakesLoss) {
-    const loss = Math.min(team.treasury, side.mistakesLoss);
+  if (rules.expensiveMistakes && team.treasury >= POSTGAME.expensiveMistakesThreshold) {
+    // Not rolled on the report: the site rolls it, so the step is never skipped.
+    const m = side.mistakesRoll != null && side.mistakesLoss != null
+      ? { loss: side.mistakesLoss, label: side.mistakesLabel ?? `rolled ${side.mistakesRoll}` }
+      : rollExpensiveMistakes(team.treasury, rng, side.mistakesRoll ?? undefined);
+    const loss = Math.min(team.treasury, m.loss);
     team.treasury -= loss;
-    log.push(`Expensive Mistakes${side.mistakesLabel ? ` (${side.mistakesLabel})` : ''}: lost ${k(loss)}.`);
+    const byUs = side.mistakesRoll == null ? ', rolled by the site' : '';
+    log.push(loss ? `Expensive Mistakes (${m.label}${byUs}): lost ${k(loss)}.` : `Expensive Mistakes (${m.label}${byUs}): nothing lost.`);
   }
   if (served.length) log.push(`${served.length} player(s) back from injury.`);
   if (side.journeymen) log.push(`Fielded ${side.journeymen} Journeymen.`);

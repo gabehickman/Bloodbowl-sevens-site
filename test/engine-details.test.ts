@@ -9,7 +9,7 @@ import {
   applyTeamAction, buildNewTeam, compositionErrors, pendingAdvancements, playerProfile, playerValue, statCanImprove, teamValue,
   type NewTeamRequest, type TeamAction,
 } from '../src/shared/engine.ts';
-import { applyMatch, computeWinnings, type MatchReport } from '../src/shared/postgame.ts';
+import { applyMatch, computeWinnings, rollExpensiveMistakes, type MatchReport } from '../src/shared/postgame.ts';
 import { PRESETS, type Ruleset } from '../src/shared/ruleset.ts';
 import { ADVANCEMENT_COSTS } from '../src/shared/config.ts';
 import type { Team } from '../src/shared/types.ts';
@@ -240,18 +240,44 @@ describe('post-game details', () => {
 
   it('takes Expensive Mistakes from the treasury at that step (after winnings), never below 0', () => {
     const home = humans();
-    home.treasury = 10_000;
+    home.treasury = 100_000;
     const won = computeWinnings(base(), 'home', HYBRID);
-    const r = applyMatch(home, humans(), base({ home: { players: {}, mistakesLoss: 20_000 } }), HYBRID, 1);
-    expect(r.home.treasury).toBe(10_000 + won - 20_000);
-    const all = applyMatch(home, humans(), base({ home: { players: {}, mistakesLoss: 500_000 } }), HYBRID, 1);
+    const minor = { players: {}, mistakesRoll: 1, mistakesLoss: 20_000 };
+    const r = applyMatch(home, humans(), base({ home: minor }), HYBRID, 1);
+    expect(r.home.treasury).toBe(100_000 + won - 20_000);
+    const all = applyMatch(home, humans(), base({ home: { ...minor, mistakesLoss: 500_000 } }), HYBRID, 1);
     expect(all.home.treasury).toBe(0);
-    const off = applyMatch(home, humans(), base({ home: { players: {}, mistakesLoss: 50_000 } }), { ...OFFICIAL, expensiveMistakes: false }, 1);
-    expect(off.home.treasury).toBe(10_000 + won); // ruleset without Expensive Mistakes
+    const off = applyMatch(home, humans(), base({ home: minor }), { ...OFFICIAL, expensiveMistakes: false }, 1);
+    expect(off.home.treasury).toBe(100_000 + won); // ruleset without Expensive Mistakes
+    // under 100k after winnings: no roll at all
+    const poor = humans(); poor.treasury = 0;
+    expect(applyMatch(poor, humans(), base({ home: minor }), HYBRID, 1).home.treasury).toBe(won);
+  });
+
+  it('rolls Expensive Mistakes and the fans for you when nobody entered them', () => {
+    const home = humans();
+    home.treasury = 150_000;
+    home.dedicatedFans = 3;
+    const won = computeWinnings(base(), 'home', HYBRID);
+    // the home team wins 1-0; dice: fans 6 (≥ 3: +1), mistakes 1 (Minor Incident), D3 2 → 20k
+    const win = base({ home: { players: { [home.players[0].id]: { td: 1 } } } });
+    const dice = [(6 - 0.5) / 6, (1 - 0.5) / 6, (2 - 0.5) / 3]; // D6, D6, D3
+    let i = 0;
+    const r = applyMatch(home, humans(), win, HYBRID, 1, () => dice[i++] ?? 0.99);
+    expect(r.home.dedicatedFans).toBe(4);
+    const wonWin = computeWinnings(win, 'home', HYBRID);
+    expect(r.home.treasury).toBe(150_000 + wonWin - 20_000);
+    expect(r.homeLog.join(' ')).toMatch(/Dedicated Fans roll: 6 \(rolled by the site\)/);
+    expect(r.homeLog.join(' ')).toMatch(/Expensive Mistakes \(Minor Incident \(D3=2\), rolled 1, rolled by the site\): lost 20k/);
+    // the Major Incident leaves half, rounded down to 5k
+    expect(rollExpensiveMistakes(255_000, () => 0, 1)).toMatchObject({ result: 'Minor Incident' });
+    expect(rollExpensiveMistakes(355_000, () => 0, 1)).toMatchObject({ result: 'Major Incident', loss: 355_000 - 175_000 });
+    expect(rollExpensiveMistakes(650_000, () => 0, 1)).toMatchObject({ result: 'Catastrophe', loss: 650_000 - 20_000 });
+    expect(won).toBeGreaterThan(0);
   });
 
   it('uses a winnings override, counts other casualties and logs journeymen', () => {
-    const r = applyMatch(humans(), humans(), base({ home: { players: {}, winningsOverride: 123_000, otherCas: 2, journeymen: 2 } }), HYBRID, 1);
+    const r = applyMatch(humans(), humans(), base({ home: { players: {}, winningsOverride: 123_000, otherCas: 2, journeymen: 2, mistakesRoll: 6, mistakesLoss: 0 } }), HYBRID, 1);
     expect(r.home.treasury - humans().treasury).toBe(123_000);
     expect(r.cas).toEqual([0, 0]); // the league table counts only casualties that earned SPP
     expect(r.homeLog.join(' ')).toContain('2 other casualties');

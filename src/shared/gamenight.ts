@@ -145,8 +145,8 @@ export const inducementList = (rules: Ruleset) => (isSevens(rules) ? SEVENS_INDU
 export function journeymanPosition(rosterId: string) {
   const roster = getRoster(rosterId);
   if (!roster) return null;
-  const lines = roster.positions.filter(isLinemanType);
-  return [...(lines.length ? lines : roster.positions)].sort((a, b) => b.max - a.max || a.cost - b.cost)[0] ?? null;
+  // every roster has a Lineman-type position (checked by the tests)
+  return roster.positions.filter(isLinemanType).sort((a, b) => b.max - a.max || a.cost - b.cost)[0];
 }
 
 /** Journeymen needed to have the players-on-pitch number available (Sevens: 7). */

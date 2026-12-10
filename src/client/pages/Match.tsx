@@ -1,14 +1,14 @@
-import { useMemo, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api, ApiError } from '../api.ts';
 import { useAuth } from '../main.tsx';
 import { Errors, Loading, fmtDate, gp, roll, rollDice, useApi } from '../util.tsx';
 import { getRoster } from '../../shared/rules.ts';
-import { POSTGAME, expensiveMistake } from '../../shared/config.ts';
+import { POSTGAME } from '../../shared/config.ts';
 import type { Ruleset } from '../../shared/ruleset.ts';
 import { activePlayers, type TeamValue } from '../../shared/engine.ts';
 import {
-  ALL_INJURIES, computeWinnings, finalScore, injuryOptions, mvpAllowance, sideScore, sppFor, teamAwards, validateReport,
+  ALL_INJURIES, computeWinnings, finalScore, rollExpensiveMistakes, injuryOptions, mvpAllowance, sideScore, sppFor, teamAwards, validateReport,
   type MatchReport, type PlayerLine, type SideReport,
 } from '../../shared/postgame.ts';
 import type { Team } from '../../shared/types.ts';
@@ -196,6 +196,20 @@ function ReportForm({ data, rules, initial, onSubmit, isAdmin }: {
   const [report, setReport] = useState<MatchReport>(() => initial ?? prefilled(data));
   const [fanFactor, setFanFactor] = useState<Record<Side, number>>({ home: report.home.fanFactor ?? 0, away: report.away.fanFactor ?? 0 });
   const [applyNow, setApplyNow] = useState(false);
+  // Keep the report in step with the game-night panel above it (fans rolled, inducements locked in).
+  const gn = data.gameNight;
+  const spend = { home: gn.home.ready ? data.gameBudgets.home.fromTreasury : 0, away: gn.away.ready ? data.gameBudgets.away.fromTreasury : 0 };
+  useEffect(() => {
+    if (initial) return;
+    const ff = { home: gn.home.fanFactor ?? fanFactor.home, away: gn.away.fanFactor ?? fanFactor.away };
+    setFanFactor(ff);
+    setReport((r) => ({
+      ...r, fanAttendance: ff.home + ff.away,
+      home: { ...r.home, fanFactor: ff.home, inducementSpend: spend.home || r.home.inducementSpend },
+      away: { ...r.away, fanFactor: ff.away, inducementSpend: spend.away || r.away.inducementSpend },
+    }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gn.home.fanFactor, gn.away.fanFactor, spend.home, spend.away]);
   const teams: Record<Side, Team> = { home: data.homeTeam, away: data.awayTeam };
   const setSide = (s: Side, side: SideReport) => setReport((r) => ({ ...r, [s]: side }));
   const options = injuryOptions(rules);
@@ -398,15 +412,8 @@ function PostGameSide({ s, team, report, setSide, rules, result }: {
       : result === 'L' && side.fansRoll < team.dedicatedFans ? '−1' : 'no change';
 
   const rollMistakes = () => {
-    const d6 = roll(6);
-    const res = expensiveMistake(treasury, d6);
-    let loss = 0;
-    let label: string = res;
-    if (res === 'Minor Incident') { const d3 = roll(3); loss = d3 * 10_000; label = `Minor Incident (D3=${d3})`; }
-    // "lose half the gold in your Treasury, rounding down to the nearest 5,000": what is left is rounded down
-    if (res === 'Major Incident') { loss = treasury - Math.floor(treasury / 2 / 5_000) * 5_000; }
-    if (res === 'Catastrophe') { const d = rollDice(2, 6); const keep = (d[0] + d[1]) * 10_000; loss = Math.max(0, treasury - keep); label = `Catastrophe (2D6=${d[0] + d[1]})`; }
-    setSide({ ...side, mistakesRoll: d6, mistakesLoss: loss, mistakesLabel: `${label}, rolled ${d6}` });
+    const m = rollExpensiveMistakes(treasury);
+    setSide({ ...side, mistakesRoll: m.roll, mistakesLoss: m.loss, mistakesLabel: m.label });
   };
 
   return (
@@ -427,6 +434,7 @@ function PostGameSide({ s, team, report, setSide, rules, result }: {
         <button className="small" onClick={() => setSide({ ...side, fansRoll: roll(conceding ? 3 : 6) })} aria-label={conceding ? 'Roll D3' : 'Roll D6'}><IconDice size={14} /></button>
         {fansChange && <span className="badge">{fansChange}</span>}
         {result === 'D' && !conceding && <small className="muted">draws don't change fans</small>}
+        {result !== 'D' && side.fansRoll == null && <small className="muted">left empty, the site rolls it</small>}
       </div>}
       {mistakesApply ? (
         <div className="row" style={{ marginTop: '0.4rem' }}>
@@ -434,7 +442,9 @@ function PostGameSide({ s, team, report, setSide, rules, result }: {
           <button className="small" onClick={rollMistakes}><IconDice size={14} /> Roll</button>
           {side.mistakesLabel && <span className="badge red">{side.mistakesLabel}: −{gp(side.mistakesLoss ?? 0)}</span>}
         </div>
-      ) : <p className="muted" style={{ fontSize: '0.85rem', margin: '0.4rem 0 0' }}>No Expensive Mistakes roll{rules.expensiveMistakes ? ` (treasury under ${gp(POSTGAME.expensiveMistakesThreshold)})` : ` under ${rules.name}`}.</p>}
+      ) : null}
+      {mistakesApply && !side.mistakesLabel && <small className="muted">Not rolled here? The site rolls it when the result is applied.</small>}
+      {!mistakesApply && <p className="muted" style={{ fontSize: '0.85rem', margin: '0.4rem 0 0' }}>No Expensive Mistakes roll{rules.expensiveMistakes ? ` (treasury under ${gp(POSTGAME.expensiveMistakesThreshold)})` : ` under ${rules.name}`}.</p>}
       <div className="row" style={{ marginTop: '0.4rem' }}>
         <label className="row" style={{ margin: 0 }} title="Gold taken from the Treasury for inducements before the game (not petty cash)">Treasury spent on inducements (k)
           <input className="num" type="number" min={0} step={5} value={side.inducementSpend ? side.inducementSpend / 1000 : ''} placeholder="0"

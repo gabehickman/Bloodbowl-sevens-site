@@ -484,11 +484,11 @@ describe('7. Match reports and the post-game sequence', () => {
           [A[3].id]: { injury: 'si' },
           [A[4].id]: { injury: 'li-MA' },
         },
-        stalled: true, fansRoll: 6,
+        stalled: true, fansRoll: 6, mistakesRoll: 6, mistakesLoss: 0,
       },
       [b]: {
         players: { [B[0].id]: { td: 1 }, [B[1].id]: { injury: 'dead' }, [B[2].id]: { mvp: true } },
-        fansRoll: 1, mistakesLoss: 30_000, mistakesLabel: 'Minor Incident',
+        fansRoll: 1, mistakesRoll: 1, mistakesLoss: 30_000, mistakesLabel: 'Minor Incident',
       },
     });
   };
@@ -631,6 +631,7 @@ describe('7. Match reports and the post-game sequence', () => {
   });
 
   it('keeps injured players out of the next game, then brings them back', async () => {
+    const averted = { mistakesRoll: 6, mistakesLoss: 0 }; // a 6 averts Expensive Mistakes below 600k
     const m2 = await fixture(ids.anaOrcs, ids.catDwarfs);
     const a = m2.side(ids.anaOrcs);
     const c = m2.side(ids.catDwarfs);
@@ -639,7 +640,7 @@ describe('7. Match reports and the post-game sequence', () => {
     const catBefore = (await cat.team(ids.catDwarfs)).team;
     const anaT = (await ana.team(ids.anaOrcs)).team;
     // Cat concedes: no winnings for Cat; Ana gets the full attendance + own TDs
-    await cat.ok('POST', `/matches/${m2.id}/report`, { report: report({ [a]: { players: { [A[0].id]: { td: 1 } } }, [c]: { players: {} } }, { fanAttendance: 6, conceded: c }) });
+    await cat.ok('POST', `/matches/${m2.id}/report`, { report: report({ [a]: { players: { [A[0].id]: { td: 1 } }, ...averted }, [c]: { players: {}, ...averted } }, { fanAttendance: 6, conceded: c }) });
     await ana.ok('POST', `/matches/${m2.id}/confirm`);
     const after = (await ana.team(ids.anaOrcs)).team;
     for (const i of [2, 3, 4]) {
@@ -931,6 +932,8 @@ describe('10. Re-drafting between seasons', () => {
     expect(r.players.find((p) => p.id === keep[0].id)!.advancements.length).toBe(keep[0].advancements.length);
     expect((await ana.team(ids.anaSevens)).log[0].text).toMatch(/Re-drafted for season 2/);
     // a player hired now joins in season 2: their first agent's fee comes after season 2
+    // (earlier Expensive Mistakes rolls are random, so make sure there is gold to hire with)
+    await ana.ok('POST', `/teams/${ids.anaSevens}/action`, { type: 'adjust', treasury: 100_000, reason: 'test' });
     const hired = (await ana.ok('POST', `/teams/${ids.anaSevens}/action`, { type: 'hire', positionId: keep[0].positionId })).team as Team;
     expect(hired.players.at(-1)!.joinedSeason).toBe(2);
   });

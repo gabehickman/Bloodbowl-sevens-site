@@ -6,7 +6,7 @@ import {
 } from './auth.ts';
 import type { Player, Team } from '../shared/types.ts';
 import {
-  RuleError, buildNewTeam, applyTeamAction, teamValue, pendingAdvancements, type TeamAction, type NewTeamRequest,
+  RuleError, buildNewTeam, applyTeamAction, teamValue, pendingAdvancements, positionFor, type TeamAction, type NewTeamRequest,
 } from '../shared/engine.ts';
 import { applyMatch, finalScore, sppFor, teamAwards, validateReport, type MatchReport } from '../shared/postgame.ts';
 import { DEFAULT_RULESET, PRESETS, PRESET_IDS, sanitizeRuleset, type PresetId, type Ruleset, type RulesetData } from '../shared/ruleset.ts';
@@ -381,8 +381,8 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     const byId = new Map(rows.map((r) => [r.id, r]));
     const teams = new Map(rows.map((r) => [r.id, parseTeam(r)]));
     const info = (id: number) => {
-      const r = byId.get(id);
-      return r ? { id: r.id, name: r.name, coachId: r.coach_id, coachName: r.coach_name, rosterId: r.roster_id, colors: teams.get(id)!.colors ?? null, image: teamImageUrl(r) } : null;
+      const r = byId.get(id)!;
+      return { id: r.id, name: r.name, coachId: r.coach_id, coachName: r.coach_name, rosterId: r.roster_id, colors: teams.get(id)!.colors ?? null, image: teamImageUrl(r) };
     };
 
     // Champions of finished competitions, newest first
@@ -417,10 +417,10 @@ export function createApp(db: DB, opts: AppOptions = {}) {
         teamRec.set(id, r);
       }
       games.push({ id: m.id, home: info(m.home_team_id), away: info(m.away_team_id), score: o.score, cas: o.cas, playedAt: m.played_at });
-      const report = m.report ? JSON.parse(m.report) as MatchReport : null;
+      const report = JSON.parse(m.report!) as MatchReport;
       for (const [s, id, opp] of [['home', m.home_team_id, m.away_team_id], ['away', m.away_team_id, m.home_team_id]] as const) {
-        for (const [pid, line] of Object.entries(report?.[s]?.players ?? {})) {
-          if (line.injury === 'dead') deaths.set(`${id}:${pid}`, { matchId: m.id, opponent: byId.get(opp)?.name ?? null, diedOn: m.played_at });
+        for (const [pid, line] of Object.entries(report[s].players)) {
+          if (line.injury === 'dead') deaths.set(`${id}:${pid}`, { matchId: m.id, opponent: byId.get(opp)!.name, diedOn: m.played_at });
         }
       }
     }
@@ -428,9 +428,8 @@ export function createApp(db: DB, opts: AppOptions = {}) {
 
     const coachRec = new Map<number, Rec & { coachId: number; coachName: string; teams: number }>();
     for (const [id, r] of teamRec) {
-      const row = byId.get(id);
-      if (!row) continue;
-      const c = coachRec.get(row.coach_id) ?? { ...blank(), coachId: row.coach_id, coachName: row.coach_name ?? '', teams: 0 };
+      const row = byId.get(id)!;
+      const c = coachRec.get(row.coach_id) ?? { ...blank(), coachId: row.coach_id, coachName: row.coach_name!, teams: 0 };
       for (const k of Object.keys(blank()) as (keyof Rec)[]) c[k] += r[k];
       c.teams++;
       coachRec.set(row.coach_id, c);
@@ -444,13 +443,12 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     for (const [id, t] of teams) {
       const row = byId.get(id)!;
       for (const p of t.players) {
-        if (p.journeyman && !p.career.games) continue;
         players.push({ teamId: id, teamName: row.name, playerId: p.id, name: p.name, number: p.number, status: p.status, ...p.career, spp: p.sppEarned });
         if (p.status === 'dead') {
           const d = deaths.get(`${id}:${p.id}`);
           fallen.push({
             teamId: id, teamName: row.name, playerId: p.id, name: p.name, number: p.number,
-            position: getRoster(t.rosterId)?.positions.find((x) => x.id === p.positionId)?.name ?? p.positionId,
+            position: positionFor(t, p).name,
             career: p.career, matchId: d?.matchId ?? null, opponent: d?.opponent ?? null, diedOn: d?.diedOn ?? null,
           });
         }

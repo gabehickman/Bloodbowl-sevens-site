@@ -70,7 +70,8 @@ async function mk(opts = { viewport: { width: 1280, height: 900 } }) {
 /** Runs one part of the click-through; a failure is reported and the rest still runs. */
 async function step(name, fn) {
   try { await fn(); } catch (e) {
-    errors.push(`step "${name}" failed: ${e.message.split('\n')[0]}`);
+    const at = (e.stack ?? '').split('\n').find((l) => l.includes('e2e.cjs:'))?.match(/e2e\.cjs:(\d+)/)?.[1];
+    errors.push(`step "${name}" failed${at ? ` (line ${at})` : ''}: ${e.message.split('\n')[0]}`);
     for (const ctx of browser.contexts()) for (const pg of ctx.pages()) await pg.screenshot({ path: `${S}FAIL-${name.replace(/\W+/g, '_')}-${Math.random().toString(36).slice(2, 5)}.png`, fullPage: true }).catch(() => {});
   }
 }
@@ -95,6 +96,17 @@ const pick = async (scope, re) => {
   const val = await sel.locator('option', { hasText: re }).first().getAttribute('value');
   await sel.selectOption(val);
 };
+
+/** After "Roll random skill": keep the first of the two rolled skills (the same one twice is gained at once). */
+async function keepRolledSkill(page, shotName) {
+  const take = page.locator('.modal button', { hasText: /^Take [A-Z]/ }).first();
+  for (let i = 0; i < 40; i++) {
+    if (await take.count()) { if (shotName) await snap(page, shotName, false); await take.click(); break; }
+    if (!(await page.locator('.modal').count())) break;
+    await page.waitForTimeout(200);
+  }
+  await page.waitForSelector('.modal', { state: 'detached' });
+}
 
 async function register(page, name, pin) {
   await page.goto(B);
@@ -162,15 +174,40 @@ async function playFirstFixture(page, compId, tag, { tds = 2 } = {}) {
   await page.waitForURL(/\/matches\/\d+$/);
   await page.waitForSelector('text=Fan attendance');
   await snap(page, `${tag}-match-form`);
-  // fan factors
-  await page.locator('button:has-text("Roll")').first().click();
+  // game night: fans, weather, inducements (the commissioner may act for both teams), kick-offs
+  const gn = page.locator('.game-night');
+  // the panel re-renders after each roll, so a button seen a moment ago may already be gone
+  const gnClick = async (btn) => {
+    await btn.click({ timeout: 3000 }).catch(() => {});
+    await page.waitForLoadState('networkidle').catch(() => {});
+    await page.waitForTimeout(250);
+  };
+  for (let i = 0; i < 6 && await gn.locator('button:has-text("Roll D3")').count(); i++) await gnClick(gn.locator('button:has-text("Roll D3")').first());
+  // (a fixture played again after a rejected report keeps its pre-game rolls)
+  if (await gn.locator('button:has-text("Roll 2D6")').count()) await gnClick(gn.locator('button:has-text("Roll 2D6")'));
+  const prayers = gn.locator('.gn-buys tr', { hasText: 'Prayers to Nuffle' }).locator('input');
+  if (await prayers.count() && await prayers.last().isEditable()) {
+    // the team with petty cash buys a Prayer; the higher-CTV team locks in first
+    await prayers.last().fill('1');
+    await gnClick(gn.locator('.gn-side').last().locator('button:has-text("Save")'));
+  }
+  for (let i = 0; i < 2; i++) {
+    const lock = gn.locator('.gn-side button:has-text("Lock in"):not([disabled])').first();
+    if (await lock.count()) await gnClick(lock);
+  }
+  await gnClick(gn.locator('button:has-text("Roll kick-off")'));
+  await gnClick(gn.locator('button:has-text("Roll kick-off")'));
+  if (!(await gn.locator('.gn-kickoffs li').count())) errors.push('Kick-off results not shown');
+  await snap(page, `${tag}-game-night`);
+  const form = page.locator('section.panel:not(.game-night)');
+  if ((await form.nth(0).locator('input.num').nth(0).inputValue()) === '0') errors.push('Fan Factor not copied from game night');
   // home side: first player scores, second causes a casualty
-  const home = page.locator('section.panel').nth(1);
+  const home = form.nth(1);
   const row = (n) => home.locator('tbody tr').nth(n);
   await row(0).locator('input.num').nth(0).fill(String(tds));
   await row(1).locator('input.num').nth(1).fill('1');
   await home.locator('button:has-text("Random MVP")').click();
-  const away = page.locator('section.panel').nth(2);
+  const away = form.nth(2);
   await away.locator('button:has-text("Random MVP")').click();
   await away.locator('tbody tr').nth(0).locator('select').selectOption({ index: 1 });
   // post-game dice
@@ -220,7 +257,7 @@ let browser;
     hires: [['Human Blitzer', 2], ['Human Thrower', 1], ['Human Catcher', 1], ['Human Lineman', 3]] });
   await snap(a, 'team-new');
   const gDwarf = await draft(a, { ruleset: 'Official Sevens', roster: 'Dwarf', name: 'Grudgebearers',
-    hires: [['Dwarf Blitzer', 1], ['Dwarf Runner', 1], ['Dwarf Blocker Lineman', 5]] });
+    hires: [['Dwarf Blitzer', 1], ['Dwarf Runner', 1], ['Dwarf Lineman', 5]] });
 
   const compSpp = await newComp(a, { name: 'Winter Sevens League', format: 'League', ruleset: 'Sevens + BB2025 progression', tag: 'c1' });
   await snap(a, 'comp-new');
@@ -268,7 +305,7 @@ let browser;
     await lvl.click();
     await snap(a, 'advance-modal', false);
     await a.click('.modal button:has-text("Roll random skill")');
-    await a.waitForTimeout(500);
+    await keepRolledSkill(a);
   } else errors.push('No level-up button after a 3 TD game');
   // tabs
   for (const t of ['Matches', 'Stats', 'History', 'Notes']) { await a.click(`.tabs button:has-text("${t}")`); await snap(a, `team-tab-${t.toLowerCase()}`); }
@@ -689,6 +726,13 @@ let browser;
     // player #1: chosen primary skill, then a characteristic roll
     const row1 = a.locator('table tbody tr').first();
     await row1.locator('button.level-up').click();
+    // a random skill rolled earlier may still be waiting to be picked
+    await a.waitForSelector('.modal');
+    await a.waitForTimeout(300);
+    if (await a.locator('.modal button', { hasText: /^Take [A-Z]/ }).count()) {
+      await keepRolledSkill(a);
+      await row1.locator('button.level-up').click();
+    }
     const chosen = a.locator('.modal .advance-option', { hasText: 'Chosen Primary skill' });
     await chosen.locator('select').selectOption({ index: 1 });
     await chosen.locator('button:has-text("Take")').click();
@@ -707,6 +751,10 @@ let browser;
     await a.click('.modal button:has-text("Undo last advancement")');
     await a.waitForTimeout(300);
     await a.click('.modal button[aria-label="Close"]');
+    // a random Primary skill: two are rolled and the coach keeps one (or the same one twice is gained)
+    await row1.locator('button.level-up').click();
+    await a.click('.modal button:has-text("Roll random skill")');
+    await keepRolledSkill(a, 'random-skill-pick');
     // release the last player, show them, bring them back
     const lastRow = a.locator('table tbody tr').last();
     const name = (await lastRow.locator('button.pname').innerText()).trim();
@@ -773,6 +821,43 @@ let browser;
     await b.click('button:has-text("Retire team")');
     await b.waitForSelector('.badge:has-text("Retired")');
     await snap(b, 'team-retired');
+  });
+
+  await step('play-by dates and the history page', async () => {
+    await a.goto(`${B}/competitions/${compSpp}`);
+    await a.click('.tabs button:has-text("Fixtures")');
+    await a.locator('input[aria-label="Play-by date"]').first().fill('2020-01-01');
+    await a.waitForTimeout(500);
+    if (!(await a.locator('.badge.red:has-text("Overdue")').count()) && !(await a.locator('text=/play by/i').count())) errors.push('Play-by date not shown');
+    await a.locator('input[aria-label="Play-by date"]').first().fill('');
+    await a.waitForTimeout(400);
+    await a.goto(`${B}/history`);
+    await a.waitForSelector('text=Hall of Fame');
+    if (!(await a.locator('.champ-card').count())) errors.push('No champion on the history page');
+    await snap(a, 'history');
+  });
+
+  await step('email settings and forgotten PIN', async () => {
+    await b.goto(`${B}/admin`);
+    await b.fill('input[aria-label="Email address"]', 'sam@example.com');
+    await b.click('button:has-text("Save address")');
+    await b.waitForTimeout(400);
+    await snap(b, 'account-email');
+    const guest = await mk();
+    await guest.goto(B);
+    await guest.selectOption('form select', 'Sam');
+    const link = guest.locator('button.linklike:has-text("Forgot your PIN?")');
+    // without a mail server the page says to ask the commissioner instead
+    if (await link.count()) { await link.click(); await guest.waitForTimeout(400); }
+    else if (!(await guest.locator('text=Ask the commissioner').count())) errors.push('No help for a forgotten PIN');
+    await snap(guest, 'forgot-pin', false);
+    await refusal(guest, async () => {
+      await guest.goto(`${B}/reset-pin?token=nonsense`);
+      await guest.locator('input[type=password]').first().fill('4321');
+      await guest.locator('input[type=password]').nth(1).fill('4321');
+      await guest.click('button:has-text("Save PIN")');
+    }, /expired|invalid/i);
+    await guest.context().close();
   });
 
   // ---------------------------------------------------------- remaining screens

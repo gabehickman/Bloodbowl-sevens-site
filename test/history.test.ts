@@ -72,4 +72,27 @@ describe('play-by dates and league history', () => {
     expect(h.fallen).toEqual([expect.objectContaining({ teamId: team.Bob, name: bobP[1].name, matchId: m.id, opponent: 'Ana Orcs' })]);
     expect(h.fallen[0].position).toMatch(/Orc/);
   });
+
+  it('counts a knockout draw for the team that went through, and a league finished early has no champion', async () => {
+    const ko = (await ana.ok('POST', '/competitions', { name: 'Shoot-out Cup', format: 'knockout', rulesetId: HYBRID, settings: { requireConfirmation: false } })).id;
+    for (const c of [ana, bob]) await c.ok('POST', `/competitions/${ko}/join`, { teamId: team[c.name] });
+    await ana.ok('POST', `/competitions/${ko}/start`, { shuffle: false });
+    const [m] = (await ana.ok('GET', `/competitions/${ko}`)).matches;
+    const bobP = (await bob.team(team.Bob)).team.players.filter((p: { status: string; missNextGame: boolean }) => p.status === 'active' && !p.missNextGame);
+    const awaySide = m.away.id === team.Bob ? 'away' : 'home';
+    await ana.ok('POST', `/matches/${m.id}/report`, {
+      report: report({ [awaySide]: { players: { [bobP[0].id]: { injury: 'dead' } } } }, { knockoutWinner: awaySide }),
+    });
+    await ana.ok('POST', `/competitions/${ko}/next-round`);
+    const early = (await ana.ok('POST', '/competitions', { name: 'Abandoned', format: 'league', rulesetId: HYBRID })).id;
+    await ana.ok('POST', `/competitions/${early}/finish`);
+
+    const h = await bob.ok('GET', '/history');
+    expect(h.champions[0]).toMatchObject({ name: 'Abandoned', champion: null, finishedOn: null });
+    expect(h.champions[1]).toMatchObject({ name: 'Shoot-out Cup', champion: { id: team.Bob } });
+    const bobRec = h.teams.find((t: { id: number }) => t.id === team.Bob);
+    expect(bobRec).toMatchObject({ played: 3, won: 1, drawn: 1, lost: 1, titles: 1 });
+    expect(h.fallen).toHaveLength(2);
+    expect(h.fallen[0].name).toBe(bobP[0].name); // newest first
+  });
 });

@@ -143,7 +143,7 @@ describe('conceding a match', () => {
     const home = humans();
     home.dedicatedFans = 3;
     const away = humans();
-    const r = applyMatch(home, away, conceded({ home: { players: { [home.players[0].id]: { td: 1 } }, fansRoll: 2 } }), HYBRID, 1);
+    const r = applyMatch(home, away, conceded({ home: { players: { [home.players[0].id]: { td: 1 } }, fansRoll: 2, mistakesRoll: 6, mistakesLoss: 0 } }), HYBRID, 1);
     expect(r.home.players[0].sppEarned).toBe(0);
     expect(r.home.players[0].career.td).toBe(1); // the touchdown still happened
     expect(r.home.dedicatedFans).toBe(1);

@@ -115,8 +115,8 @@ describe('league flow', () => {
     const away: Team = m.awayTeam;
     const report = {
       fanAttendance: 6,
-      home: { players: { [home.players[0].id]: { td: 2, mvp: true } }, fansRoll: 6 },
-      away: { players: { [away.players[0].id]: { td: 1, injury: 'sh' }, [away.players[1].id]: { mvp: true } }, fansRoll: 1 },
+      home: { players: { [home.players[0].id]: { td: 2, mvp: true } }, fansRoll: 6, mistakesRoll: 6, mistakesLoss: 0 },
+      away: { players: { [away.players[0].id]: { td: 1, injury: 'sh' }, [away.players[1].id]: { mvp: true } }, fansRoll: 1, mistakesRoll: 6, mistakesLoss: 0 },
     };
     const sub = await bob.call('POST', `/matches/${matchId}/report`, { report });
     expect(sub.status).toBe(200);

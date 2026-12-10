@@ -368,6 +368,7 @@ export type TeamAction =
   | { type: 'sevens_secondary_player' }
   | { type: 'sevens_secondary_roll'; category: string }
   | { type: 'sevens_secondary_pick'; skill: string }
+  | { type: 'sevens_forfeit' }
   | { type: 'pro_offer'; playerId: string; keep: boolean }
   // misc
   | { type: 'edit_player'; playerId: string; name?: string; number?: number }
@@ -647,6 +648,18 @@ export function applyTeamAction(
       const p = findPlayer(t.secondaryPlayerId);
       const def = SKILLS.find((s) => s.name === action.skill)!;
       return { team, message: `Secondary route: ${gainSevensSkill(p, def, 'secondary', 'random')}` };
+    }
+    case 'sevens_forfeit': {
+      // Allowed only when no eligible player can take a skill by either route: the advancement is lost.
+      const t = token();
+      const usable = t.eligible.some((id) => {
+        const p = team.players.find((x) => x.id === id);
+        return p && p.status === 'active' && !atMaxAdvancements(p)
+          && (eligibleSkills(team, p, 'primary', { banned }).length > 0 || eligibleSkills(team, p, 'secondary', { banned }).length > 0);
+      });
+      if (usable) throw new RuleError('A player can still take this skill, so it cannot be given up.');
+      team.sevensTokens = team.sevensTokens!.slice(1);
+      return { team, message: 'No eligible player could take a skill: the advancement was lost.' };
     }
     case 'pro_offer': {
       const offer = team.proOffers?.find((o) => o.playerId === action.playerId);

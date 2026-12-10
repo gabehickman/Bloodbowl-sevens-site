@@ -5,11 +5,11 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   DESPERATE_MEASURES, KICKOFF_CORE, KICKOFF_SEVENS, PRAYERS_SEVENS, SEVENS_INDUCEMENTS, WEATHER,
-  applyGameNight, budgetErrors, budgets, emptyGameNight, gameCtv, journeymenNeeded, lookup, parseGameNight, rollUnique,
+  applyGameNight, budgetErrors, budgets, emptyGameNight, gameCtv, journeymanPosition, journeymenNeeded, lookup, parseGameNight, rollUnique,
   type Ctx, type GameNight, type GameNightAction,
 } from '../src/shared/gamenight.ts';
 import { buildNewTeam, teamValue, type NewTeamRequest } from '../src/shared/engine.ts';
-import { getRoster } from '../src/shared/rules.ts';
+import { ROSTERS, getRoster } from '../src/shared/rules.ts';
 import { PRESETS, type Ruleset } from '../src/shared/ruleset.ts';
 import type { Team } from '../src/shared/types.ts';
 import { Coach, HYBRID, TestServer, lineman, position, refused, report, teamBody, times } from './helpers.ts';
@@ -53,6 +53,20 @@ describe('tables', () => {
     expect(rollUnique(2, 8, dice(8, 3, 3, 5))).toEqual([3, 5]);
     expect(new Set(rollUnique(5, 8)).size).toBe(5);
     expect(rollUnique(0, 8)).toEqual([]);
+  });
+
+  it('notes the special prices and conditions, and every roster has Journeymen', () => {
+    const note = (id: string, roster: string) => SEVENS_INDUCEMENTS.find((i) => i.id === id)!.note?.(roster) ?? null;
+    expect(note('plague', 'chaos-chosen')).toMatch(/chose Nurgle/);
+    expect(note('plague', 'nurgle')).toBeNull();
+    expect(note('chef', 'halfling')).toMatch(/100,000/);
+    expect(note('chef', 'orc')).toBeNull();
+    expect(note('bribes', 'goblin')).toMatch(/50,000/);
+    expect(note('bribes', 'human')).toBeNull();
+    expect(lookup(WEATHER, 99).name).toBe('Sweltering Heat'); // out of range falls back to the first row
+    expect(journeymanPosition('no-such-team')).toBeNull();
+    for (const r of ROSTERS) expect(journeymanPosition(r.id), r.id).toBeTruthy();
+    expect(journeymanPosition('ogre')!.name).toMatch(/Gnoblar/);
   });
 
   it('prices the Sevens list per team', () => {
@@ -180,6 +194,9 @@ describe('the pre-game sequence', () => {
     expect(gn.home).toMatchObject({ ready: true, prayers: [7], measures: [] });
     expect(() => run(gn, { type: 'buy', side: 'home', buys: {} })).toThrow(/locked in/);
     expect(() => run(gn, { type: 'ready', side: 'home' })).toThrow(/Already/);
+    // a buy with nothing in it clears the list; an over-budget list cannot be locked in
+    expect(run(gn, { type: 'buy', side: 'away', buys: {} }).away.buys).toEqual({});
+    expect(() => run({ ...gn, away: { buys: { training: 6 } } }, { type: 'ready', side: 'away' })).toThrow(/available/);
     gn = run(gn, { type: 'ready', side: 'away' }, { rng: dice(8, 1, 1, 4, 2) });
     expect(gn.away).toMatchObject({ ready: true, prayers: [1, 4], measures: [2] });
   });
@@ -200,6 +217,7 @@ describe('the pre-game sequence', () => {
   it('reads a stored record, tolerating junk', () => {
     expect(parseGameNight(null)).toEqual(emptyGameNight());
     expect(parseGameNight('{nope')).toEqual(emptyGameNight());
+    expect(parseGameNight('{"kickoffs":[]}')).toEqual(emptyGameNight());
     expect(parseGameNight('{"home":{"fanFactor":3}}')).toEqual({ weather: undefined, kickoffs: [], home: { buys: {}, fanFactor: 3 }, away: { buys: {} } });
   });
 });
@@ -251,7 +269,7 @@ describe('game night through the site', () => {
     // Too much is refused
     refused(await bob.post(`/matches/${match}/report`, { report: report({ home: { inducementSpend: before + 5_000 } }) }), 400, 'cannot spend');
     refused(await bob.post(`/matches/${match}/report`, { report: report({ home: { inducementSpend: -5 } }) }), 400, 'invalid Treasury');
-    await bob.ok('POST', `/matches/${match}/report`, { report: report({ home: { inducementSpend: 50_000 } }) });
+    await bob.ok('POST', `/matches/${match}/report`, { report: report({ home: { inducementSpend: 50_000, mistakesRoll: 6, mistakesLoss: 0 } }) });
     refused(await bob.post(`/matches/${match}/gamenight`, { type: 'kickoff' }), 400, 'before the result');
     await cat.ok('POST', `/matches/${match}/confirm`);
     const t = await bob.team(rich);

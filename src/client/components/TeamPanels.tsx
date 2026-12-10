@@ -67,7 +67,13 @@ export function SevensPanel({ team, rules, act }: { team: Team; rules: Ruleset; 
   const eligible = t.eligible.map((id) => team.players.find((p) => p.id === id)).filter((p): p is Player => !!p && p.status === 'active');
   const player = team.players.find((p) => p.id === pid);
   const banned = rules.bannedSkills;
-  const primaryPool = player ? eligibleSkills(team, player, 'primary', { banned }) : [];
+  // The Primary route names three skills from one category, so only categories with three left count.
+  const trioPool = (p: Player) => {
+    const pool = eligibleSkills(team, p, 'primary', { banned });
+    return pool.filter((s) => pool.filter((x) => x.category === s.category).length >= 3);
+  };
+  const primaryPool = player ? trioPool(player) : [];
+  const primaryEligible = eligible.filter((p) => trioPool(p).length > 0);
   const firstCat = picks[0] ? primaryPool.find((s) => s.name === picks[0])?.category : undefined;
   const secPlayer = t.secondaryPlayerId ? team.players.find((p) => p.id === t.secondaryPlayerId) : undefined;
   const effectiveRoute = t.secondaryPlayerId ? 'secondary' : route;
@@ -83,7 +89,12 @@ export function SevensPanel({ team, rules, act }: { team: Team; rules: Ruleset; 
         <div className="btn-row">
           <button className="primary" onClick={() => setRoute('primary')} disabled={!eligible.length}><IconStar size={16} /> Primary route</button>
           <button onClick={() => setRoute('secondary')} disabled={!eligible.length}><IconDice size={16} /> Secondary route (random player)</button>
-          {!eligible.length && <span className="muted">No eligible players. The commissioner can grant a fresh advancement if needed.</span>}
+          {!eligible.some((p) => trioPool(p).length || eligibleSkills(team, p, 'secondary', { banned }).length) && (
+            <>
+              <span className="muted">No eligible player can take a skill (all were injured, or are at the limit).</span>
+              <button className="small" onClick={() => act({ type: 'sevens_forfeit' })}>Give up this advancement</button>
+            </>
+          )}
         </div>
       )}
       {effectiveRoute === 'primary' && (
@@ -94,8 +105,13 @@ export function SevensPanel({ team, rules, act }: { team: Team; rules: Ruleset; 
           </p>
           <select value={pid} onChange={(e) => { setPid(e.target.value); setPicks(['', '', '']); }}>
             <option value="">— player —</option>
-            {eligible.map((p) => <option key={p.id} value={p.id}>#{p.number} {p.name} ({pos(p).name}, primary {pos(p).primary.join('')})</option>)}
+            {primaryEligible.map((p) => <option key={p.id} value={p.id}>#{p.number} {p.name} ({pos(p).name}, primary {pos(p).primary.join('')})</option>)}
           </select>
+          {primaryEligible.length < eligible.length && (
+            <small className="muted">
+              Not listed (no Primary skills to name): {eligible.filter((p) => !primaryEligible.includes(p)).map((p) => `#${p.number} ${p.name}`).join(', ')}. They can still be picked by the Secondary route.
+            </small>
+          )}
           {player && ['Your pick', "Opponent's pick", 'Your second pick'].map((label, i) => (
             <div key={i} className="field" style={{ margin: 0 }}>
               <label>{label}</label>
