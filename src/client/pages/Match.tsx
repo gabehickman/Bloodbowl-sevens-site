@@ -1,0 +1,390 @@
+import { useMemo, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { api, ApiError } from '../api.ts';
+import { useAuth } from '../main.tsx';
+import { Errors, Loading, gp, roll, rollDice, useApi, useLeague } from '../util.tsx';
+import { getRoster } from '../../shared/rules.ts';
+import { POSTGAME, expensiveMistake, type LeagueSettings } from '../../shared/config.ts';
+import { activePlayers, type TeamValue } from '../../shared/engine.ts';
+import {
+  computeWinnings, injuryOptions, sideScore, sppFor, validateReport, type MatchReport, type PlayerLine, type SideReport,
+} from '../../shared/postgame.ts';
+import type { Team } from '../../shared/types.ts';
+import type { MatchSummary } from './Dashboard.tsx';
+
+interface MatchDetail extends MatchSummary {
+  report: MatchReport | null;
+  outcome: { score: [number, number]; cas: [number, number]; winner: number | null; summary: { home: string[]; away: string[] } } | null;
+  homeTeam: Team; awayTeam: Team; homeValue: TeamValue; awayValue: TeamValue;
+  requireConfirmation: boolean; canSubmit: boolean; canConfirm: boolean; canRevert: boolean;
+  competitionFormat: string | null;
+}
+
+type Side = 'home' | 'away';
+
+function emptySide(team: Team): SideReport {
+  const players: Record<string, PlayerLine> = {};
+  for (const p of activePlayers(team)) players[p.id] = { played: !p.missNextGame };
+  return { players, stalled: false, fansRoll: null, otherCas: 0, journeymen: 0 };
+}
+
+export function MatchPage() {
+  const { id } = useParams();
+  const { me } = useAuth();
+  const nav = useNavigate();
+  const league = useLeague();
+  const { data, error, reload } = useApi<MatchDetail>(`/matches/${id}`);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string; details?: string[] } | null>(null);
+  const [editing, setEditing] = useState(false);
+  if (!data || !league) return <Loading error={error} />;
+
+  const run = async (fn: () => Promise<unknown>, ok: string) => {
+    setMsg(null);
+    try { await fn(); setMsg({ ok: true, text: ok }); setEditing(false); reload(); }
+    catch (e) { const err = e as ApiError; setMsg({ ok: false, text: err.message, details: err.details as string[] | undefined }); }
+  };
+
+  const title = (
+    <div className="row between">
+      <div>
+        <h1 style={{ marginBottom: 0 }}>
+          <Link to={`/teams/${data.home?.id}`}>{data.home?.name}</Link> <span className="muted">vs</span> <Link to={`/teams/${data.away?.id}`}>{data.away?.name}</Link>
+        </h1>
+        <div className="muted">
+          {data.competitionName ? <Link to={`/competitions/${data.competitionId}`}>{data.competitionName}</Link> : 'Friendly'}
+          {data.round ? ` · Round ${data.round}` : ''} · {data.home?.coachName} vs {data.away?.coachName}
+          {' · '}TV {gp(data.homeValue.ctv)} vs {gp(data.awayValue.ctv)}
+        </div>
+      </div>
+      {data.status === 'confirmed' && data.score && <div className="score">{data.score[0]} – {data.score[1]}</div>}
+    </div>
+  );
+
+  const showForm = data.canSubmit && (data.status === 'scheduled' || (editing && data.status === 'submitted' && data.submittedBy === me?.id));
+
+  return (
+    <>
+      {title}
+      {msg && (
+        <div className={`alert ${msg.ok ? 'ok' : 'error'}`}>
+          {msg.text}
+          {msg.details && <ul>{msg.details.map((d, i) => <li key={i}>{d}</li>)}</ul>}
+        </div>
+      )}
+
+      {data.status === 'void' && <div className="alert">This fixture was voided.</div>}
+
+      {data.status === 'submitted' && data.report && (
+        <>
+          <div className="alert warn">
+            Result submitted — waiting for {data.submittedBy === me?.id ? 'your opponent' : 'you'} to confirm. Nothing changes on the rosters until it is confirmed.
+          </div>
+          <div className="row" style={{ marginBottom: '1rem' }}>
+            {data.canConfirm && <button className="primary" onClick={() => run(() => api.post(`/matches/${id}/confirm`), 'Result confirmed and applied to both rosters.')}>Confirm result</button>}
+            {data.canSubmit && <button onClick={() => run(() => api.post(`/matches/${id}/reject`), 'Report rejected — it can be entered again.')}>Reject / re-enter</button>}
+            {data.submittedBy === me?.id && !editing && <button onClick={() => setEditing(true)}>Edit my report</button>}
+          </div>
+          {!editing && <ReportView data={data} report={data.report} league={league} />}
+        </>
+      )}
+
+      {data.status === 'confirmed' && data.outcome && (
+        <>
+          <div className="grid cols-2">
+            {(['home', 'away'] as const).map((s) => (
+              <section className="panel" key={s}>
+                <h3>{s === 'home' ? data.home?.name : data.away?.name}</h3>
+                <ul style={{ margin: 0, paddingLeft: '1.1rem' }}>{data.outcome!.summary[s].map((l, i) => <li key={i}>{l}</li>)}</ul>
+              </section>
+            ))}
+          </div>
+          {data.report && <ReportView data={data} report={data.report} league={league} />}
+          {data.canRevert && (
+            <button className="danger" onClick={() => confirm('Revert this result? Both rosters go back to how they were before the match.') && run(() => api.post(`/matches/${id}/revert`), 'Result reverted.')}>
+              Revert result (commissioner)
+            </button>
+          )}
+        </>
+      )}
+
+      {showForm && (
+        <ReportForm data={data} league={league} initial={editing ? data.report : null}
+          onSubmit={(report, applyNow) => run(() => api.post(`/matches/${id}/report`, { report, applyNow }), 'Report submitted.')}
+          isAdmin={!!me?.is_admin} />
+      )}
+
+      {data.status === 'scheduled' && !data.canSubmit && <p className="muted">Waiting for one of the coaches to enter the result.</p>}
+
+      {data.status !== 'confirmed' && (me?.is_admin || (!data.competitionId && data.canSubmit)) ? (
+        <button className="small danger" style={{ marginTop: '1rem' }}
+          onClick={() => confirm('Remove this match?') && api.del(`/matches/${id}`).then(() => nav(-1))}>Remove match</button>
+      ) : null}
+    </>
+  );
+}
+
+function ReportView({ data, report, league }: { data: MatchDetail; report: MatchReport; league: LeagueSettings }) {
+  const injuryLabel = (c?: string) => injuryOptions({ ...league, advancementMode: 'spp' }).find((o) => o.code === c)?.label ?? '';
+  return (
+    <div className="grid cols-2">
+      {(['home', 'away'] as const).map((s) => {
+        const team = s === 'home' ? data.homeTeam : data.awayTeam;
+        const side = report[s];
+        const lines = Object.entries(side.players).filter(([, l]) => (l.td || l.cas || l.cmp || l.int || l.ttm || l.mvp || (l.injury && l.injury !== 'none')));
+        return (
+          <section className="panel" key={s}>
+            <h3>{team.name} — {sideScore(side)} TD</h3>
+            <table>
+              <thead><tr><th>Player</th><th className="c">TD</th><th className="c">CAS</th><th className="c">CMP</th><th className="c">INT</th><th className="c">MVP</th><th>Injury</th></tr></thead>
+              <tbody>
+                {lines.map(([pid, l]) => {
+                  const p = team.players.find((x) => x.id === pid);
+                  return (
+                    <tr key={pid}>
+                      <td>#{p?.number} {p?.name}</td>
+                      <td className="c">{l.td || ''}</td><td className="c">{l.cas || ''}</td><td className="c">{l.cmp || ''}</td><td className="c">{l.int || ''}</td>
+                      <td className="c">{l.mvp ? '★' : ''}</td><td>{l.injury && l.injury !== 'none' ? injuryLabel(l.injury) : ''}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+            <p className="muted" style={{ marginBottom: 0 }}>
+              Fan attendance {report.fanAttendance}{side.stalled ? ' · stalled' : ''}{side.fansRoll ? ` · fans roll ${side.fansRoll}` : ''}
+              {side.mistakesLabel ? ` · ${side.mistakesLabel}` : ''}{report.conceded === s ? ' · CONCEDED' : ''}
+            </p>
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
+function ReportForm({ data, league, initial, onSubmit, isAdmin }: {
+  data: MatchDetail; league: LeagueSettings; initial: MatchReport | null; isAdmin: boolean;
+  onSubmit: (r: MatchReport, applyNow: boolean) => void;
+}) {
+  const [report, setReport] = useState<MatchReport>(
+    () => initial ?? { fanAttendance: 0, conceded: null, knockoutWinner: null, home: emptySide(data.homeTeam), away: emptySide(data.awayTeam), notes: '' },
+  );
+  const [fanFactor, setFanFactor] = useState<Record<Side, number>>({ home: report.home.fanFactor ?? 0, away: report.away.fanFactor ?? 0 });
+  const [applyNow, setApplyNow] = useState(false);
+  const teams: Record<Side, Team> = { home: data.homeTeam, away: data.awayTeam };
+  const setSide = (s: Side, side: SideReport) => setReport((r) => ({ ...r, [s]: side }));
+  const options = injuryOptions(league);
+  const errors = useMemo(() => validateReport(data.homeTeam, data.awayTeam, report, league), [report, data, league]);
+  const score: [number, number] = [sideScore(report.home), sideScore(report.away)];
+  const winner: Side | null = report.conceded ? (report.conceded === 'home' ? 'away' : 'home') : score[0] > score[1] ? 'home' : score[1] > score[0] ? 'away' : null;
+
+  const setFF = (s: Side, v: number) => {
+    const next = { ...fanFactor, [s]: v };
+    setFanFactor(next);
+    setReport((r) => ({ ...r, fanAttendance: next.home + next.away, [s]: { ...r[s], fanFactor: v } }));
+  };
+
+  return (
+    <div className="stack">
+      <section className="panel">
+        <h2>1 · Fan attendance</h2>
+        <p className="muted" style={{ marginTop: 0 }}>Each team's Fan Factor = D6 + Dedicated Fans (rolled at kick-off). Fan attendance is the total, used for winnings.</p>
+        <div className="row">
+          {(['home', 'away'] as const).map((s) => (
+            <div key={s} className="field">
+              <label>{teams[s].name} (fans {teams[s].dedicatedFans})</label>
+              <div className="row" style={{ flexWrap: 'nowrap' }}>
+                <input className="num" type="number" min={0} value={fanFactor[s]} onChange={(e) => setFF(s, +e.target.value)} />
+                <button className="small" onClick={() => setFF(s, roll(6) + teams[s].dedicatedFans)}>🎲 roll</button>
+              </div>
+            </div>
+          ))}
+          <div className="field">
+            <label>Fan attendance</label>
+            <input className="num" type="number" min={0} value={report.fanAttendance} onChange={(e) => setReport({ ...report, fanAttendance: +e.target.value })} />
+          </div>
+        </div>
+      </section>
+
+      {(['home', 'away'] as const).map((s) => (
+        <SideForm key={s} team={teams[s]} side={report[s]} setSide={(v) => setSide(s, v)} league={league} options={options} title={`2${s === 'home' ? 'a' : 'b'} · ${teams[s].name}`} />
+      ))}
+
+      <section className="panel">
+        <h2>3 · Result & post-game</h2>
+        <div className="row" style={{ alignItems: 'flex-end' }}>
+          <div className="score">{score[0]} – {score[1]}</div>
+          <div className="field">
+            <label>Concession</label>
+            <select value={report.conceded ?? ''} onChange={(e) => setReport({ ...report, conceded: (e.target.value || null) as Side | null })}>
+              <option value="">No concession</option>
+              <option value="home">{teams.home.name} conceded</option>
+              <option value="away">{teams.away.name} conceded</option>
+            </select>
+          </div>
+          {data.competitionFormat === 'knockout' && score[0] === score[1] && !report.conceded && (
+            <div className="field">
+              <label>Knockout: who advanced? (extra time / shoot-out)</label>
+              <select value={report.knockoutWinner ?? ''} onChange={(e) => setReport({ ...report, knockoutWinner: (e.target.value || null) as Side | null })}>
+                <option value="">—</option>
+                <option value="home">{teams.home.name}</option>
+                <option value="away">{teams.away.name}</option>
+              </select>
+            </div>
+          )}
+        </div>
+        <div className="grid cols-2">
+          {(['home', 'away'] as const).map((s) => (
+            <PostGameSide key={s} s={s} team={teams[s]} report={report} setSide={(v) => setSide(s, v)} league={league}
+              result={winner === null ? 'D' : winner === s ? 'W' : 'L'} />
+          ))}
+        </div>
+        <div className="field" style={{ marginTop: '0.8rem' }}>
+          <label>Notes (weather, inducements, highlights…)</label>
+          <textarea rows={2} value={report.notes ?? ''} onChange={(e) => setReport({ ...report, notes: e.target.value })} />
+        </div>
+        <Errors list={errors} />
+        {isAdmin && (
+          <label className="row"><input type="checkbox" checked={applyNow} onChange={(e) => setApplyNow(e.target.checked)} /> Apply immediately (skip opponent confirmation)</label>
+        )}
+        <button className="primary" disabled={errors.length > 0} onClick={() => onSubmit(report, applyNow)}>Submit result</button>
+        <p className="muted" style={{ fontSize: '0.85rem' }}>
+          {data.requireConfirmation ? 'The other coach confirms the report before anything is applied to the rosters.' : 'This competition applies results immediately.'}
+        </p>
+      </section>
+    </div>
+  );
+}
+
+function SideForm({ team, side, setSide, league, options, title }: {
+  team: Team; side: SideReport; setSide: (s: SideReport) => void; league: LeagueSettings; options: ReturnType<typeof injuryOptions>; title: string;
+}) {
+  const roster = getRoster(team.rosterId)!;
+  const players = activePlayers(team).sort((a, b) => a.number - b.number);
+  const line = (pid: string) => side.players[pid] ?? {};
+  const set = (pid: string, patch: Partial<PlayerLine>) => {
+    let players2 = { ...side.players, [pid]: { ...line(pid), ...patch } };
+    if (patch.mvp) players2 = Object.fromEntries(Object.entries(players2).map(([k, v]) => [k, { ...v, mvp: k === pid }]));
+    setSide({ ...side, players: players2 });
+  };
+  const playing = players.filter((p) => line(p.id).played !== false && !p.missNextGame);
+  const randomMvp = () => {
+    if (!playing.length) return;
+    const pick = playing[Math.floor(Math.random() * playing.length)];
+    set(pick.id, { mvp: true });
+  };
+  const sppMode = league.advancementMode === 'spp';
+  const num = (pid: string, k: 'td' | 'cas' | 'cmp' | 'int' | 'ttm' | 'kills') => (
+    <input className="num" type="number" min={0} max={20} value={line(pid)[k] ?? 0}
+      onChange={(e) => set(pid, { [k]: Math.max(0, Math.trunc(+e.target.value || 0)) })} style={{ width: '3.2rem' }} />
+  );
+  return (
+    <section className="panel">
+      <div className="row between">
+        <h2 style={{ margin: 0 }}>{title}</h2>
+        <span className="score" style={{ fontSize: '1.6rem' }}>{sideScore(side)} TD</span>
+      </div>
+      <div className="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th className="c" title="Played">✓</th><th>Player</th><th className="c">TD</th><th className="c">CAS</th><th className="c" title="Casualties that were kills">Kill</th>
+              <th className="c">CMP</th><th className="c">INT</th><th className="c" title="Successful Throw Team-mate">TTM</th><th className="c">MVP</th><th>Injury</th>{sppMode && <th className="c">SPP</th>}
+            </tr>
+          </thead>
+          <tbody>
+            {players.map((p) => {
+              const l = line(p.id);
+              const mng = p.missNextGame;
+              const played = !mng && l.played !== false;
+              return (
+                <tr key={p.id} className={!played ? 'dim' : ''}>
+                  <td className="c">
+                    {mng ? <span className="badge red" title="Misses this game (injury)">MNG</span>
+                      : <input type="checkbox" checked={played} onChange={(e) => set(p.id, e.target.checked ? { played: true } : { played: false, td: 0, cas: 0, kills: 0, cmp: 0, int: 0, ttm: 0, mvp: false, injury: 'none' })} />}
+                  </td>
+                  <td>#{p.number} {p.name}<br /><small>{roster.positions.find((x) => x.id === p.positionId)?.name}</small></td>
+                  {played ? (
+                    <>
+                      <td className="c">{num(p.id, 'td')}</td><td className="c">{num(p.id, 'cas')}</td><td className="c">{num(p.id, 'kills')}</td>
+                      <td className="c">{num(p.id, 'cmp')}</td><td className="c">{num(p.id, 'int')}</td><td className="c">{num(p.id, 'ttm')}</td>
+                      <td className="c"><input type="radio" name={`mvp-${team.name}`} checked={!!l.mvp} onChange={() => set(p.id, { mvp: true })} /></td>
+                      <td>
+                        <select value={l.injury ?? 'none'} onChange={(e) => set(p.id, { injury: e.target.value as PlayerLine['injury'] })} style={{ minWidth: 120 }}>
+                          {options.map((o) => <option key={o.code} value={o.code} title={o.help}>{o.label}</option>)}
+                        </select>
+                      </td>
+                      {sppMode && <td className="c"><strong>{sppFor(l) || ''}</strong></td>}
+                    </>
+                  ) : <td colSpan={sppMode ? 9 : 8} className="muted">{mng ? 'Missing this game' : 'Did not play'}</td>}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      <div className="row" style={{ marginTop: '0.6rem' }}>
+        <button className="small" onClick={randomMvp}>🎲 Random MVP</button>
+        <label className="row" style={{ margin: 0 }}>Other casualties caused (crowd, fouls…) <input className="num" type="number" min={0} value={side.otherCas ?? 0} onChange={(e) => setSide({ ...side, otherCas: Math.max(0, +e.target.value) })} /></label>
+        <label className="row" style={{ margin: 0 }}>Journeymen used <input className="num" type="number" min={0} max={7} value={side.journeymen ?? 0} onChange={(e) => setSide({ ...side, journeymen: Math.max(0, +e.target.value) })} /></label>
+      </div>
+      {playing.length < 7 && <p className="muted" style={{ fontSize: '0.85rem' }}>Fewer than 7 players available: fill up with Journeymen (Lineman with Loner (5+)). Hire them permanently afterwards from the team page if you like.</p>}
+    </section>
+  );
+}
+
+function PostGameSide({ s, team, report, setSide, league, result }: {
+  s: Side; team: Team; report: MatchReport; setSide: (v: SideReport) => void; league: LeagueSettings; result: 'W' | 'D' | 'L';
+}) {
+  const side = report[s];
+  const winnings = computeWinnings(report, s);
+  const mistakesApply = league.expensiveMistakes && team.treasury >= POSTGAME.expensiveMistakesThreshold;
+  const fansChange =
+    side.fansRoll == null ? null
+      : result === 'W' && side.fansRoll >= team.dedicatedFans ? '+1'
+      : result === 'L' && side.fansRoll < team.dedicatedFans ? '−1' : 'no change';
+
+  const rollMistakes = () => {
+    const d6 = roll(6);
+    const res = expensiveMistake(team.treasury, d6);
+    let loss = 0;
+    let label: string = res;
+    if (res === 'Minor Incident') { const d3 = roll(3); loss = d3 * 10_000; label = `Minor Incident (D3=${d3})`; }
+    if (res === 'Major Incident') { loss = Math.floor(team.treasury / 2 / 5_000) * 5_000; }
+    if (res === 'Catastrophe') { const d = rollDice(2, 6); const keep = (d[0] + d[1]) * 10_000; loss = Math.max(0, team.treasury - keep); label = `Catastrophe (2D6=${d[0] + d[1]})`; }
+    setSide({ ...side, mistakesRoll: d6, mistakesLoss: loss, mistakesLabel: `${label}, rolled ${d6}` });
+  };
+
+  return (
+    <div className="card">
+      <div className="title">{team.name} <span className="badge">{result === 'W' ? 'Win' : result === 'L' ? 'Loss' : 'Draw'}</span></div>
+      <label className="row" style={{ margin: '0.4rem 0' }}>
+        <input type="checkbox" checked={!!side.stalled} onChange={(e) => setSide({ ...side, stalled: e.target.checked })} /> A player was caught Stalling (no +1 winnings)
+      </label>
+      <div className="row">
+        <span>Winnings: <strong className="money">{gp(winnings)}</strong></span>
+        <small className="muted">
+          {report.conceded === s ? 'conceded — no winnings' : report.conceded ? `(${report.fanAttendance} + ${sideScore(side)}) × 10k` : `(${report.fanAttendance}/2 + ${sideScore(side)} TD${side.stalled ? '' : ' + 1'}) × 10k`}
+        </small>
+      </div>
+      <div className="row" style={{ marginTop: '0.4rem' }}>
+        <span>Dedicated Fans ({team.dedicatedFans}) roll:</span>
+        <input className="num" type="number" min={1} max={6} value={side.fansRoll ?? ''} onChange={(e) => setSide({ ...side, fansRoll: e.target.value ? +e.target.value : null })} />
+        <button className="small" onClick={() => setSide({ ...side, fansRoll: roll(6) })}>🎲</button>
+        {fansChange && <span className="badge">{fansChange}</span>}
+        {result === 'D' && <small className="muted">draws don't change fans</small>}
+      </div>
+      {mistakesApply ? (
+        <div className="row" style={{ marginTop: '0.4rem' }}>
+          <span>Expensive Mistakes (treasury {gp(team.treasury)}):</span>
+          <button className="small" onClick={rollMistakes}>🎲 roll</button>
+          {side.mistakesLabel && <span className="badge red">{side.mistakesLabel}: −{gp(side.mistakesLoss ?? 0)}</span>}
+        </div>
+      ) : <p className="muted" style={{ fontSize: '0.85rem', margin: '0.4rem 0 0' }}>No Expensive Mistakes roll{league.expensiveMistakes ? ` (treasury under ${gp(POSTGAME.expensiveMistakesThreshold)})` : ' in this league'}.</p>}
+      <div className="row" style={{ marginTop: '0.4rem' }}>
+        <label className="row" style={{ margin: 0 }}>Override winnings (k)
+          <input className="num" type="number" min={0} value={side.winningsOverride != null ? side.winningsOverride / 1000 : ''} placeholder="auto"
+            onChange={(e) => setSide({ ...side, winningsOverride: e.target.value === '' ? null : +e.target.value * 1000 })} />
+        </label>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,549 @@
+import express, { type Request, type Response, type NextFunction } from 'express';
+import type { DB } from './db.ts';
+import {
+  clearFailures, createSession, hashPin, loginLocked, recordFailure, requireAdmin, requireCoach,
+  sessionMiddleware, setSessionCookie, validPin, verifyPin, COOKIE,
+} from './auth.ts';
+import type { Team } from '../shared/types.ts';
+import { RuleError, buildNewTeam, applyTeamAction, teamValue, type TeamAction, type NewTeamRequest } from '../shared/engine.ts';
+import { applyMatch, validateReport, type MatchReport } from '../shared/postgame.ts';
+import {
+  DEFAULT_SETTINGS, knockoutFirstRound, roundRobin, standings, type CompetitionFormat, type CompetitionSettings, type ResultRow,
+} from '../shared/competition.ts';
+import { getRoster } from '../shared/rules.ts';
+import { DEFAULT_LEAGUE_SETTINGS, type LeagueSettings } from '../shared/config.ts';
+
+interface TeamRow { id: number; coach_id: number; name: string; roster_id: string; status: string; data: string; created_at: string; updated_at: string; coach_name?: string }
+interface MatchRow {
+  id: number; competition_id: number | null; round: number | null; home_team_id: number; away_team_id: number; status: string;
+  report: string | null; outcome: string | null; submitted_by: number | null; confirmed_by: number | null; played_at: string | null; created_at: string;
+}
+interface CompRow { id: number; name: string; format: CompetitionFormat; status: string; settings: string; created_by: number; created_at: string }
+
+const wrap = (fn: (req: Request, res: Response) => unknown) => (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const r = fn(req, res);
+    if (r instanceof Promise) r.catch(next);
+  } catch (e) {
+    next(e);
+  }
+};
+
+export function createApp(db: DB) {
+  const app = express();
+  app.use(express.json({ limit: '1mb' }));
+  app.use(sessionMiddleware(db));
+  const api = express.Router();
+
+  // ---------- helpers ----------
+  const getSettings = (): LeagueSettings => {
+    const row = db.prepare(`SELECT value FROM settings WHERE key = 'league'`).get() as { value: string } | undefined;
+    return { ...DEFAULT_LEAGUE_SETTINGS, ...(row ? JSON.parse(row.value) : {}) };
+  };
+  const tx = <T>(fn: () => T): T => {
+    db.exec('BEGIN');
+    try {
+      const r = fn();
+      db.exec('COMMIT');
+      return r;
+    } catch (e) {
+      db.exec('ROLLBACK');
+      throw e;
+    }
+  };
+  const getTeamRow = (id: number) =>
+    db.prepare('SELECT t.*, c.name AS coach_name FROM teams t JOIN coaches c ON c.id = t.coach_id WHERE t.id = ?').get(id) as TeamRow | undefined;
+  const parseTeam = (row: TeamRow): Team => JSON.parse(row.data);
+  const saveTeam = (id: number, team: Team, status?: string) => {
+    db.prepare(`UPDATE teams SET data = ?, name = ?, status = COALESCE(?, status), updated_at = datetime('now') WHERE id = ?`)
+      .run(JSON.stringify(team), team.name, status ?? null, id);
+  };
+  const log = (teamId: number, coachId: number | null, kind: string, text: string) =>
+    db.prepare('INSERT INTO team_log (team_id, coach_id, kind, text) VALUES (?, ?, ?, ?)').run(teamId, coachId, kind, text);
+  const teamSummary = (row: TeamRow) => {
+    const t = parseTeam(row);
+    const v = teamValue(t);
+    return {
+      id: row.id, name: row.name, rosterId: row.roster_id, rosterName: getRoster(row.roster_id)?.name ?? row.roster_id,
+      coachId: row.coach_id, coachName: row.coach_name, status: row.status, tv: v.tv, ctv: v.ctv,
+      record: t.record, treasury: t.treasury, players: t.players.filter((p) => p.status === 'active').length,
+    };
+  };
+  const canEditTeam = (req: Request, row: TeamRow) => req.coach!.is_admin === 1 || row.coach_id === req.coach!.id;
+  const getMatch = (id: number) => db.prepare('SELECT * FROM matches WHERE id = ?').get(id) as MatchRow | undefined;
+  const matchSummary = (m: MatchRow) => {
+    const home = getTeamRow(m.home_team_id);
+    const away = getTeamRow(m.away_team_id);
+    const outcome = m.outcome ? JSON.parse(m.outcome) : null;
+    const comp = m.competition_id ? (db.prepare('SELECT id, name FROM competitions WHERE id = ?').get(m.competition_id) as { id: number; name: string }) : null;
+    return {
+      id: m.id, competitionId: m.competition_id, competitionName: comp?.name ?? null, round: m.round, status: m.status,
+      home: home ? { id: home.id, name: home.name, coachId: home.coach_id, coachName: home.coach_name, rosterId: home.roster_id } : null,
+      away: away ? { id: away.id, name: away.name, coachId: away.coach_id, coachName: away.coach_name, rosterId: away.roster_id } : null,
+      score: outcome ? outcome.score : null, winnerId: outcome ? outcome.winner : null, playedAt: m.played_at, submittedBy: m.submitted_by,
+    };
+  };
+  const compResults = (compId: number): ResultRow[] =>
+    (db.prepare(`SELECT * FROM matches WHERE competition_id = ? AND status = 'confirmed'`).all(compId) as unknown as MatchRow[]).map((m) => {
+      const o = JSON.parse(m.outcome!);
+      return { home: m.home_team_id, away: m.away_team_id, homeScore: o.score[0], awayScore: o.score[1], homeCas: o.cas[0], awayCas: o.cas[1], concededBy: o.concededBy ?? null };
+    });
+
+  // ---------- auth ----------
+  api.get('/auth/status', wrap((_req, res) => {
+    const coaches = (db.prepare('SELECT name FROM coaches ORDER BY name').all() as { name: string }[]).map((r) => r.name);
+    res.json({ coaches, needsInvite: !!process.env.INVITE_CODE, firstRun: coaches.length === 0, leagueName: getSettings().leagueName });
+  }));
+
+  api.get('/auth/me', (req, res) => { res.json({ coach: req.coach ?? null }); });
+
+  api.post('/auth/register', wrap((req, res) => {
+    const name = String(req.body.name ?? '').trim();
+    const { pin, invite } = req.body;
+    if (!name || name.length > 32) return res.status(400).json({ error: 'Choose a coach name (max 32 characters).' });
+    if (!validPin(pin)) return res.status(400).json({ error: 'PIN must be 4–8 digits.' });
+    if (process.env.INVITE_CODE && invite !== process.env.INVITE_CODE) return res.status(403).json({ error: 'Wrong invite code.' });
+    if (db.prepare('SELECT 1 FROM coaches WHERE name = ?').get(name)) return res.status(409).json({ error: 'That coach name is taken.' });
+    const count = (db.prepare('SELECT COUNT(*) AS n FROM coaches').get() as { n: number }).n;
+    const r = db.prepare('INSERT INTO coaches (name, pin_hash, is_admin) VALUES (?, ?, ?)').run(name, hashPin(pin), count === 0 ? 1 : 0);
+    const id = Number(r.lastInsertRowid);
+    setSessionCookie(res, createSession(db, id));
+    res.json({ coach: { id, name, is_admin: count === 0 ? 1 : 0 } });
+  }));
+
+  api.post('/auth/login', wrap((req, res) => {
+    const name = String(req.body.name ?? '').trim();
+    const pin = String(req.body.pin ?? '');
+    const wait = loginLocked(name);
+    if (wait) return res.status(429).json({ error: `Too many wrong PINs. Try again in ${Math.ceil(wait / 60)} min.` });
+    const row = db.prepare('SELECT id, name, pin_hash, is_admin FROM coaches WHERE name = ?').get(name) as
+      | { id: number; name: string; pin_hash: string; is_admin: number } | undefined;
+    if (!row || !verifyPin(pin, row.pin_hash)) {
+      recordFailure(name);
+      return res.status(401).json({ error: 'Wrong name or PIN.' });
+    }
+    clearFailures(name);
+    setSessionCookie(res, createSession(db, row.id));
+    res.json({ coach: { id: row.id, name: row.name, is_admin: row.is_admin } });
+  }));
+
+  api.post('/auth/logout', (req, res) => {
+    if (req.sessionToken) db.prepare('DELETE FROM sessions WHERE token = ?').run(req.sessionToken);
+    res.clearCookie(COOKIE);
+    res.json({ ok: true });
+  });
+
+  api.post('/auth/pin', requireCoach, wrap((req, res) => {
+    const { oldPin, newPin } = req.body;
+    const row = db.prepare('SELECT pin_hash FROM coaches WHERE id = ?').get(req.coach!.id) as { pin_hash: string };
+    if (!verifyPin(String(oldPin ?? ''), row.pin_hash)) return res.status(401).json({ error: 'Current PIN is wrong.' });
+    if (!validPin(newPin)) return res.status(400).json({ error: 'PIN must be 4–8 digits.' });
+    db.prepare('UPDATE coaches SET pin_hash = ? WHERE id = ?').run(hashPin(newPin), req.coach!.id);
+    res.json({ ok: true });
+  }));
+
+  // everything below needs a logged-in coach
+  api.use(requireCoach);
+
+  // ---------- league settings ----------
+  api.get('/settings', (_req, res) => { res.json(getSettings()); });
+  api.put('/settings', requireAdmin, wrap((req, res) => {
+    const cur = getSettings();
+    const b = req.body ?? {};
+    const next: LeagueSettings = {
+      advancementMode: b.advancementMode === 'sevens' ? 'sevens' : b.advancementMode === 'spp' ? 'spp' : cur.advancementMode,
+      allowFiring: typeof b.allowFiring === 'boolean' ? b.allowFiring : cur.allowFiring,
+      expensiveMistakes: typeof b.expensiveMistakes === 'boolean' ? b.expensiveMistakes : cur.expensiveMistakes,
+      proTeamOffers: typeof b.proTeamOffers === 'boolean' ? b.proTeamOffers : cur.proTeamOffers,
+      leagueName: typeof b.leagueName === 'string' && b.leagueName.trim() ? b.leagueName.trim().slice(0, 60) : cur.leagueName,
+    };
+    db.prepare(`INSERT INTO settings (key, value) VALUES ('league', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(JSON.stringify(next));
+    res.json(next);
+  }));
+
+  // ---------- dashboard ----------
+  api.get('/dashboard', wrap((req, res) => {
+    const myTeams = (db.prepare(`SELECT t.*, c.name AS coach_name FROM teams t JOIN coaches c ON c.id = t.coach_id
+      WHERE t.coach_id = ? AND t.status != 'retired' ORDER BY t.updated_at DESC`).all(req.coach!.id) as unknown as TeamRow[]).map(teamSummary);
+    const ids = myTeams.map((t) => t.id);
+    const mine = ids.length
+      ? (db.prepare(`SELECT * FROM matches WHERE status IN ('scheduled','submitted') AND (home_team_id IN (${ids.join(',')}) OR away_team_id IN (${ids.join(',')})) ORDER BY round, id`).all() as unknown as MatchRow[]).map(matchSummary)
+      : [];
+    const recent = (db.prepare(`SELECT * FROM matches WHERE status = 'confirmed' ORDER BY played_at DESC, id DESC LIMIT 10`).all() as unknown as MatchRow[]).map(matchSummary);
+    const competitions = (db.prepare(`SELECT id, name, format, status FROM competitions WHERE status != 'finished' ORDER BY id DESC`).all());
+    res.json({ myTeams, myMatches: mine, recent, competitions });
+  }));
+
+  // ---------- teams ----------
+  api.get('/teams', wrap((_req, res) => {
+    const rows = db.prepare(`SELECT t.*, c.name AS coach_name FROM teams t JOIN coaches c ON c.id = t.coach_id ORDER BY t.status = 'retired', t.name`).all() as unknown as TeamRow[];
+    res.json(rows.map(teamSummary));
+  }));
+
+  api.post('/teams', wrap((req, res) => {
+    const body = req.body as NewTeamRequest;
+    const team = buildNewTeam(body); // throws RuleError with details
+    const r = db.prepare('INSERT INTO teams (coach_id, name, roster_id, status, data) VALUES (?, ?, ?, ?, ?)')
+      .run(req.coach!.id, team.name, team.rosterId, 'active', JSON.stringify(team));
+    const id = Number(r.lastInsertRowid);
+    log(id, req.coach!.id, 'create', `Team founded with ${team.players.length} players. TV ${teamValue(team).tv / 1000}k, treasury ${team.treasury / 1000}k.`);
+    res.json({ id });
+  }));
+
+  api.get('/teams/:id', wrap((req, res) => {
+    const row = getTeamRow(Number(req.params.id));
+    if (!row) return res.status(404).json({ error: 'Team not found.' });
+    const team = parseTeam(row);
+    const logRows = db.prepare('SELECT kind, text, at FROM team_log WHERE team_id = ? ORDER BY id DESC LIMIT 200').all(row.id);
+    const matches = (db.prepare('SELECT * FROM matches WHERE home_team_id = ? OR away_team_id = ? ORDER BY id DESC').all(row.id, row.id) as unknown as MatchRow[]).map(matchSummary);
+    const comps = db.prepare(`SELECT c.id, c.name, c.status FROM competition_teams ct JOIN competitions c ON c.id = ct.competition_id WHERE ct.team_id = ?`).all(row.id);
+    res.json({ summary: teamSummary(row), team, value: teamValue(team), log: logRows, matches, competitions: comps, canEdit: canEditTeam(req, row) });
+  }));
+
+  api.post('/teams/:id/action', wrap((req, res) => {
+    const row = getTeamRow(Number(req.params.id));
+    if (!row) return res.status(404).json({ error: 'Team not found.' });
+    if (!canEditTeam(req, row)) return res.status(403).json({ error: 'Not your team.' });
+    if (row.status === 'retired') return res.status(400).json({ error: 'This team is retired.' });
+    const action = req.body as TeamAction;
+    if (action.type === 'adjust' && !req.coach!.is_admin) return res.status(403).json({ error: 'Commissioner only.' });
+    if (action.type === 'retire_team') {
+      tx(() => {
+        db.prepare(`UPDATE teams SET status = 'retired', updated_at = datetime('now') WHERE id = ?`).run(row.id);
+        db.prepare(`DELETE FROM competition_teams WHERE team_id = ? AND competition_id IN (SELECT id FROM competitions WHERE status = 'signup')`).run(row.id);
+        log(row.id, req.coach!.id, 'retire', 'Team retired.');
+      });
+      return res.json({ ok: true });
+    }
+    const pending = db.prepare(`SELECT COUNT(*) AS n FROM matches WHERE status = 'submitted' AND (home_team_id = ? OR away_team_id = ?)`).get(row.id, row.id) as { n: number };
+    if (pending.n > 0 && action.type !== 'rename_player' && action.type !== 'notes') {
+      return res.status(409).json({ error: 'A match report for this team is awaiting confirmation. Confirm or reject it before changing the roster.' });
+    }
+    const { team, message } = applyTeamAction(parseTeam(row), action, getSettings());
+    tx(() => {
+      saveTeam(row.id, team);
+      if (message) log(row.id, req.coach!.id, action.type, message);
+    });
+    res.json({ team, value: teamValue(team), message });
+  }));
+
+  // ---------- competitions ----------
+  api.get('/competitions', wrap((_req, res) => {
+    const rows = db.prepare('SELECT * FROM competitions ORDER BY status = \'finished\', id DESC').all() as unknown as CompRow[];
+    res.json(rows.map((c) => ({
+      id: c.id, name: c.name, format: c.format, status: c.status, settings: JSON.parse(c.settings),
+      teams: (db.prepare('SELECT COUNT(*) AS n FROM competition_teams WHERE competition_id = ?').get(c.id) as { n: number }).n,
+    })));
+  }));
+
+  api.post('/competitions', requireAdmin, wrap((req, res) => {
+    const name = String(req.body.name ?? '').trim();
+    const format = req.body.format as CompetitionFormat;
+    if (!name) return res.status(400).json({ error: 'Name required.' });
+    if (!['league', 'knockout', 'open'].includes(format)) return res.status(400).json({ error: 'Unknown format.' });
+    const settings: CompetitionSettings = { ...DEFAULT_SETTINGS, ...(req.body.settings ?? {}) };
+    const r = db.prepare('INSERT INTO competitions (name, format, settings, created_by) VALUES (?, ?, ?, ?)').run(name, format, JSON.stringify(settings), req.coach!.id);
+    res.json({ id: Number(r.lastInsertRowid) });
+  }));
+
+  const getComp = (id: number) => db.prepare('SELECT * FROM competitions WHERE id = ?').get(id) as CompRow | undefined;
+
+  api.get('/competitions/:id', wrap((req, res) => {
+    const c = getComp(Number(req.params.id));
+    if (!c) return res.status(404).json({ error: 'Competition not found.' });
+    const settings = JSON.parse(c.settings) as CompetitionSettings;
+    const teamRows = db.prepare(`SELECT t.*, cc.name AS coach_name FROM competition_teams ct JOIN teams t ON t.id = ct.team_id JOIN coaches cc ON cc.id = t.coach_id WHERE ct.competition_id = ? ORDER BY ct.joined_at`).all(c.id) as unknown as TeamRow[];
+    const teams = teamRows.map(teamSummary);
+    const matches = (db.prepare('SELECT * FROM matches WHERE competition_id = ? ORDER BY round, id').all(c.id) as unknown as MatchRow[]).map(matchSummary);
+    const table = standings(teams.map((t) => t.id), compResults(c.id), settings.points);
+    res.json({ id: c.id, name: c.name, format: c.format, status: c.status, settings, teams, matches, standings: table });
+  }));
+
+  api.put('/competitions/:id', requireAdmin, wrap((req, res) => {
+    const c = getComp(Number(req.params.id));
+    if (!c) return res.status(404).json({ error: 'Competition not found.' });
+    const settings = { ...JSON.parse(c.settings), ...(req.body.settings ?? {}) };
+    const name = String(req.body.name ?? c.name).trim() || c.name;
+    db.prepare('UPDATE competitions SET name = ?, settings = ? WHERE id = ?').run(name, JSON.stringify(settings), c.id);
+    res.json({ ok: true });
+  }));
+
+  api.delete('/competitions/:id', requireAdmin, wrap((req, res) => {
+    const c = getComp(Number(req.params.id));
+    if (!c) return res.status(404).json({ error: 'Competition not found.' });
+    const played = db.prepare(`SELECT COUNT(*) AS n FROM matches WHERE competition_id = ? AND status = 'confirmed'`).get(c.id) as { n: number };
+    if (played.n > 0) return res.status(400).json({ error: 'Matches have been played; finish the competition instead.' });
+    db.prepare('DELETE FROM competitions WHERE id = ?').run(c.id);
+    res.json({ ok: true });
+  }));
+
+  api.post('/competitions/:id/join', wrap((req, res) => {
+    const c = getComp(Number(req.params.id));
+    if (!c) return res.status(404).json({ error: 'Competition not found.' });
+    const settings = JSON.parse(c.settings) as CompetitionSettings;
+    const row = getTeamRow(Number(req.body.teamId));
+    if (!row) return res.status(404).json({ error: 'Team not found.' });
+    if (!canEditTeam(req, row)) return res.status(403).json({ error: 'Not your team.' });
+    if (row.status !== 'active') return res.status(400).json({ error: 'Only active teams can join.' });
+    if (c.status !== 'signup' && c.format !== 'open') return res.status(400).json({ error: 'Sign-ups are closed.' });
+    if (c.status === 'finished') return res.status(400).json({ error: 'Competition is finished.' });
+    const current = db.prepare('SELECT t.coach_id, t.id FROM competition_teams ct JOIN teams t ON t.id = ct.team_id WHERE ct.competition_id = ?').all(c.id) as { coach_id: number; id: number }[];
+    if (current.some((t) => t.id === row.id)) return res.status(400).json({ error: 'Already joined.' });
+    if (settings.maxTeams && current.length >= settings.maxTeams) return res.status(400).json({ error: 'Competition is full.' });
+    if (settings.oneTeamPerCoach && current.some((t) => t.coach_id === row.coach_id)) return res.status(400).json({ error: 'You already have a team in this competition.' });
+    if (settings.allowedRosters.length && !settings.allowedRosters.includes(row.roster_id)) return res.status(400).json({ error: 'That team type is not allowed in this competition.' });
+    const v = teamValue(parseTeam(row));
+    if (settings.maxTeamValue && v.tv > settings.maxTeamValue) return res.status(400).json({ error: `Team Value ${v.tv / 1000}k exceeds the cap of ${settings.maxTeamValue / 1000}k.` });
+    db.prepare('INSERT INTO competition_teams (competition_id, team_id) VALUES (?, ?)').run(c.id, row.id);
+    log(row.id, req.coach!.id, 'join', `Joined competition "${c.name}".`);
+    res.json({ ok: true });
+  }));
+
+  api.post('/competitions/:id/leave', wrap((req, res) => {
+    const c = getComp(Number(req.params.id));
+    const row = getTeamRow(Number(req.body.teamId));
+    if (!c || !row) return res.status(404).json({ error: 'Not found.' });
+    if (!canEditTeam(req, row)) return res.status(403).json({ error: 'Not your team.' });
+    if (c.status !== 'signup' && !req.coach!.is_admin) return res.status(400).json({ error: 'The competition has started; ask the commissioner.' });
+    db.prepare('DELETE FROM competition_teams WHERE competition_id = ? AND team_id = ?').run(c.id, row.id);
+    db.prepare(`DELETE FROM matches WHERE competition_id = ? AND status = 'scheduled' AND (home_team_id = ? OR away_team_id = ?)`).run(c.id, row.id, row.id);
+    res.json({ ok: true });
+  }));
+
+  api.post('/competitions/:id/start', requireAdmin, wrap((req, res) => {
+    const c = getComp(Number(req.params.id));
+    if (!c) return res.status(404).json({ error: 'Competition not found.' });
+    if (c.status !== 'signup') return res.status(400).json({ error: 'Already started.' });
+    const settings = JSON.parse(c.settings) as CompetitionSettings;
+    let ids = (db.prepare('SELECT team_id FROM competition_teams WHERE competition_id = ? ORDER BY joined_at').all(c.id) as { team_id: number }[]).map((r) => r.team_id);
+    if (c.format !== 'open' && ids.length < 2) return res.status(400).json({ error: 'Need at least 2 teams.' });
+    if (req.body.shuffle !== false) ids = ids.map((v) => [Math.random(), v] as const).sort((a, b) => a[0] - b[0]).map((x) => x[1]);
+    tx(() => {
+      const ins = db.prepare('INSERT INTO matches (competition_id, round, home_team_id, away_team_id) VALUES (?, ?, ?, ?)');
+      if (c.format === 'league') for (const f of roundRobin(ids, settings.rounds)) ins.run(c.id, f.round, f.home, f.away);
+      if (c.format === 'knockout') for (const f of knockoutFirstRound(ids).fixtures) ins.run(c.id, 1, f.home, f.away);
+      db.prepare(`UPDATE competitions SET status = 'active' WHERE id = ?`).run(c.id);
+    });
+    res.json({ ok: true });
+  }));
+
+  api.post('/competitions/:id/next-round', requireAdmin, wrap((req, res) => {
+    const c = getComp(Number(req.params.id));
+    if (!c || c.format !== 'knockout') return res.status(400).json({ error: 'Knockout competitions only.' });
+    const all = db.prepare(`SELECT * FROM matches WHERE competition_id = ? AND status != 'void' ORDER BY round, id`).all(c.id) as unknown as MatchRow[];
+    const last = Math.max(0, ...all.map((m) => m.round ?? 0));
+    const current = all.filter((m) => m.round === last);
+    if (current.some((m) => m.status !== 'confirmed')) return res.status(400).json({ error: 'Finish all matches of this round first.' });
+    const winners: number[] = [];
+    if (last === 1) {
+      const ids = (db.prepare('SELECT team_id FROM competition_teams WHERE competition_id = ?').all(c.id) as { team_id: number }[]).map((r) => r.team_id);
+      const inRound = new Set(current.flatMap((m) => [m.home_team_id, m.away_team_id]));
+      winners.push(...ids.filter((id) => !inRound.has(id))); // byes
+    }
+    for (const m of current) {
+      const o = JSON.parse(m.outcome!);
+      const w = o.winner as number | null;
+      if (!w) return res.status(400).json({ error: `Match #${m.id} was a draw — the commissioner must set the winner (e.g. after a penalty shoot-out) before advancing.` });
+      winners.push(w);
+    }
+    if (winners.length < 2) {
+      db.prepare(`UPDATE competitions SET status = 'finished' WHERE id = ?`).run(c.id);
+      return res.json({ ok: true, champion: winners[0] ?? null });
+    }
+    const ins = db.prepare('INSERT INTO matches (competition_id, round, home_team_id, away_team_id) VALUES (?, ?, ?, ?)');
+    tx(() => { for (let i = 0; i + 1 < winners.length; i += 2) ins.run(c.id, last + 1, winners[i], winners[i + 1]); });
+    res.json({ ok: true });
+  }));
+
+  api.post('/competitions/:id/finish', requireAdmin, wrap((req, res) => {
+    const c = getComp(Number(req.params.id));
+    if (!c) return res.status(404).json({ error: 'Competition not found.' });
+    db.prepare(`UPDATE competitions SET status = 'finished' WHERE id = ?`).run(c.id);
+    db.prepare(`UPDATE matches SET status = 'void' WHERE competition_id = ? AND status = 'scheduled'`).run(c.id);
+    res.json({ ok: true });
+  }));
+
+  // ---------- matches ----------
+  api.post('/matches', wrap((req, res) => {
+    // Friendly or open-competition match
+    const home = getTeamRow(Number(req.body.homeTeamId));
+    const away = getTeamRow(Number(req.body.awayTeamId));
+    if (!home || !away) return res.status(404).json({ error: 'Team not found.' });
+    if (home.id === away.id) return res.status(400).json({ error: 'A team cannot play itself.' });
+    if (!canEditTeam(req, home) && !canEditTeam(req, away)) return res.status(403).json({ error: 'One of the teams must be yours.' });
+    if (home.status !== 'active' || away.status !== 'active') return res.status(400).json({ error: 'Both teams must be active.' });
+    let compId: number | null = null;
+    if (req.body.competitionId) {
+      const c = getComp(Number(req.body.competitionId));
+      if (!c) return res.status(404).json({ error: 'Competition not found.' });
+      if (c.format !== 'open' || c.status === 'finished') return res.status(400).json({ error: 'Matches can only be added to open competitions that are running.' });
+      const members = new Set((db.prepare('SELECT team_id FROM competition_teams WHERE competition_id = ?').all(c.id) as { team_id: number }[]).map((r) => r.team_id));
+      if (!members.has(home.id) || !members.has(away.id)) return res.status(400).json({ error: 'Both teams must be in the competition.' });
+      if (c.status === 'signup') db.prepare(`UPDATE competitions SET status = 'active' WHERE id = ?`).run(c.id);
+      compId = c.id;
+    }
+    const r = db.prepare('INSERT INTO matches (competition_id, home_team_id, away_team_id) VALUES (?, ?, ?)').run(compId, home.id, away.id);
+    res.json({ id: Number(r.lastInsertRowid) });
+  }));
+
+  api.get('/matches/:id', wrap((req, res) => {
+    const m = getMatch(Number(req.params.id));
+    if (!m) return res.status(404).json({ error: 'Match not found.' });
+    const home = getTeamRow(m.home_team_id)!;
+    const away = getTeamRow(m.away_team_id)!;
+    const outcome = m.outcome ? JSON.parse(m.outcome) : null;
+    const comp = m.competition_id ? getComp(m.competition_id) : null;
+    res.json({
+      ...matchSummary(m),
+      report: m.report ? JSON.parse(m.report) : null,
+      outcome: outcome ? { ...outcome, before: undefined, after: undefined } : null,
+      homeTeam: parseTeam(home), awayTeam: parseTeam(away),
+      homeValue: teamValue(parseTeam(home)), awayValue: teamValue(parseTeam(away)),
+      requireConfirmation: comp ? (JSON.parse(comp.settings) as CompetitionSettings).requireConfirmation : true,
+      competitionFormat: comp?.format ?? null,
+      canSubmit: canEditTeam(req, home) || canEditTeam(req, away),
+      canConfirm: m.status === 'submitted' && (req.coach!.is_admin === 1 || ((canEditTeam(req, home) || canEditTeam(req, away)) && m.submitted_by !== req.coach!.id)),
+      canRevert: m.status === 'confirmed' && req.coach!.is_admin === 1,
+    });
+  }));
+
+  const applyConfirmed = (m: MatchRow, report: MatchReport, coachId: number) => {
+    const homeRow = getTeamRow(m.home_team_id)!;
+    const awayRow = getTeamRow(m.away_team_id)!;
+    const before = { home: homeRow.data, away: awayRow.data };
+    const result = applyMatch(parseTeam(homeRow), parseTeam(awayRow), report, getSettings(), m.id);
+    const after = { home: JSON.stringify(result.home), away: JSON.stringify(result.away) };
+    const winner = result.winner === 'home' ? homeRow.id : result.winner === 'away' ? awayRow.id : (report.knockoutWinner === 'home' ? homeRow.id : report.knockoutWinner === 'away' ? awayRow.id : null);
+    const outcome = {
+      score: result.score, cas: result.cas, winner, concededBy: report.conceded === 'home' ? homeRow.id : report.conceded === 'away' ? awayRow.id : null,
+      summary: { home: result.homeLog, away: result.awayLog }, before, after,
+    };
+    db.prepare(`UPDATE teams SET data = ?, updated_at = datetime('now') WHERE id = ?`).run(after.home, homeRow.id);
+    db.prepare(`UPDATE teams SET data = ?, updated_at = datetime('now') WHERE id = ?`).run(after.away, awayRow.id);
+    db.prepare(`UPDATE matches SET status = 'confirmed', outcome = ?, confirmed_by = ?, played_at = COALESCE(played_at, datetime('now')) WHERE id = ?`).run(JSON.stringify(outcome), coachId, m.id);
+    const line = `${homeRow.name} ${result.score[0]} – ${result.score[1]} ${awayRow.name}`;
+    log(homeRow.id, coachId, 'match', `Match #${m.id}: ${line}. ${result.homeLog.join(' ')}`);
+    log(awayRow.id, coachId, 'match', `Match #${m.id}: ${line}. ${result.awayLog.join(' ')}`);
+  };
+
+  api.post('/matches/:id/report', wrap((req, res) => {
+    const m = getMatch(Number(req.params.id));
+    if (!m) return res.status(404).json({ error: 'Match not found.' });
+    if (m.status !== 'scheduled' && !(m.status === 'submitted' && m.submitted_by === req.coach!.id)) {
+      return res.status(400).json({ error: m.status === 'submitted' ? 'A report is already awaiting confirmation.' : `Match is ${m.status}.` });
+    }
+    const homeRow = getTeamRow(m.home_team_id)!;
+    const awayRow = getTeamRow(m.away_team_id)!;
+    if (!canEditTeam(req, homeRow) && !canEditTeam(req, awayRow)) return res.status(403).json({ error: 'Only the two coaches (or the commissioner) can enter results.' });
+    const report = req.body.report as MatchReport;
+    const errors = validateReport(parseTeam(homeRow), parseTeam(awayRow), report, getSettings());
+    if (errors.length) return res.status(400).json({ error: 'The match report has problems.', details: errors });
+    const comp = m.competition_id ? getComp(m.competition_id) : null;
+    const needConfirm = comp ? (JSON.parse(comp.settings) as CompetitionSettings).requireConfirmation : true;
+    const bothMine = homeRow.coach_id === req.coach!.id && awayRow.coach_id === req.coach!.id;
+    tx(() => {
+      db.prepare(`UPDATE matches SET report = ?, status = 'submitted', submitted_by = ?, played_at = datetime('now') WHERE id = ?`).run(JSON.stringify(report), req.coach!.id, m.id);
+      if (!needConfirm || bothMine || req.body.applyNow === true && req.coach!.is_admin) {
+        applyConfirmed({ ...m, status: 'submitted' }, report, req.coach!.id);
+      }
+    });
+    res.json({ ok: true, status: getMatch(m.id)!.status });
+  }));
+
+  api.post('/matches/:id/confirm', wrap((req, res) => {
+    const m = getMatch(Number(req.params.id));
+    if (!m || m.status !== 'submitted') return res.status(400).json({ error: 'Nothing to confirm.' });
+    const homeRow = getTeamRow(m.home_team_id)!;
+    const awayRow = getTeamRow(m.away_team_id)!;
+    const involved = canEditTeam(req, homeRow) || canEditTeam(req, awayRow);
+    if (!req.coach!.is_admin && (!involved || m.submitted_by === req.coach!.id)) return res.status(403).json({ error: 'The opposing coach (or the commissioner) must confirm.' });
+    const report = JSON.parse(m.report!) as MatchReport;
+    const errors = validateReport(parseTeam(homeRow), parseTeam(awayRow), report, getSettings());
+    if (errors.length) return res.status(400).json({ error: 'The report no longer matches the rosters.', details: errors });
+    tx(() => applyConfirmed(m, report, req.coach!.id));
+    res.json({ ok: true });
+  }));
+
+  api.post('/matches/:id/reject', wrap((req, res) => {
+    const m = getMatch(Number(req.params.id));
+    if (!m || m.status !== 'submitted') return res.status(400).json({ error: 'Nothing to reject.' });
+    const homeRow = getTeamRow(m.home_team_id)!;
+    const awayRow = getTeamRow(m.away_team_id)!;
+    if (!canEditTeam(req, homeRow) && !canEditTeam(req, awayRow)) return res.status(403).json({ error: 'Not your match.' });
+    db.prepare(`UPDATE matches SET status = 'scheduled', submitted_by = NULL WHERE id = ?`).run(m.id);
+    res.json({ ok: true });
+  }));
+
+  api.post('/matches/:id/revert', requireAdmin, wrap((req, res) => {
+    const m = getMatch(Number(req.params.id));
+    if (!m || m.status !== 'confirmed') return res.status(400).json({ error: 'Only confirmed matches can be reverted.' });
+    const o = JSON.parse(m.outcome!);
+    const homeRow = getTeamRow(m.home_team_id)!;
+    const awayRow = getTeamRow(m.away_team_id)!;
+    if (homeRow.data !== o.after.home || awayRow.data !== o.after.away) {
+      return res.status(409).json({ error: 'One of the teams has changed since this result was applied (advancements, hires or later matches). Undo those first, or adjust the team manually.' });
+    }
+    tx(() => {
+      db.prepare('UPDATE teams SET data = ? WHERE id = ?').run(o.before.home, homeRow.id);
+      db.prepare('UPDATE teams SET data = ? WHERE id = ?').run(o.before.away, awayRow.id);
+      db.prepare(`UPDATE matches SET status = 'submitted', outcome = NULL, confirmed_by = NULL WHERE id = ?`).run(m.id);
+      log(homeRow.id, req.coach!.id, 'revert', `Result of match #${m.id} reverted by the commissioner.`);
+      log(awayRow.id, req.coach!.id, 'revert', `Result of match #${m.id} reverted by the commissioner.`);
+    });
+    res.json({ ok: true });
+  }));
+
+  api.delete('/matches/:id', wrap((req, res) => {
+    const m = getMatch(Number(req.params.id));
+    if (!m) return res.status(404).json({ error: 'Match not found.' });
+    if (m.status === 'confirmed') return res.status(400).json({ error: 'Revert the result first.' });
+    const homeRow = getTeamRow(m.home_team_id)!;
+    const awayRow = getTeamRow(m.away_team_id)!;
+    const mine = canEditTeam(req, homeRow) || canEditTeam(req, awayRow);
+    if (!req.coach!.is_admin && !(mine && !m.competition_id)) return res.status(403).json({ error: 'Only the commissioner can remove competition fixtures.' });
+    if (m.competition_id && m.round != null) db.prepare(`UPDATE matches SET status = 'void' WHERE id = ?`).run(m.id);
+    else db.prepare('DELETE FROM matches WHERE id = ?').run(m.id);
+    res.json({ ok: true });
+  }));
+
+  // ---------- admin ----------
+  api.get('/admin/coaches', requireAdmin, wrap((_req, res) => {
+    res.json(db.prepare(`SELECT c.id, c.name, c.is_admin, c.created_at, (SELECT COUNT(*) FROM teams t WHERE t.coach_id = c.id) AS teams FROM coaches c ORDER BY c.name`).all());
+  }));
+  api.post('/admin/coaches/:id/pin', requireAdmin, wrap((req, res) => {
+    if (!validPin(req.body.pin)) return res.status(400).json({ error: 'PIN must be 4–8 digits.' });
+    db.prepare('UPDATE coaches SET pin_hash = ? WHERE id = ?').run(hashPin(req.body.pin), Number(req.params.id));
+    db.prepare('DELETE FROM sessions WHERE coach_id = ?').run(Number(req.params.id));
+    res.json({ ok: true });
+  }));
+  api.post('/admin/coaches/:id/admin', requireAdmin, wrap((req, res) => {
+    const id = Number(req.params.id);
+    if (id === req.coach!.id && !req.body.isAdmin) return res.status(400).json({ error: 'You cannot remove your own commissioner rights.' });
+    db.prepare('UPDATE coaches SET is_admin = ? WHERE id = ?').run(req.body.isAdmin ? 1 : 0, id);
+    res.json({ ok: true });
+  }));
+  api.post('/admin/teams/:id/transfer', requireAdmin, wrap((req, res) => {
+    db.prepare('UPDATE teams SET coach_id = ? WHERE id = ?').run(Number(req.body.coachId), Number(req.params.id));
+    res.json({ ok: true });
+  }));
+  api.get('/admin/backup', requireAdmin, wrap((_req, res) => {
+    const dump: Record<string, unknown[]> = {};
+    for (const t of ['coaches', 'teams', 'team_log', 'competitions', 'competition_teams', 'matches']) {
+      dump[t] = db.prepare(`SELECT * FROM ${t}`).all();
+    }
+    for (const c of dump.coaches as { pin_hash?: string }[]) delete c.pin_hash;
+    res.setHeader('Content-Disposition', `attachment; filename="sevens-league-${new Date().toISOString().slice(0, 10)}.json"`);
+    res.json(dump);
+  }));
+
+  app.use('/api', api);
+
+  // error handler
+  app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (err instanceof RuleError) return res.status(400).json({ error: err.message, details: err.details });
+    console.error(err);
+    res.status(500).json({ error: 'Server error.' });
+  });
+
+  return app;
+}
