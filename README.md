@@ -11,7 +11,22 @@ Games are played on the table; everything else happens here:
 - **Rules reference**: Sevens rules, all 31 rosters, skills and traits, advancement and injury tables, and the latest FAQs, each with its source and a confidence level. See [RULES.md](RULES.md).
 - **PIN login**: coaches pick their name and enter a 4–8 digit PIN. The first coach to register becomes the **commissioner** (admin).
 
-## Running it
+## Running it with Docker (easiest for development)
+
+Install [Docker Desktop](https://www.docker.com/products/docker-desktop/), then from the repo folder:
+
+```bash
+docker compose up
+```
+
+Open **http://localhost:5173**. The first start takes a minute while it installs packages.
+
+- Edits to files in `src/` show up straight away: the page hot-reloads and the API restarts.
+- The database is the file `data/league.db` in the repo folder. It survives restarts. Delete the `data` folder to start over with an empty league.
+- Stop with `Ctrl+C`, or `docker compose down`.
+- To try the production build instead, run `docker compose --profile prod up --build` and open http://localhost:3000.
+
+## Running it without Docker
 
 Requires **Node 22.13+**. It uses the built-in `node:sqlite`, so there is no database server to install.
 

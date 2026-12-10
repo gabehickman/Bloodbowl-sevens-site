@@ -1,0 +1,37 @@
+# Development: live-reloading site at http://localhost:5173
+#   docker compose up
+# Code edits on your machine reload instantly. The SQLite database is kept in
+# ./data/league.db on your machine, so it survives restarts and rebuilds.
+#
+# Production-style run instead (built client, one port):
+#   docker compose --profile prod up --build   ->  http://localhost:3000
+services:
+  dev:
+    image: node:22
+    working_dir: /app
+    command: sh -c "npm install --no-audit --no-fund && npm run dev"
+    ports:
+      - "5173:5173"   # site (Vite, hot reload)
+      - "3000:3000"   # API
+    environment:
+      DOCKER_DEV: "1"
+      CHOKIDAR_USEPOLLING: "1"   # server auto-restart on Windows/macOS mounts
+      DB_PATH: /app/data/league.db
+      # INVITE_CODE: letmein
+    volumes:
+      - .:/app
+      - node_modules:/app/node_modules   # Linux deps, kept apart from yours
+
+  prod:
+    profiles: ["prod"]
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      INSECURE_COOKIES: "1"   # plain http on localhost
+      # INVITE_CODE: letmein
+    volumes:
+      - ./data:/app/data
+
+volumes:
+  node_modules:
