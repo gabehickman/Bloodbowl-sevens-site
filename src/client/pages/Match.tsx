@@ -15,6 +15,7 @@ import type { Team } from '../../shared/types.ts';
 import { TeamCrest, teamColors, type MatchSide, type MatchSummary } from '../components/Ui.tsx';
 import { IconDice, IconPitch, IconStar } from '../art/Icons.tsx';
 import { GameNightPanel, type GameNightData } from '../components/GameNight.tsx';
+import { comparePitch, type PitchRecord } from '../../shared/board.ts';
 
 interface MatchDetail extends MatchSummary {
   report: MatchReport | null;
@@ -23,6 +24,27 @@ interface MatchDetail extends MatchSummary {
   requireConfirmation: boolean; canSubmit: boolean; canConfirm: boolean; canRevert: boolean;
   competitionFormat: string | null;
   gameNight: GameNightData['gameNight']; gameBudgets: GameNightData['gameBudgets']; mySides: Record<'home' | 'away', boolean>;
+  /** Score and Star Player Points recorded on the virtual pitch, if it was used. */
+  pitch: PitchRecord | null;
+}
+
+/** How the report differs from the virtual pitch, if the pitch was used. */
+function pitchDifferences(data: MatchDetail, report: MatchReport) {
+  if (!data.pitch) return null;
+  const names = (t: Team) => Object.fromEntries(t.players.map((p) => [p.id, `#${p.number} ${p.name}`]));
+  return comparePitch(report, data.pitch, { home: names(data.homeTeam), away: names(data.awayTeam) }, { home: data.homeTeam.name, away: data.awayTeam.name });
+}
+
+function PitchCheck({ data, report, before }: { data: MatchDetail; report: MatchReport; before?: boolean }) {
+  const diffs = pitchDifferences(data, report);
+  if (!diffs) return null;
+  if (!diffs.length) return <div className="alert ok pitch-check">This report matches the virtual pitch: {data.pitch!.score[0]}–{data.pitch!.score[1]}, {data.pitch!.events} Star Player Point action{data.pitch!.events === 1 ? '' : 's'}.</div>;
+  return (
+    <div className="alert warn pitch-check">
+      {before ? 'This report differs from what was recorded on the virtual pitch. That is fine if it was corrected on purpose:' : 'Check before confirming: this report differs from what was recorded on the virtual pitch.'}
+      <ul>{diffs.map((d, i) => <li key={i}>{d}</li>)}</ul>
+    </div>
+  );
 }
 
 type Side = 'home' | 'away';
@@ -39,12 +61,17 @@ const hasGameNight = (gn: GameNightData['gameNight']) =>
 /** A new report, with what the pre-game tools already know filled in. */
 function prefilled(data: MatchDetail): MatchReport {
   const gn = data.gameNight;
-  const side = (s: Side, team: Team): SideReport => ({
-    ...emptySide(team),
+  const side = (s: Side, team: Team): SideReport => {
+    const base = emptySide(team);
+    // Star Player Points credited on the virtual pitch
+    for (const [pid, l] of Object.entries(data.pitch?.players[s] ?? {})) if (base.players[pid]) base.players[pid] = { ...base.players[pid], ...l, played: true };
+    return {
+    ...base,
     fanFactor: gn[s].fanFactor,
     journeymen: data.gameBudgets[s].journeymen || 0,
     inducementSpend: gn[s].ready && data.gameBudgets[s].fromTreasury ? data.gameBudgets[s].fromTreasury : undefined,
-  });
+    };
+  };
   const ff = (gn.home.fanFactor ?? 0) + (gn.away.fanFactor ?? 0);
   return { fanAttendance: ff, conceded: null, knockoutWinner: null, home: side('home', data.homeTeam), away: side('away', data.awayTeam), notes: '' };
 }
@@ -92,7 +119,10 @@ export function MatchPage() {
                 : 'Look back at the online pitch for this match.'}
             </div>
           </div>
-          <Link className="btn primary" to={`/matches/${id}/board`}>{data.status === 'scheduled' ? 'Play online' : 'Open pitch'}</Link>
+          <div className="btn-row">
+            {data.status === 'scheduled' && <Link className="btn ghost" to="/practice">Practise first</Link>}
+            <Link className="btn primary" to={`/matches/${id}/board`}>{data.status === 'scheduled' ? 'Play online' : 'Open pitch'}</Link>
+          </div>
         </div>
       )}
 
@@ -106,6 +136,7 @@ export function MatchPage() {
             {data.canSubmit && <button onClick={() => run(() => api.post(`/matches/${id}/reject`), 'Report rejected — it can be entered again.')}>Reject / re-enter</button>}
             {data.submittedBy === me?.id && !editing && <button onClick={() => setEditing(true)}>Edit my report</button>}
           </div>
+          {!editing && <PitchCheck data={data} report={data.report} />}
           {!editing && <ReportView data={data} report={data.report} rules={rules} />}
         </>
       )}
@@ -225,6 +256,12 @@ function ReportForm({ data, rules, initial, onSubmit, isAdmin }: {
 
   return (
     <div className="stack">
+      {data.pitch && !initial && (
+        <div className="alert plain">
+          <IconPitch size={16} /> Filled in from the virtual pitch: score {data.pitch.score[0]}–{data.pitch.score[1]}, {data.pitch.events} Star Player Point action{data.pitch.events === 1 ? '' : 's'}. Add injuries, the MVP and anything missed, then submit: the other coach still confirms it.
+        </div>
+      )}
+      <PitchCheck data={data} report={report} before />
       <section className="panel">
         <h2>1 · Fan attendance</h2>
         <p className="muted" style={{ marginTop: 0 }}>Each team's Fan Factor = D3 + Dedicated Fans (rolled before kick-off). Fan attendance is the total, used for winnings.</p>

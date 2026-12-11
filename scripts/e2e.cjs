@@ -566,6 +566,118 @@ let browser;
     if (await b.locator('.dice-buttons').count()) errors.push('A spectator can roll dice');
   });
 
+  await step('board tools: star player points, moved, clock, zones, ruler, ball, report prefill', async () => {
+    await a.goto(ownBoard);
+    await a.waitForSelector('.acting-as');
+    await a.click('.acting-as button:has-text("Follow the turn")');
+    // right-click: a touchdown and a casualty go to the match report
+    const home = a.locator('.piece.mine');
+    await home.first().click({ button: 'right' });
+    await a.waitForSelector('.piece-menu');
+    await snap(a, 'board-menu', false);
+    await a.click('.piece-menu button:has-text("Touchdown")');
+    await a.waitForSelector('.spp-panel li');
+    await home.nth(1).click({ button: 'right' });
+    await a.click('.piece-menu button:has-text("Casualty (killed)")');
+    await home.nth(2).click({ button: 'right' });
+    await a.keyboard.press('Escape');
+    await a.waitForSelector('.piece-menu', { state: 'detached' });
+    // the selected-player panel offers the same, and removes them again
+    await home.nth(2).click();
+    await a.click('.piece-panel button:has-text("Completed pass")');
+    await a.waitForSelector('.piece-panel .event-list li');
+    await a.click('.piece-panel .event-list button[aria-label^="Remove"]');
+    await a.waitForFunction(() => !document.querySelector('.piece-panel .event-list li'));
+    // moved: locked in place and drawn lighter, until the turn changes
+    await a.click('.piece-panel button:has-text("Mark as moved")');
+    await a.waitForSelector('.piece.moved');
+    await refusal(a, () => a.locator('.sq[aria-label="Square 2, 9"]').click({ force: true }), /already moved/);
+    await a.click('.piece-panel button[aria-label="Deselect"]');
+    // a push: on your own turn you may move an opposing player
+    const opp = a.locator('.piece:not(.mine)').first();
+    await a.click('.acting-as button:has-text("Undercity Runners")');
+    await a.click('.acting-as button:has-text("Follow the turn")');
+    await opp.click({ button: 'right' });
+    if (!(await a.locator('.piece-menu .pm-label:has-text("Status"), .piece-menu .pm-label:has-text("Block result")').count())) errors.push('No status choices in the right-click menu');
+    await a.keyboard.press('Escape');
+    // tackle zones, the range ruler, the clock
+    await a.click('button:has-text("Tackle zones")');
+    await a.waitForSelector('.tz');
+    await a.click('button:has-text("Range ruler")');
+    await home.nth(3).click();
+    await a.locator('.sq[aria-label="Square 15, 6"]').hover({ force: true });
+    await a.waitForSelector('.ruler-label');
+    await a.locator('.sq[aria-label="Square 15, 6"]').click({ force: true });
+    await a.waitForSelector('.log-list li:has-text("measured")');
+    await snap(a, 'board-tools', false);
+    await a.click('button:has-text("Clear ruler")');
+    await a.click('button:has-text("Tackle zones")');
+    await a.click('.turn-clock button:has-text("Clock")');
+    await a.locator('.tc-settings select').selectOption('60');
+    await a.waitForSelector('.log-list li:has-text("1:00")');
+    await a.locator('.tc-settings input[type=checkbox]').click();
+    await a.waitForSelector('.log-list li:has-text("ends the turn")');
+    await a.click('.turn-clock button:has-text("Start")');
+    await a.waitForSelector('.tc-time.run');
+    await a.locator('.tc-settings select').selectOption('0');
+    await a.click('.turn-clock button:has-text("Clock")');
+    // ball tools: a loose ball bounces, scatters, deviates and is thrown in from the edge
+    await home.nth(4).click();
+    await a.click('.piece-panel button:has-text("Give ball")');
+    await a.click('.piece-panel button:has-text("Prone")');
+    await a.click('.piece-panel button[aria-label="Deselect"]');
+    for (const t of ['Bounce', 'Scatter ×3', 'Deviate']) {
+      await a.click(`.pitch-tools button:has-text("${t}")`);
+      await a.waitForTimeout(250);
+    }
+    await a.locator('button[aria-label="The ball"]').click();
+    await a.locator('.sq[aria-label="Square 6, 1"]').click({ force: true });
+    await a.click('.pitch-tools button:has-text("Throw-in")');
+    await a.waitForSelector('.log-list li:has-text("throw-in")');
+    await a.click('button:has-text("End turn")');
+    await a.waitForFunction(() => !document.querySelector('.piece.moved'));
+    // the match page picks up what the pitch recorded
+    await a.click('a:has-text("Match page & result")');
+    await a.waitForSelector('text=Filled in from the virtual pitch');
+    await a.waitForSelector('.pitch-check');
+    await snap(a, 'match-from-pitch', false);
+  });
+
+  await step('practice pitch: one coach plays both sides', async () => {
+    await a.goto(`${B}/`);
+    await a.click('a:has-text("Practice pitch")');
+    await a.waitForSelector('text=New practice pitch');
+    await snap(a, 'practice-empty');
+    await a.locator('#pr-home').selectOption({ index: 1 });
+    await a.locator('#pr-away').selectOption({ index: 2 });
+    await a.click('button:has-text("Set up the pitch")');
+    await a.waitForURL(/\/practice\/\d+$/);
+    await a.waitForSelector('text=Practice only');
+    for (const i of [0, 1]) {
+      await a.locator('.acting-as button').nth(i).click();
+      const fill = a.locator('button:has-text("Fill in roster order")');
+      if (await fill.count()) await fill.click();
+      await a.waitForTimeout(300);
+    }
+    await a.click('.acting-as button:has-text("Follow the turn")');
+    await a.click('button:has-text("End turn")');
+    await a.waitForSelector('.bh-side.away.active');
+    await a.locator('.piece.mine').first().click({ button: 'right' });
+    await a.click('.piece-menu button:has-text("Touchdown")');
+    await a.waitForSelector('.bh-score span:has-text("1")');
+    await snap(a, 'practice-board');
+    // a second pitch, deleted again from the list (the first stays for the phone pass)
+    await a.click('a:has-text("All practice pitches")');
+    await a.locator('#pr-home').selectOption({ index: 2 });
+    await a.locator('#pr-away').selectOption({ index: 2 });
+    await a.click('button:has-text("Set up the pitch")');
+    await a.waitForURL(/\/practice\/\d+$/);
+    await a.click('a:has-text("All practice pitches")');
+    await a.waitForFunction(() => document.querySelectorAll('.practice-list li').length === 2);
+    await a.click('.practice-list li >> nth=0 >> button:has-text("Delete")');
+    await a.waitForFunction(() => document.querySelectorAll('.practice-list li').length === 1);
+  });
+
   await step('admin page: PINs, roles, league name, transfer, backup', async () => {
     await a.goto(B + '/admin');
     await a.fill('input[placeholder=current]', '1234');

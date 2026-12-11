@@ -92,6 +92,12 @@ It never touches your league database: the browser step runs its own server on p
 | `INVITE_CODE` | unset | If set, registering a new coach requires this code. Recommended for anything reachable from the internet. |
 | `NODE_ENV` | | `production` makes the session cookie `Secure` (HTTPS only). |
 | `INSECURE_COOKIES` | | Set to `1` to run in production mode over plain HTTP (e.g. on a LAN). |
+| `BACKUP_DIR` | `backups/` next to the database | Where the daily automatic backups go (the last 14 are kept). |
+| `SMTP_URL` | unset | Email server, e.g. `smtps://you%40gmail.com:APP-PASSWORD@smtp.gmail.com:465`. Without it the site sends no email. (Or use `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_SECURE`.) |
+| `MAIL_FROM` | the SMTP user | Sender shown on emails, e.g. `Sevens League <you@gmail.com>`. |
+| `SITE_URL` | unset | The site's address, used for links in emails, e.g. `https://my-league.fly.dev`. |
+
+**Email with Gmail:** turn on 2-step verification for the Google account, create an *app password* (Google Account → Security → App passwords), and use it in `SMTP_URL` (write the `@` in the address as `%40`). On Fly.io: `fly secrets set SMTP_URL='smtps://…' MAIL_FROM='Sevens League <you@gmail.com>' SITE_URL='https://your-app.fly.dev'`. Each coach adds their own address and picks what to be emailed about on the **Account** page; the commissioner page has a "send a test email" button.
 
 ### Deploying
 
@@ -104,7 +110,7 @@ docker run -p 3000:3000 -v bb7data:/app/data -e INVITE_CODE=letmein bb7
 ```
 
 On Railway or Render, mount a volume at `/app/data` and set `INVITE_CODE`.
-The commissioner can download a full JSON backup from the **Commissioner** page at any time.
+The site backs up the database every day by itself (keeping two weeks). The commissioner can also make a backup, download one, or restore one from the **Commissioner** page at any time; restoring first saves a copy of the current state.
 
 ### Deploying to Fly.io
 
@@ -154,9 +160,11 @@ For a site that never pauses, set `auto_stop_machines = "off"` and `min_machines
 1. The first person to register is the commissioner. The three preset rulesets exist from the start. On the **Rulesets** page the commissioner can edit them or create new ones, from a preset or as a copy of another ruleset. A ruleset in use can be archived but not deleted.
 2. Everyone registers with a PIN and drafts a team with **Draft a team**, choosing the ruleset first.
 3. The commissioner creates a **competition** and picks its ruleset. Coaches join with a team built under that ruleset (up to the competition's teams-per-coach limit), then the commissioner starts it, which generates fixtures. Friendlies are only possible between teams of the same ruleset.
-4. After a tabletop game, either coach opens the fixture and enters the report. The report covers fan rolls, TDs, casualties, completions, interceptions, MVP, injuries, stalling, concessions and Expensive Mistakes rolls. Dice can be rolled in-app or typed in from the table.
-5. The **opponent confirms** the report, which applies it to both teams. If a coach owns both teams, the report applies at once. The commissioner can revert a confirmed report as long as neither team has changed since.
-6. Coaches spend their advancements on the team page with **Level up**.
+4. Before kick-off, the **Game night** panel on the fixture rolls the fans and the weather, works out petty cash and inducements (including journeymen), and rolls Prayers to Nuffle and kick-off events; both coaches see the same dice on their phones. The commissioner can set a **play-by date** for each round.
+5. After a tabletop game, either coach opens the fixture and enters the report (what game night and the virtual pitch recorded is filled in already). The report covers fan rolls, TDs, casualties, completions, interceptions, MVP, injuries, stalling, concessions and Expensive Mistakes rolls. Dice can be rolled in-app or typed in from the table.
+6. The **opponent confirms** the report, which applies it to both teams. If a coach owns both teams, the report applies at once. The commissioner can revert a confirmed report as long as neither team has changed since.
+7. Coaches spend their advancements on the team page with **Level up**.
+8. The **History** page keeps the champions, all-time team and coach records, career leaders, record games and the fallen.
 
 The commissioner can also reset PINs, promote other commissioners, transfer teams and use **Adjust** on any team. Adjust fixes treasury, fans, re-rolls, SPP and injuries, and grants Sevens advancements; every change is logged.
 
@@ -164,14 +172,22 @@ A database from an earlier version is migrated automatically: the three presets 
 
 ## Playing online
 
-When you can't meet, open any fixture or friendly and press **Play online**. Both coaches open the same page; each sees the other's changes within a couple of seconds. Nothing is automated and there is no timer: you know the rules, and the site is a shared table.
+When you can't meet, open any fixture or friendly and press **Play online**. Both coaches open the same page; each sees the other's changes within a couple of seconds. The site does not enforce the rules of play: you know the rules, and the site is a shared table with the tools you would have on one.
 
 - **Set-up**: each team starts with one circle per player on the pitch (7 for Sevens, 11 for classic) in a kick-off formation. Use **Your line-up** to assign a roster player to each circle, or **Fill in roster order**. Once assigned, both coaches can hover a circle to see the player's name, position, stats, skills and injuries.
-- **Moving**: click one of your circles, then an empty square. Click the ball, then a square or a player, to place or hand it off. Selected circles can be set Standing, Prone or Stunned, moved to the Reserves, KO'd or Casualties box, or removed.
+- **Moving**: click one of your circles, then an empty square. On your own turn you can also push, knock down and injure your opponent's players. Click the ball, then a square or a player, to place or hand it off. Selected circles can be set Standing, Prone or Stunned, moved to the Reserves, KO'd or Casualties box, or removed.
+- **Right-click a player** (or select them, on a phone) for a menu: Star Player Points, *Mark as moved*, status, dugout boxes, the ball, and *Measure a pass from here*.
+- **Star Player Points**: credit a touchdown (it also scores), casualty, kill, completion, interception or landed team-mate throw to the player who earned it. They are listed beside the pitch, can be removed again, and **fill in the match report**: score and SPP are already entered when you open the fixture. The other coach still confirms the report, and the confirm screen lists anything in the report that differs from the pitch.
+- **Moved this turn**: a moved player is drawn in a lighter shade and locked in place until the turn changes (unlock it by hand for a chain push).
+- **Turn clock**: shown under the score, it restarts whenever the turn changes. Choose the time per turn (default 4 minutes, or no limit to just count up). It is a reminder only unless you tick *Running out ends the turn*.
+- **Tackle zones**: a toggle shades every square in a standing player's tackle zone in its team's colour, with a count where zones overlap.
+- **Range ruler**: press *Range ruler* (or *Measure a pass from here*), click the thrower, then the target. Both coaches see the line, its band (Quick, Short, Long, Long Bomb, with the modifier), the squares it crosses and the opposing players who could interfere. It is cleared when the turn changes.
+- **Scatter and throw-in templates**: with the ball loose on the pitch, *Bounce* (D8, one square), *Scatter ×3* (an inaccurate pass) and *Deviate* (D8 direction and D6 squares, for kick-offs) roll and move the ball for you. If it leaves the pitch it stops on the last square and *Throw-in* appears: D6 direction (1–2 and 5–6 diagonal, 3–4 straight in) and 2D6 squares.
 - **Turns**: the header shows the half, turn and active team. Only the active coach can press **End turn**; stunned players of that team then turn prone. Turn and half controls let you correct the counter. The score and re-rolls have their own +/− buttons.
 - **Dice**: D6, 2 × D6, 2D6, D3, D8, D16, scatter and 1–3 block dice, rolled on the server and shown to both coaches with the roller's name.
 - **Log and chat**: every move, roll and change is logged, and there is a message box to talk to your opponent. **Undo** reverses your own last change.
-- If you coach both teams, chips let you choose which side you act as, or follow the active turn.
+- If you coach both teams (or are the commissioner), chips let you choose which side you act as, or follow the active turn.
+- **Practice pitch** (button on the home page): pick any two teams and play both sides yourself, to learn the tools or try a play. Nothing on a practice pitch reaches a report or a team.
 - The pitch is read-only once the match result is confirmed. Enter the result as usual from the match page.
 
 Colours: each team plays in its primary colour. If the two primaries are too close, the away team switches to its secondary colour.

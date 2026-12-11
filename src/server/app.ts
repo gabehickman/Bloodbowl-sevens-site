@@ -15,7 +15,7 @@ import {
 } from '../shared/competition.ts';
 import { getRoster } from '../shared/rules.ts';
 import { GameNightError, applyGameNight, budgets, parseGameNight, type GameNightAction } from '../shared/gamenight.ts';
-import { BoardError, applyBoardAction, newBoard, type BoardAction, type BoardState, type Side } from '../shared/board.ts';
+import { BoardError, applyBoardAction, expireTurn, newBoard, normalizeBoard, pitchTally, type BoardAction, type BoardState, type Side } from '../shared/board.ts';
 import { DEFAULT_LEAGUE_SETTINGS, EMAIL_KINDS, type EmailKind, type LeagueSettings } from '../shared/config.ts';
 import { BackupError, createBackup, isBackupName, listBackups, restoreBackup } from './backup.ts';
 import { validEmail, type Mailer } from './mail.ts';
@@ -782,10 +782,18 @@ export function createApp(db: DB, opts: AppOptions = {}) {
       canSubmit: canEditTeam(req, home) || canEditTeam(req, away),
       canConfirm: m.status === 'submitted' && (req.coach!.is_admin === 1 || ((canEditTeam(req, home) || canEditTeam(req, away)) && m.submitted_by !== req.coach!.id)),
       canRevert: m.status === 'confirmed' && req.coach!.is_admin === 1,
+      pitch: pitchRecord(m.id),
     });
   }));
 
-  /** A competition match follows the competition's ruleset; a friendly follows the home team's. */
+  /** What the virtual pitch recorded for a match (score and Star Player Point actions), if it was used. */
+  const pitchRecord = (matchId: number) => {
+    const row = db.prepare('SELECT state FROM boards WHERE match_id = ?').get(matchId) as { state: string } | undefined;
+    if (!row) return null;
+    const tally = pitchTally(normalizeBoard(JSON.parse(row.state)));
+    return tally.events || tally.score[0] || tally.score[1] ? tally : null;
+  };
+    /** A competition match follows the competition's ruleset; a friendly follows the home team's. */
   function matchRules(m: MatchRow): Ruleset {
     if (m.competition_id) { const c = getComp(m.competition_id); if (c?.ruleset_id) return rulesFor(c); }
     return rulesFor(getTeamRow(m.home_team_id)!);
@@ -1015,64 +1023,138 @@ export function createApp(db: DB, opts: AppOptions = {}) {
   }));
 
   // ---------- virtual pitch ----------
+  // A board belongs to a match, or is a practice pitch where one coach plays both teams.
+  interface BoardSource {
+    homeId: number; awayId: number; sides: Side[]; readOnly: boolean; rules: Ruleset;
+    match: ReturnType<typeof matchSummary> | null; practice: { id: number; ownerId: number } | null;
+    state: BoardState; version: number;
+    save: (state: BoardState) => number;
+  }
+  type PracticeRow = { id: number; coach_id: number; home_team_id: number; away_team_id: number; state: string; version: number; updated_at: string };
   const boardSides = (req: Request, m: MatchRow): Side[] => {
     const sides: Side[] = [];
     if (canEditTeam(req, getTeamRow(m.home_team_id)!)) sides.push('home');
     if (canEditTeam(req, getTeamRow(m.away_team_id)!)) sides.push('away');
     return sides;
   };
-  const loadBoard = (m: MatchRow): { state: BoardState; version: number } => {
+  const freshBoard = (rules: Ruleset, homeId: number, awayId: number) =>
+    newBoard(rules.playersOnPitch, { home: parseTeam(getTeamRow(homeId)!).rerolls, away: parseTeam(getTeamRow(awayId)!).rerolls });
+  const matchBoard = (req: Request, m: MatchRow): BoardSource => {
     const row = db.prepare('SELECT state, version FROM boards WHERE match_id = ?').get(m.id) as { state: string; version: number } | undefined;
-    if (row) return { state: JSON.parse(row.state), version: row.version };
-    const home = parseTeam(getTeamRow(m.home_team_id)!);
-    const away = parseTeam(getTeamRow(m.away_team_id)!);
-    const state = newBoard(matchRules(m).playersOnPitch, { home: home.rerolls, away: away.rerolls });
-    db.prepare('INSERT OR IGNORE INTO boards (match_id, state) VALUES (?, ?)').run(m.id, JSON.stringify(state));
-    return { state, version: 1 };
-  };
-  const boardPayload = (req: Request, m: MatchRow, state: BoardState, version: number) => {
     const rules = matchRules(m);
-    const { undo, ...rest } = state;
+    let state: BoardState, version = 1;
+    if (row) { state = normalizeBoard(JSON.parse(row.state)); version = row.version; } else {
+      state = freshBoard(rules, m.home_team_id, m.away_team_id);
+      db.prepare('INSERT OR IGNORE INTO boards (match_id, state) VALUES (?, ?)').run(m.id, JSON.stringify(state));
+    }
     return {
-      version, state: { ...rest, undoSide: undo.length ? undo[undo.length - 1].side : null },
-      match: matchSummary(m), homeTeam: parseTeam(getTeamRow(m.home_team_id)!), awayTeam: parseTeam(getTeamRow(m.away_team_id)!),
-      sides: boardSides(req, m), readOnly: m.status === 'confirmed' || m.status === 'void',
-      rules: { name: rules.name, playersOnPitch: rules.playersOnPitch },
+      homeId: m.home_team_id, awayId: m.away_team_id, sides: boardSides(req, m), readOnly: m.status === 'confirmed' || m.status === 'void',
+      rules, match: matchSummary(m), practice: null, state, version,
+      save: (next) => {
+        db.prepare(`UPDATE boards SET state = ?, version = version + 1, updated_at = datetime('now') WHERE match_id = ?`).run(JSON.stringify(next), m.id);
+        return (db.prepare('SELECT version FROM boards WHERE match_id = ?').get(m.id) as { version: number }).version;
+      },
     };
+  };
+  const practiceBoard = (req: Request, row: PracticeRow): BoardSource => ({
+    homeId: row.home_team_id, awayId: row.away_team_id,
+    sides: row.coach_id === req.coach!.id || req.coach!.is_admin === 1 ? ['home', 'away'] : [], readOnly: false,
+    rules: rulesFor(getTeamRow(row.home_team_id)!), match: null, practice: { id: row.id, ownerId: row.coach_id },
+    state: normalizeBoard(JSON.parse(row.state)), version: row.version,
+    save: (next) => {
+      db.prepare(`UPDATE practice_boards SET state = ?, version = version + 1, updated_at = datetime('now') WHERE id = ?`).run(JSON.stringify(next), row.id);
+      return (db.prepare('SELECT version FROM practice_boards WHERE id = ?').get(row.id) as { version: number }).version;
+    },
+  });
+  const boardPayload = (b: BoardSource) => {
+    const { undo, ...rest } = b.state;
+    return {
+      version: b.version, now: new Date().toISOString(), state: { ...rest, undoSide: undo.length ? undo[undo.length - 1].side : null },
+      match: b.match, practice: b.practice,
+      homeTeam: parseTeam(getTeamRow(b.homeId)!), awayTeam: parseTeam(getTeamRow(b.awayId)!),
+      sides: b.sides, readOnly: b.readOnly,
+      rules: { name: b.rules.name, playersOnPitch: b.rules.playersOnPitch, sppAwards: b.rules.sppAwards },
+    };
+  };
+  /** A forced turn clock that ran out ends the turn the next time anyone looks at the pitch. */
+  const withClock = (b: BoardSource) => {
+    if (b.readOnly) return b;
+    const next = expireTurn(b.state);
+    if (!next) return b;
+    return { ...b, state: next, version: b.save(next) };
+  };
+  const showBoard = (req: Request, res: Response, get: () => BoardSource) => {
+    const b = tx(() => withClock(get()));
+    if (req.query.v != null && Number(req.query.v) === b.version) return res.json({ version: b.version, unchanged: true });
+    res.json(boardPayload(b));
+  };
+  const actOnBoard = (req: Request, res: Response, get: () => BoardSource) => {
+    const first = get();
+    if (first.readOnly) return res.status(400).json({ error: 'This match is finished; the pitch is read-only.' });
+    if (!first.sides.length) return res.status(403).json({ error: first.practice ? 'Only the coach who set up this practice pitch can use it.' : 'Only the two coaches can use this pitch.' });
+    const as = req.body.as as Side | undefined;
+    if (as != null && !first.sides.includes(as)) return res.status(403).json({ error: `You don't coach the ${as} team.` });
+    const side: Side = as ?? first.sides[0];
+    const action = req.body.action as BoardAction;
+    if (!action || typeof action.type !== 'string') return res.status(400).json({ error: 'Missing action.' });
+    // players due to miss this game (Seriously Hurt etc.) cannot be put on the pitch, except for practice
+    const roster = (id: number) => parseTeam(getTeamRow(id)!).players.filter((p) => p.status === 'active' && (first.practice || !p.missNextGame))
+      .map((p) => ({ id: p.id, label: `#${p.number} ${p.name}` }));
+    const result = tx(() => {
+      const b = withClock(get());
+      const next = applyBoardAction(b.state, action, {
+        side, who: req.coach!.name, roster: { home: roster(b.homeId), away: roster(b.awayId) },
+      });
+      return { ...b, state: next, version: b.save(next) };
+    });
+    res.json(boardPayload(result));
   };
 
   api.get('/boards/:matchId', wrap((req, res) => {
     const m = getMatch(Number(req.params.matchId));
     if (!m) return res.status(404).json({ error: 'Match not found.' });
-    const { state, version } = loadBoard(m);
-    if (req.query.v != null && Number(req.query.v) === version) return res.json({ version, unchanged: true });
-    res.json(boardPayload(req, m, state, version));
+    showBoard(req, res, () => matchBoard(req, getMatch(m.id)!));
   }));
-
   api.post('/boards/:matchId/action', wrap((req, res) => {
     const m = getMatch(Number(req.params.matchId));
     if (!m) return res.status(404).json({ error: 'Match not found.' });
-    if (m.status === 'confirmed' || m.status === 'void') return res.status(400).json({ error: 'This match is finished; the pitch is read-only.' });
-    const sides = boardSides(req, m);
-    if (!sides.length) return res.status(403).json({ error: 'Only the two coaches can use this pitch.' });
-    const as = req.body.as as Side | undefined;
-    if (as != null && !sides.includes(as)) return res.status(403).json({ error: `You don't coach the ${as} team.` });
-    const side: Side = as ?? sides[0];
-    const action = req.body.action as BoardAction;
-    if (!action || typeof action.type !== 'string') return res.status(400).json({ error: 'Missing action.' });
-    // players due to miss this game (Seriously Hurt etc.) cannot be put on the pitch
-    const roster = (id: number) => parseTeam(getTeamRow(id)!).players.filter((p) => p.status === 'active' && !p.missNextGame)
-      .map((p) => ({ id: p.id, label: `#${p.number} ${p.name}` }));
-    const result = tx(() => {
-      const { state } = loadBoard(m);
-      const next = applyBoardAction(state, action, {
-        side, who: req.coach!.name, roster: { home: roster(m.home_team_id), away: roster(m.away_team_id) },
-      });
-      db.prepare(`UPDATE boards SET state = ?, version = version + 1, updated_at = datetime('now') WHERE match_id = ?`).run(JSON.stringify(next), m.id);
-      const v = (db.prepare('SELECT version FROM boards WHERE match_id = ?').get(m.id) as { version: number }).version;
-      return { next, v };
-    });
-    res.json(boardPayload(req, m, result.next, result.v));
+    actOnBoard(req, res, () => matchBoard(req, getMatch(m.id)!));
+  }));
+
+  // practice pitches: any two teams, one coach plays both sides; nothing is recorded anywhere
+  const getPractice = (id: number) => db.prepare('SELECT * FROM practice_boards WHERE id = ?').get(id) as PracticeRow | undefined;
+  api.get('/practice', wrap((req, res) => {
+    const rows = db.prepare('SELECT * FROM practice_boards WHERE coach_id = ? ORDER BY updated_at DESC, id DESC').all(req.coach!.id) as unknown as PracticeRow[];
+    res.json(rows.map((r) => ({
+      id: r.id, updatedAt: r.updated_at,
+      home: { id: r.home_team_id, name: getTeamRow(r.home_team_id)!.name }, away: { id: r.away_team_id, name: getTeamRow(r.away_team_id)!.name },
+    })));
+  }));
+  api.post('/practice', wrap((req, res) => {
+    const home = getTeamRow(Number(req.body.homeTeamId));
+    const away = getTeamRow(Number(req.body.awayTeamId));
+    if (!home || !away) return res.status(400).json({ error: 'Pick two teams.' });
+    const state = freshBoard(rulesFor(home), home.id, away.id);
+    const r = db.prepare('INSERT INTO practice_boards (coach_id, home_team_id, away_team_id, state) VALUES (?, ?, ?, ?)')
+      .run(req.coach!.id, home.id, away.id, JSON.stringify(state));
+    res.json({ id: Number(r.lastInsertRowid) });
+  }));
+  api.get('/practice/:id', wrap((req, res) => {
+    const row = getPractice(Number(req.params.id));
+    if (!row) return res.status(404).json({ error: 'Practice pitch not found.' });
+    showBoard(req, res, () => practiceBoard(req, getPractice(row.id)!));
+  }));
+  api.post('/practice/:id/action', wrap((req, res) => {
+    const row = getPractice(Number(req.params.id));
+    if (!row) return res.status(404).json({ error: 'Practice pitch not found.' });
+    actOnBoard(req, res, () => practiceBoard(req, getPractice(row.id)!));
+  }));
+  api.delete('/practice/:id', wrap((req, res) => {
+    const row = getPractice(Number(req.params.id));
+    if (!row) return res.status(404).json({ error: 'Practice pitch not found.' });
+    if (row.coach_id !== req.coach!.id && req.coach!.is_admin !== 1) return res.status(403).json({ error: 'Only the coach who set up this practice pitch can delete it.' });
+    db.prepare('DELETE FROM practice_boards WHERE id = ?').run(row.id);
+    res.json({ ok: true });
   }));
 
   app.use('/api', api);

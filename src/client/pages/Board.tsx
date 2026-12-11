@@ -5,25 +5,32 @@ import { Loading } from '../util.tsx';
 import { getRoster } from '../../shared/rules.ts';
 import { activePlayers, playerProfile } from '../../shared/engine.ts';
 import {
-  BLOCK_FACES, DICE_LABEL, pieceColors, type BoardAction, type BoardState, type DiceKind, type DugoutBox, type Piece, type Side,
+  AWARDS, BLOCK_FACES, DICE_LABEL, PASS_BANDS, passRange, pieceColors, squaresUnder, tackleZones,
+  type BoardAction, type BoardState, type DiceKind, type DugoutBox, type Piece, type Side, type Square,
 } from '../../shared/board.ts';
 import type { Player, Team } from '../../shared/types.ts';
 import { Skill, Skills, StatHeader, Statline } from '../components/Bits.tsx';
 import { TeamCrest, teamColors, type MatchSummary } from '../components/Ui.tsx';
 import { SpikedBall } from '../art/Football.tsx';
-import { IconDice, IconFlag, IconReroll, IconSkull, IconUsers, IconWhistle } from '../art/Icons.tsx';
+import { IconDice, IconFlag, IconReroll, IconSkull, IconStar, IconUsers, IconWhistle } from '../art/Icons.tsx';
 
 interface BoardResp {
   version: number;
   unchanged?: boolean;
+  /** Server time, to run the turn clock in step with it. */
+  now: string;
   state: Omit<BoardState, 'undo'> & { undoSide: Side | null };
-  match: MatchSummary;
+  /** The match this pitch belongs to, or null for a practice pitch. */
+  match: MatchSummary | null;
+  practice: { id: number; ownerId: number } | null;
   homeTeam: Team; awayTeam: Team;
   sides: Side[];
   readOnly: boolean;
-  rules: { name: string; playersOnPitch: number };
+  rules: { name: string; playersOnPitch: number; sppAwards: Record<string, number> };
 }
 type Sel = { kind: 'piece'; id: string } | { kind: 'ball' } | null;
+type Act = (a: BoardAction, as?: Side | null) => Promise<boolean>;
+type Menu = { pieceId: string; x: number; y: number } | null;
 
 const BOXES: { box: DugoutBox; label: string }[] = [
   { box: 'reserves', label: 'Reserves' }, { box: 'ko', label: "KO'd" }, { box: 'cas', label: 'Casualties' },
@@ -34,25 +41,32 @@ const DICE: { kind: DiceKind; count?: number; label: string }[] = [
   { kind: 'block', count: 1, label: '1 Block' }, { kind: 'block', count: 2, label: '2 Block' }, { kind: 'block', count: 3, label: '3 Block' },
 ];
 
-export function BoardPage() {
+export function BoardPage({ practice = false }: { practice?: boolean }) {
   const { id } = useParams();
+  const base = practice ? `/practice/${id}` : `/boards/${id}`;
   const [data, setData] = useState<BoardResp | null>(null);
   const [error, setError] = useState('');
   const [flash, setFlash] = useState('');
   const [sel, setSel] = useState<Sel>(null);
   const [hover, setHover] = useState<string | null>(null);
   const [actingAs, setActingAs] = useState<Side | null>(null);
+  const [showZones, setShowZones] = useState(() => localStorage.getItem('pitch-zones') === '1');
+  const [ruler, setRuler] = useState<{ from: Square | null } | null>(null);
+  const [hoverSq, setHoverSq] = useState<Square | null>(null);
+  const [menu, setMenu] = useState<Menu>(null);
   const version = useRef(0);
   const busy = useRef(false);
+  /** Server clock minus ours, so the turn clock reads the same for both coaches. */
+  const skew = useRef(0);
 
   const load = useCallback(async () => {
     if (busy.current) return;
     try {
-      const r = await api.get<BoardResp>(`/boards/${id}${version.current ? `?v=${version.current}` : ''}`);
-      if (!r.unchanged && !busy.current) { version.current = r.version; setData(r); }
+      const r = await api.get<BoardResp>(`${base}${version.current ? `?v=${version.current}` : ''}`);
+      if (!r.unchanged && !busy.current) { version.current = r.version; skew.current = Date.parse(r.now) - Date.now(); setData(r); }
       setError('');
     } catch (e) { setError((e as Error).message); }
-  }, [id]);
+  }, [base]);
 
   useEffect(() => {
     void load();
@@ -62,12 +76,13 @@ export function BoardPage() {
 
   const me: Side | null = data ? (actingAs && data.sides.includes(actingAs) ? actingAs : data.sides.length === 2 ? data.state.active : data.sides[0] ?? null) : null;
 
-  const act = async (action: BoardAction) => {
+  const act: Act = async (action, as) => {
     busy.current = true;
     setFlash('');
     try {
-      const r = await api.post<BoardResp>(`/boards/${id}/action`, { action, as: me });
+      const r = await api.post<BoardResp>(`${base}/action`, { action, as: as ?? me });
       version.current = r.version;
+      skew.current = Date.parse(r.now) - Date.now();
       setData(r);
       return true;
     } catch (e) {
@@ -85,17 +100,25 @@ export function BoardPage() {
   const colors = pieceColors(teamColors(homeTeam.rosterId, homeTeam.colors), teamColors(awayTeam.rosterId, awayTeam.colors));
   const playerOf = (p: Piece) => (p.playerId ? teams[p.side].players.find((x) => x.id === p.playerId) ?? null : null);
   const selected = sel?.kind === 'piece' ? state.pieces.find((p) => p.id === sel.id) ?? null : null;
+  /** The side to act as for a piece: its own coach, or the coach whose turn it is (pushing an opponent). */
+  const sideFor = (p: Piece): Side | null => (data.readOnly ? null : data.sides.includes(p.side) ? p.side : me === state.active ? me : null);
 
   const clickSquare = async (x: number, y: number) => {
     if (!canAct) return;
+    if (ruler) {
+      if (!ruler.from) { setRuler({ from: { x, y } }); return; }
+      if (ruler.from.x === x && ruler.from.y === y) { setRuler({ from: null }); return; }
+      if (await act({ type: 'ruler', from: ruler.from, to: { x, y } })) setRuler(null);
+      return;
+    }
     const occ = state.pieces.find((p) => p.dugout === null && p.x === x && p.y === y);
     if (sel?.kind === 'ball') {
       if (occ) await act({ type: 'carry', pieceId: occ.id }); else await act({ type: 'ball', x, y });
       setSel(null);
       return;
     }
-    if (selected && selected.side === me && !occ) {
-      await act({ type: 'move', pieceId: selected.id, x, y });
+    if (selected && !occ && sideFor(selected)) {
+      await act({ type: 'move', pieceId: selected.id, x, y }, sideFor(selected));
       return;
     }
     if (occ) setSel(sel?.kind === 'piece' && sel.id === occ.id ? null : { kind: 'piece', id: occ.id });
@@ -104,10 +127,10 @@ export function BoardPage() {
 
   return (
     <div className="board-page">
-      <BoardHeader data={data} colors={colors} me={me} act={act} canAct={canAct} />
+      <BoardHeader data={data} colors={colors} me={me} act={act} canAct={canAct} skew={skew.current} />
       {data.sides.length === 2 && !data.readOnly && (
         <div className="acting-as">
-          <span>You coach both teams. Acting as:</span>
+          <span>{data.practice ? 'Practice pitch: you play both teams. Acting as:' : 'You coach both teams. Acting as:'}</span>
           {(['home', 'away'] as const).map((s) => (
             <button key={s} className={`small${me === s ? ' primary' : ' ghost'}`} onClick={() => setActingAs(s)}>{teams[s].name}</button>
           ))}
@@ -115,16 +138,22 @@ export function BoardPage() {
         </div>
       )}
       {data.readOnly && <div className="alert plain">This match is finished, so the pitch is read-only.</div>}
-      {!data.sides.length && <div className="alert plain">You are watching. Only the two coaches can move pieces.</div>}
+      {!data.sides.length && <div className="alert plain">You are watching. {data.practice ? 'Only the coach who set up this practice pitch can play on it.' : 'Only the two coaches can move pieces.'}</div>}
+      {data.practice && data.sides.length > 0 && <div className="alert plain">Practice only: nothing on this pitch reaches a match report or a team.</div>}
       {flash && <div className="alert error" role="alert">{flash}</div>}
 
       <div className="board-layout">
         <div className="board-main">
-          <Pitch state={state} colors={colors} sel={sel} me={me} hover={hover} setHover={setHover}
-            playerOf={playerOf} teams={teams} onSquare={clickSquare} onBall={() => canAct && setSel(sel?.kind === 'ball' ? null : { kind: 'ball' })} />
+          <PitchTools state={state} canAct={canAct} act={act} showZones={showZones}
+            setShowZones={(v) => { setShowZones(v); localStorage.setItem('pitch-zones', v ? '1' : '0'); }}
+            ruler={ruler} setRuler={(r) => { setRuler(r); setSel(null); }} />
+          <Pitch state={state} colors={colors} sel={sel} me={me} hover={hover} setHover={setHover} showZones={showZones}
+            ruler={ruler?.from ? { from: ruler.from, to: hoverSq } : state.ruler ? { from: state.ruler.from, to: state.ruler.to } : null}
+            setHoverSq={setHoverSq} onMenu={(p, x, y) => setMenu({ pieceId: p.id, x, y })}
+            playerOf={playerOf} teams={teams} onSquare={clickSquare} onBall={() => canAct && !ruler && setSel(sel?.kind === 'ball' ? null : { kind: 'ball' })} />
           <p className="muted board-help">
             {canAct
-              ? 'Click one of your circles, then an empty square to move it. Click the ball, then a square or a player, to move it. Hover any circle to see the player.'
+              ? 'Click a circle, then an empty square to move it (on your turn you can push your opponent\'s players too). Right-click a player for Star Player Points, "moved" and more. Click the ball, then a square or a player, to move it.'
               : 'Hover any circle to see the player.'}
           </p>
           <div className="dugouts">
@@ -146,33 +175,42 @@ export function BoardPage() {
             </section>
           )}
           {selected && (
-            <PiecePanel piece={selected} team={teams[selected.side]} state={state} mine={canAct && selected.side === me}
-              canAct={canAct} act={act} onClose={() => setSel(null)} color={colors[selected.side].fill} />
+            <PiecePanel piece={selected} team={teams[selected.side]} state={state} mine={canAct && data.sides.includes(selected.side)}
+              canAct={canAct} act={(a) => act(a, sideFor(selected))} onClose={() => setSel(null)} color={colors[selected.side].fill}
+              spp={data.rules.sppAwards} />
           )}
           {!sel && canAct && <LineUp side={me!} team={teams[me!]} state={state} act={act} select={(pid) => setSel({ kind: 'piece', id: pid })} />}
+          <SppPanel state={state} teams={teams} sides={data.readOnly ? [] : data.sides} act={act} spp={data.rules.sppAwards} practice={!!data.practice} />
           <DiceTray state={state} canAct={canAct} act={act} />
           <BoardLog state={state} canAct={canAct} act={act} teams={teams} />
           <div className="btn-row" style={{ marginTop: '0.4rem' }}>
-            <Link className="btn small ghost" to={`/matches/${match.id}`}>Match page & result</Link>
+            {match ? <Link className="btn small ghost" to={`/matches/${match.id}`}>Match page & result</Link>
+              : <Link className="btn small ghost" to="/practice">All practice pitches</Link>}
           </div>
         </aside>
       </div>
+      {menu && (() => {
+        const p = state.pieces.find((x) => x.id === menu.pieceId);
+        return p ? <PieceMenu menu={menu} piece={p} player={playerOf(p)} team={teams[p.side]} state={state} canAct={canAct} as={sideFor(p)}
+          own={!data.readOnly && data.sides.includes(p.side)} spp={data.rules.sppAwards} act={act} close={() => setMenu(null)}
+          measure={() => { setRuler({ from: { x: p.x!, y: p.y! } }); setSel(null); }} /> : null;
+      })()}
     </div>
   );
 }
 
 // ---------------------------------------------------------------- header
 
-function BoardHeader({ data, colors, me, act, canAct }: {
-  data: BoardResp; colors: ReturnType<typeof pieceColors>; me: Side | null; act: (a: BoardAction) => Promise<boolean>; canAct: boolean;
+function BoardHeader({ data, colors, me, act, canAct, skew }: {
+  data: BoardResp; colors: ReturnType<typeof pieceColors>; me: Side | null; act: Act; canAct: boolean; skew: number;
 }) {
   const { state, match } = data;
   const side = (s: Side) => {
-    const t = s === 'home' ? match.home : match.away;
+    const t = match ? (s === 'home' ? match.home : match.away) : null;
     const team = s === 'home' ? data.homeTeam : data.awayTeam;
     return (
       <div className={`bh-side ${s}${state.active === s ? ' active' : ''}`}>
-        {t && <TeamCrest rosterId={t.rosterId} colors={t.colors} image={t.image} size={44} />}
+        <TeamCrest rosterId={team.rosterId} colors={team.colors} image={t?.image} size={44} />
         <div style={{ minWidth: 0 }}>
           <div className="bh-name"><span className="dot" style={{ background: colors[s].fill, borderColor: colors[s].ring }} />{team.name}</div>
           <div className="bh-meta">
@@ -183,7 +221,7 @@ function BoardHeader({ data, colors, me, act, canAct }: {
                 <button className="tiny ghost" aria-label={`Add a ${s} re-roll`} onClick={() => act({ type: 'reroll', side: s, delta: 1 })}>+</button>
               </>
             )}
-            <span className="muted">coach {t?.coachName}</span>
+            {t && <span className="muted">coach {t.coachName}</span>}
           </div>
         </div>
       </div>
@@ -202,10 +240,11 @@ function BoardHeader({ data, colors, me, act, canAct }: {
         <div className="bh-turn">
           {state.half > 2 ? 'Overtime' : `Half ${state.half}`} · Turn {state.turns[state.active] + 1} · <b>{activeName}</b>
         </div>
+        <TurnClock state={state} canAct={canAct} act={act} skew={skew} />
         {canAct && (
           <div className="btn-row" style={{ justifyContent: 'center' }}>
             {me === state.active
-              ? <button className="small primary" onClick={() => act({ type: 'end_turn' })}><IconWhistle size={14} /> End turn</button>
+              ? <button className="small primary" onClick={() => act({ type: 'end_turn' }, state.active)}><IconWhistle size={14} /> End turn</button>
               : <span className="muted bh-wait">Waiting for {activeName}</span>}
           </div>
         )}
@@ -232,10 +271,12 @@ function usePitchSize(length: number, width: number) {
   return { ref, vertical, sq };
 }
 
-function Pitch({ state, colors, sel, me, hover, setHover, playerOf, teams, onSquare, onBall }: {
+function Pitch({ state, colors, sel, me, hover, setHover, playerOf, teams, onSquare, onBall, showZones, ruler, setHoverSq, onMenu }: {
   state: BoardResp['state']; colors: ReturnType<typeof pieceColors>; sel: Sel; me: Side | null; hover: string | null;
   setHover: (id: string | null) => void; playerOf: (p: Piece) => Player | null; teams: Record<Side, Team>;
   onSquare: (x: number, y: number) => void; onBall: () => void;
+  showZones: boolean; ruler: { from: Square; to: Square | null } | null; setHoverSq: (s: Square | null) => void;
+  onMenu: (p: Piece, x: number, y: number) => void;
 }) {
   const { length: L, width: W, wide } = state;
   const { ref, vertical, sq } = usePitchSize(L, W);
@@ -249,6 +290,16 @@ function Pitch({ state, colors, sel, me, hover, setHover, playerOf, teams, onSqu
   }, [L, W]);
   const onPitch = state.pieces.filter((p) => p.dugout === null && p.x != null && p.y != null);
   const hovered = hover ? onPitch.find((p) => p.id === hover) : undefined;
+  const zones = useMemo(() => (showZones ? tackleZones(state) : null), [showZones, state]);
+  // the range ruler: the band, the squares it crosses and the opposing players who could interfere
+  const measure = ruler?.to && (ruler.to.x !== ruler.from.x || ruler.to.y !== ruler.from.y) ? (() => {
+    const range = passRange(ruler.from, ruler.to!);
+    const under = squaresUnder(ruler.from, ruler.to!);
+    const thrower = onPitch.find((p) => p.x === ruler.from.x && p.y === ruler.from.y);
+    const threats = new Set(onPitch.filter((p) => thrower && p.side !== thrower.side && p.status === 'standing' && under.some((u) => u.x === p.x && u.y === p.y)).map((p) => p.id));
+    return { range, under, threats };
+  })() : null;
+  const centre = (p: Square) => { const c = pos(p.x, p.y); return { x: c.left + sq / 2, y: c.top + sq / 2 }; };
   const lineStyle = (at: number, along: 'length' | 'width'): CSSProperties =>
     (along === 'length') === !vertical ? { left: at * sq, top: 0, width: 2, height: rows * sq } : { top: at * sq, left: 0, height: 2, width: cols * sq };
 
@@ -257,8 +308,33 @@ function Pitch({ state, colors, sel, me, hover, setHover, playerOf, teams, onSqu
       <div key={`${vertical ? 'v' : 'h'}${sq}`} className={`pitch${vertical ? ' vertical' : ''}`} style={{ width: cols * sq, height: rows * sq, '--sq': `${sq}px` } as CSSProperties}>
         {squares.map(({ x, y }) => (
           <button key={`${x}-${y}`} className={`sq${(x + y) % 2 ? ' alt' : ''}${x === 0 || x === L - 1 ? ' ez' : ''}`} style={{ ...pos(x, y), width: sq, height: sq }}
-            aria-label={`Square ${x + 1}, ${y + 1}`} onClick={() => onSquare(x, y)} tabIndex={-1} />
+            aria-label={`Square ${x + 1}, ${y + 1}`} onClick={() => onSquare(x, y)} tabIndex={-1}
+            onMouseEnter={() => setHoverSq({ x, y })} />
         ))}
+        {zones && (['home', 'away'] as const).flatMap((side) => [...zones[side]].map(([k, n]) => {
+          const [x, y] = k.split(',').map(Number);
+          const both = zones[side === 'home' ? 'away' : 'home'].has(k);
+          return (
+            <div key={`${side}${k}`} className={`tz ${side}${both ? ' split' : ''}`} style={{ ...pos(x, y), width: sq, height: sq, '--tz': colors[side].fill } as CSSProperties}>
+              {n > 1 && <span>{n}</span>}
+            </div>
+          );
+        }))}
+        {measure && ruler?.to && (
+          <>
+            {measure.under.map((u) => <div key={`u${u.x},${u.y}`} className="ruler-sq" style={{ ...pos(u.x, u.y), width: sq, height: sq }} />)}
+            <svg className={`ruler ${measure.range.band}`} width={cols * sq} height={rows * sq} aria-hidden="true">
+              <line x1={centre(ruler.from).x} y1={centre(ruler.from).y} x2={centre(ruler.to).x} y2={centre(ruler.to).y} strokeWidth={Math.max(6, sq * 0.42)} />
+              <circle cx={centre(ruler.from).x} cy={centre(ruler.from).y} r={sq * 0.18} />
+            </svg>
+            <div className={`ruler-label ${measure.range.band}`} style={{ left: (centre(ruler.from).x + centre(ruler.to).x) / 2, top: (centre(ruler.from).y + centre(ruler.to).y) / 2 }}>
+              {PASS_BANDS[measure.range.band].label}
+              {PASS_BANDS[measure.range.band].modifier != null && <> ({PASS_BANDS[measure.range.band].modifier === 0 ? '+0' : PASS_BANDS[measure.range.band].modifier})</>}
+              {measure.threats.size > 0 && <> · {measure.threats.size} can interfere</>}
+            </div>
+          </>
+        )}
+        {ruler && !ruler.to && <div className="ruler-from" style={{ ...pos(ruler.from.x, ruler.from.y), width: sq, height: sq }} />}
         <div className="pline" style={lineStyle(1, 'length')} />
         <div className="pline" style={lineStyle(L - 1, 'length')} />
         <div className="pline los" style={lineStyle(L / 2, 'length')} />
@@ -274,11 +350,12 @@ function Pitch({ state, colors, sel, me, hover, setHover, playerOf, teams, onSqu
           const c = colors[p.side];
           const isSel = sel?.kind === 'piece' && sel.id === p.id;
           return (
-            <button key={p.id} className={`piece ${p.status}${isSel ? ' selected' : ''}${p.side === me ? ' mine' : ''}${pl ? '' : ' empty'}`}
+            <button key={p.id} className={`piece ${p.status}${isSel ? ' selected' : ''}${p.side === me ? ' mine' : ''}${pl ? '' : ' empty'}${p.moved ? ' moved' : ''}${measure?.threats.has(p.id) ? ' threat' : ''}`}
               style={{ ...pos(p.x!, p.y!), width: sq, height: sq, '--d': `${Math.round(sq * 0.8)}px`, '--fill': c.fill, '--ring': c.ring, fontSize: Math.max(10, sq * 0.38) } as CSSProperties}
-              aria-label={`${p.side} ${pl ? `#${pl.number} ${pl.name}` : 'unassigned circle'}${p.status !== 'standing' ? ` (${p.status})` : ''}`}
-              onClick={() => (sel?.kind === 'ball' ? onSquare(p.x!, p.y!) : onSquare(p.x!, p.y!))}
-              onMouseEnter={() => setHover(p.id)} onMouseLeave={() => setHover(null)} onFocus={() => setHover(p.id)} onBlur={() => setHover(null)}>
+              aria-label={`${p.side} ${pl ? `#${pl.number} ${pl.name}` : 'unassigned circle'}${p.status !== 'standing' ? ` (${p.status})` : ''}${p.moved ? ' (moved)' : ''}`}
+              onClick={() => onSquare(p.x!, p.y!)}
+              onContextMenu={(e) => { e.preventDefault(); setHover(null); onMenu(p, e.clientX, e.clientY); }}
+              onMouseEnter={() => { setHover(p.id); setHoverSq({ x: p.x!, y: p.y! }); }} onMouseLeave={() => setHover(null)} onFocus={() => setHover(p.id)} onBlur={() => setHover(null)}>
               <span className="disc">{pl ? pl.number : '?'}</span>
               {p.status !== 'standing' && <span className="st">{p.status === 'prone' ? 'P' : 'S'}</span>}
               {state.carrier === p.id && <span className="carry" onClick={(e) => { e.stopPropagation(); onBall(); }}><SpikedBall size={Math.round(sq * 0.42)} /></span>}
@@ -327,8 +404,9 @@ function PlayerInfo({ player, team, piece, compact = false }: { player: Player |
 
 // ---------------------------------------------------------------- side panels
 
-function PiecePanel({ piece, team, state, mine, canAct, act, onClose, color }: {
+function PiecePanel({ piece, team, state, mine, canAct, act, onClose, color, spp }: {
   piece: Piece; team: Team; state: BoardResp['state']; mine: boolean; canAct: boolean; act: (a: BoardAction) => Promise<boolean>; onClose: () => void; color: string;
+  spp: Record<string, number>;
 }) {
   const player = piece.playerId ? team.players.find((p) => p.id === piece.playerId) ?? null : null;
   const roster = getRoster(team.rosterId);
@@ -362,7 +440,10 @@ function PiecePanel({ piece, team, state, mine, canAct, act, onClose, color }: {
                 {state.carrier !== piece.id && <button className="small" onClick={() => act({ type: 'carry', pieceId: piece.id })}><SpikedBall size={14} /> Give ball</button>}
                 {BOXES.map((b) => <button key={b.box} className="small ghost" onClick={() => act({ type: 'dugout', pieceId: piece.id, box: b.box })}>To {b.label}</button>)}
               </div>
-              <p className="muted" style={{ margin: 0, fontSize: '0.85rem' }}>Click an empty square to move this player.</p>
+              <button className={`small${piece.moved ? ' primary' : ' ghost'}`} aria-pressed={!!piece.moved} onClick={() => act({ type: 'moved', pieceId: piece.id, moved: !piece.moved })}>
+                {piece.moved ? 'Moved this turn (click to unlock)' : 'Mark as moved this turn'}
+              </button>
+              <p className="muted" style={{ margin: 0, fontSize: '0.85rem' }}>{piece.moved ? 'Locked in place until the turn changes.' : 'Click an empty square to move this player.'}</p>
             </>
           ) : (
             <>
@@ -373,8 +454,22 @@ function PiecePanel({ piece, team, state, mine, canAct, act, onClose, color }: {
               </div>
             </>
           )}
+          {player && (
+            <div className="spp-awards">
+              <label>Star Player Points this game</label>
+              <div className="btn-row">
+                {AWARDS.map((a) => (
+                  <button key={a.kind} className="tiny" onClick={() => act({ type: 'award', pieceId: piece.id, kind: a.kind })}>
+                    {a.label} <span className="muted">+{spp[a.spp] ?? 0}</span>
+                  </button>
+                ))}
+              </div>
+              <EventList state={state} side={piece.side} playerId={player.id} act={act} canRemove />
+            </div>
+          )}
         </div>
       )}
+      {!mine && player && <EventList state={state} side={piece.side} playerId={player.id} act={act} canRemove={false} />}
       {!mine && canAct && piece.dugout === null && state.carrier !== piece.id && (
         <div className="btn-row" style={{ marginTop: '0.6rem' }}>
           <button className="small" onClick={() => act({ type: 'carry', pieceId: piece.id })}><SpikedBall size={14} /> Give ball</button>
@@ -506,3 +601,195 @@ function BoardLog({ state, canAct, act, teams }: { state: BoardResp['state']; ca
   );
 }
 
+// ---------------------------------------------------------------- star player points
+
+const awardLabel = (kind: string) => AWARDS.find((a) => a.kind === kind)!.label;
+
+function EventList({ state, side, playerId, act, canRemove }: {
+  state: BoardResp['state']; side: Side; playerId: string; act: (a: BoardAction) => Promise<boolean>; canRemove: boolean;
+}) {
+  const list = state.events.filter((e) => e.side === side && e.playerId === playerId);
+  if (!list.length) return null;
+  return (
+    <ul className="event-list">
+      {list.map((e) => (
+        <li key={e.id}>
+          {awardLabel(e.kind)} <span className="muted">· half {e.half}, turn {e.turn}</span>
+          {canRemove && <button className="tiny ghost" aria-label={`Remove ${awardLabel(e.kind)}`} onClick={() => act({ type: 'unaward', eventId: e.id })}>✕</button>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** Everything credited on the pitch, ready for the match report. */
+function SppPanel({ state, teams, sides, act, spp, practice }: {
+  state: BoardResp['state']; teams: Record<Side, Team>; sides: Side[]; act: Act; spp: Record<string, number>; practice: boolean;
+}) {
+  if (!state.events.length && !sides.length) return null;
+  return (
+    <section className="panel spp-panel">
+      <h2><IconStar size={18} /> Star Player Points</h2>
+      {!state.events.length ? (
+        <p className="muted" style={{ margin: 0 }}>Right-click a player (or select them) to credit a touchdown, casualty, completion or interception.{practice ? '' : ' They fill in the match report for you; the other coach still confirms it.'}</p>
+      ) : (['home', 'away'] as const).map((side) => {
+        const list = state.events.filter((e) => e.side === side);
+        if (!list.length) return null;
+        const team = teams[side];
+        const total = list.reduce((n, e) => n + (spp[AWARDS.find((a) => a.kind === e.kind)!.spp] ?? 0), 0);
+        return (
+          <div key={side} className="spp-side">
+            <div className="spp-team">{team.name} <span className="muted">· {total} SPP</span></div>
+            <ul className="event-list">
+              {list.map((e) => {
+                const pl = team.players.find((p) => p.id === e.playerId);
+                return (
+                  <li key={e.id}>
+                    <b>{pl ? `#${pl.number} ${pl.name}` : 'A player'}</b> {awardLabel(e.kind)}
+                    {sides.includes(side) && <button className="tiny ghost" aria-label={`Remove ${awardLabel(e.kind)}`} onClick={() => act({ type: 'unaward', eventId: e.id }, side)}>✕</button>}
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+
+/** Right-click menu on a player. */
+function PieceMenu({ menu, piece, player, team, state, canAct, as, own, spp, act, close, measure }: {
+  menu: NonNullable<Menu>; piece: Piece; player: Player | null; team: Team; state: BoardResp['state']; canAct: boolean;
+  /** The side to act as for this piece (null: hands off). */
+  as: Side | null; own: boolean; spp: Record<string, number>; act: Act; close: () => void; measure: () => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [at, setAt] = useState({ left: menu.x, top: menu.y });
+  useLayoutEffect(() => {
+    const r = ref.current!.getBoundingClientRect();
+    setAt({ left: Math.max(4, Math.min(menu.x, window.innerWidth - r.width - 4)), top: Math.max(4, Math.min(menu.y, window.innerHeight - r.height - 4)) });
+  }, [menu.x, menu.y]);
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, [close]);
+  const run = async (a: BoardAction) => { close(); await act(a, as); };
+  const onPitch = piece.dugout === null;
+  return (
+    <div className="menu-backdrop" onClick={close} onContextMenu={(e) => { e.preventDefault(); close(); }}>
+      <div ref={ref} className="piece-menu" role="menu" style={at} onClick={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}>
+        <div className="pm-head">{player ? `#${player.number} ${player.name}` : 'Unassigned circle'} <span className="muted">· {team.name}</span></div>
+        {own && player && (
+          <>
+            <div className="pm-label">Star Player Points</div>
+            {AWARDS.map((a) => (
+              <button key={a.kind} role="menuitem" onClick={() => run({ type: 'award', pieceId: piece.id, kind: a.kind })}>
+                {a.label}<span className="pm-spp">+{spp[a.spp] ?? 0} SPP</span>
+              </button>
+            ))}
+          </>
+        )}
+        {own && onPitch && (
+          <>
+            <div className="pm-label">This turn</div>
+            <button role="menuitem" onClick={() => run({ type: 'moved', pieceId: piece.id, moved: !piece.moved })}>{piece.moved ? 'Unlock (not moved)' : 'Mark as moved'}</button>
+          </>
+        )}
+        {as && onPitch && (
+          <>
+            <div className="pm-label">{own ? 'Status' : 'Block result'}</div>
+            {(['standing', 'prone', 'stunned'] as const).filter((st) => st !== piece.status).map((st) => (
+              <button key={st} role="menuitem" onClick={() => run({ type: 'status', pieceId: piece.id, status: st })}>{st === 'standing' ? 'Stand up' : st === 'prone' ? 'Knock down (Prone)' : 'Stunned'}</button>
+            ))}
+            {BOXES.map((b) => <button key={b.box} role="menuitem" onClick={() => run({ type: 'dugout', pieceId: piece.id, box: b.box })}>To {b.label}</button>)}
+          </>
+        )}
+        {canAct && onPitch && (
+          <>
+            <div className="pm-label">Ball</div>
+            {state.carrier !== piece.id && <button role="menuitem" onClick={() => run({ type: 'carry', pieceId: piece.id })}>Give the ball</button>}
+            <button role="menuitem" onClick={() => { close(); measure(); }}>Measure a pass from here</button>
+          </>
+        )}
+        {!canAct && <div className="pm-label">You are watching.</div>}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- tools
+
+const fmtClock = (ms: number) => {
+  const t = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
+};
+const CLOCK_CHOICES = [0, 60, 120, 180, 240, 300, 360];
+
+function TurnClock({ state, canAct, act, skew }: { state: BoardResp['state']; canAct: boolean; act: Act; skew: number }) {
+  const [, tick] = useState(0);
+  const [open, setOpen] = useState(false);
+  useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 500); return () => clearInterval(t); }, []);
+  const { seconds, force, startedAt } = state.timer;
+  const elapsed = startedAt ? Date.now() + skew - Date.parse(startedAt) : 0;
+  const left = seconds * 1000 - elapsed;
+  const shown = !startedAt ? (seconds ? fmtClock(seconds * 1000) : '0:00') : seconds ? fmtClock(left) : fmtClock(elapsed);
+  const state_ = !startedAt ? 'idle' : seconds && left <= 0 ? 'over' : seconds && left <= 30_000 ? 'low' : 'run';
+  return (
+    <div className="turn-clock">
+      <span className={`tc-time ${state_}`} role="timer" aria-label="Turn clock">{shown}</span>
+      <span className="tc-note muted">
+        {!startedAt ? 'starts at the next turn' : state_ === 'over' ? (force ? 'time up' : "time's up (not enforced)") : seconds ? (force ? 'ends the turn at 0' : 'reminder only') : 'this turn so far'}
+      </span>
+      {canAct && (
+        <>
+          <button className="tiny ghost" onClick={() => act({ type: 'timer_start' })} title="Restart the clock for this turn">{startedAt ? 'Restart' : 'Start'}</button>
+          <button className="tiny ghost" aria-expanded={open} onClick={() => setOpen(!open)}>Clock</button>
+        </>
+      )}
+      {open && canAct && (
+        <div className="tc-settings">
+          <label>Time per turn
+            <select value={seconds} onChange={(e) => act({ type: 'timer', seconds: Number(e.target.value), force })}>
+              {CLOCK_CHOICES.map((c) => <option key={c} value={c}>{c ? `${c / 60} min` : 'No limit (count up)'}</option>)}
+            </select>
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={force} disabled={!seconds} onChange={(e) => act({ type: 'timer', seconds, force: e.target.checked })} />
+            Running out ends the turn
+          </label>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PitchTools({ state, canAct, act, showZones, setShowZones, ruler, setRuler }: {
+  state: BoardResp['state']; canAct: boolean; act: Act; showZones: boolean; setShowZones: (v: boolean) => void;
+  ruler: { from: Square | null } | null; setRuler: (r: { from: Square | null } | null) => void;
+}) {
+  const loose = !!state.ball && !state.carrier;
+  const edge = loose && (state.ball!.x === 0 || state.ball!.y === 0 || state.ball!.x === state.length - 1 || state.ball!.y === state.width - 1);
+  return (
+    <div className="pitch-tools">
+      <div className="btn-row">
+        <button className={`small${showZones ? ' primary' : ' ghost'}`} aria-pressed={showZones} onClick={() => setShowZones(!showZones)}>Tackle zones</button>
+        {canAct && <button className={`small${ruler ? ' primary' : ' ghost'}`} aria-pressed={!!ruler} onClick={() => setRuler(ruler ? null : { from: null })}>Range ruler</button>}
+        {canAct && state.ruler && !ruler && <button className="small ghost" onClick={() => act({ type: 'ruler_clear' })}>Clear ruler</button>}
+      </div>
+      {canAct && loose && (
+        <div className="btn-row">
+          <span className="muted pt-label"><SpikedBall size={14} /> Loose ball:</span>
+          <button className="small" onClick={() => act({ type: 'scatter', mode: 'bounce' })} title="D8, one square (a bounce)">Bounce</button>
+          <button className="small" onClick={() => act({ type: 'scatter', mode: 'scatter' })} title="D8 three times, one square each (an inaccurate pass)">Scatter ×3</button>
+          <button className="small" onClick={() => act({ type: 'scatter', mode: 'deviate' })} title="D8 direction, D6 squares (a kick-off, or a wildly inaccurate pass)">Deviate</button>
+          {edge && <button className="small" onClick={() => act({ type: 'throw_in' })} title="Throw-in template: D6 direction, 2D6 squares">Throw-in</button>}
+        </div>
+      )}
+      {ruler && (
+        <p className="tool-hint">{ruler.from ? 'Now click the target square. The ruler shows the range and who could interfere.' : 'Click the thrower, or the square to measure from.'}</p>
+      )}
+    </div>
+  );
+}

@@ -1036,7 +1036,8 @@ describe('13. The virtual pitch', () => {
     expect(s.state.rerolls).toEqual({ home: 1, away: 1 });
     expect(s.sides).toEqual(['home']);
     expect(s.readOnly).toBe(false);
-    expect(s.rules).toEqual({ name: 'Sevens + BB2025 progression', playersOnPitch: 7 });
+    expect(s.rules).toMatchObject({ name: 'Sevens + BB2025 progression', playersOnPitch: 7 });
+    expect(s.rules.sppAwards.td).toBe(3);
     expect((await cat.ok('GET', `/boards/${match}`)).sides).toEqual(['away']);
     expect((await dee.ok('GET', `/boards/${match}`)).sides).toEqual([]); // spectators can watch
     // home pieces start in the home half, away pieces in the away half
@@ -1052,8 +1053,10 @@ describe('13. The virtual pitch', () => {
     const catPiece = mine(s, catSide)[0];
     const bobPiece = mine(s, bobSide)[0];
     refused(await act(dee, { type: 'roll', kind: 'd6' }), 403, 'Only the two coaches');
-    refused(await act(bob, { type: 'move', pieceId: catPiece.id, x: 5, y: 5 }), 400, 'your own');
-    refused(await act(bob, { type: 'status', pieceId: catPiece.id, status: 'prone' }), 400, 'your own');
+    // it is Bob's turn: Cat may not touch Bob's pieces, Bob may push Cat's but not reassign them
+    refused(await act(cat, { type: 'move', pieceId: bobPiece.id, x: 5, y: 5 }), 400, 'on your own turn');
+    refused(await act(cat, { type: 'status', pieceId: bobPiece.id, status: 'prone' }), 400, 'on your own turn');
+    refused(await act(bob, { type: 'assign', pieceId: catPiece.id, playerId: null }), 400, 'your own');
     refused(await act(bob, { type: 'move', pieceId: bobPiece.id, x: 5, y: 5 }, 'away'), 403, "don't coach the away team"); // cannot pose as the other side
     refused(await act(bob, { type: 'explode' }), 400, 'Unknown action');
     refused(await bob.post(`/boards/${match}/action`, {}), 400, 'Missing action');
@@ -1248,7 +1251,7 @@ describe('14. History is kept', () => {
     await srv.start();
     expect(await bob.ok('GET', `/teams/${ids.anaOrcs}`)).toEqual({ ...team, canEdit: false });
     expect(await bob.ok('GET', `/competitions/${ids.spring}`)).toEqual(comp);
-    expect(await bob.ok('GET', `/boards/${boards[0]}`)).toEqual(board);
+    expect({ ...(await bob.ok('GET', `/boards/${boards[0]}`)), now: 0 }).toEqual({ ...board, now: 0 });
     expect((await ana.ok('GET', '/settings')).leagueName).toBe('Acceptance League');
     const dash = await ana.ok('GET', '/dashboard');
     expect(dash.recent.length).toBeGreaterThan(0);

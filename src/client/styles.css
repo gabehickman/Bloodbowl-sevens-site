@@ -844,3 +844,65 @@ label.btn { cursor: pointer; }
 .champions { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: 0.7rem; }
 .champ-card { display: flex; gap: 0.7rem; align-items: center; min-width: 0; }
 .champ-card .kicker { display: block; }
+
+/* ------------------------------------------------------------------ virtual pitch tools */
+.pitch-tools { display: grid; gap: 0.4rem; margin-bottom: 0.7rem; }
+.pitch-tools .btn-row { justify-content: center; align-items: center; }
+.pt-label { display: inline-flex; align-items: center; gap: 0.3rem; font: 600 0.85rem/1 var(--label); }
+.tool-hint { margin: 0; text-align: center; color: var(--gold-light); font: 600 0.9rem/1.3 var(--label); }
+.tz { position: absolute; pointer-events: none; z-index: 1; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tz) 60%, #fff);
+  background: repeating-linear-gradient(45deg, color-mix(in srgb, var(--tz) 55%, #fff) 0 2px, transparent 2px 7px), color-mix(in srgb, var(--tz) 40%, transparent); }
+.tz.away { background: repeating-linear-gradient(-45deg, color-mix(in srgb, var(--tz) 55%, #fff) 0 2px, transparent 2px 7px), color-mix(in srgb, var(--tz) 40%, transparent); }
+.tz.split.home { clip-path: polygon(0 0, 100% 0, 0 100%); }
+.tz.split.away { clip-path: polygon(100% 0, 100% 100%, 0 100%); }
+.tz span { position: absolute; font: 700 0.62rem/1 var(--label); color: #fff; text-shadow: 0 1px 2px #000; padding: 2px 3px; }
+.tz.home span { left: 0; top: 0; }
+.tz.away span { right: 0; bottom: 0; }
+.ruler { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 3; overflow: visible; }
+.ruler line { stroke-linecap: round; stroke-opacity: 0.55; }
+.ruler circle { fill: #fff; fill-opacity: 0.9; }
+.ruler.quick line { stroke: #f5f1e6; }
+.ruler.short line { stroke: #f1cd6b; }
+.ruler.long line { stroke: #e98b3a; }
+.ruler.bomb line { stroke: #d94040; }
+.ruler.out line { stroke: #555; stroke-dasharray: 6 8; }
+.ruler-sq { position: absolute; pointer-events: none; z-index: 1; box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.55); background: rgba(255, 255, 255, 0.12); }
+.ruler-from { position: absolute; pointer-events: none; z-index: 1; box-shadow: inset 0 0 0 3px var(--gold-light); animation: glow 1.2s ease-in-out infinite; }
+.ruler-label { position: absolute; z-index: 6; pointer-events: none; transform: translate(-50%, -140%); white-space: nowrap; padding: 0.2rem 0.5rem; border-radius: 4px;
+  background: #14110e; color: var(--gold-light); font: 700 0.8rem/1.2 var(--label); border: 1px solid var(--brass); box-shadow: 0 4px 10px rgba(0, 0, 0, 0.5); }
+.ruler-label.bomb, .ruler-label.out { color: #ff9b9b; }
+.piece.moved .disc { background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--fill) 35%, #fff), color-mix(in srgb, var(--fill) 55%, #fff) 55%, color-mix(in srgb, var(--fill) 70%, #fff)); border-color: color-mix(in srgb, var(--ring) 50%, #fff); color: #14110e; text-shadow: 0 0 2px #fff; }
+.piece.threat .disc { box-shadow: 0 0 0 3px #d94040, 0 0 12px 3px rgba(217, 64, 64, 0.8); }
+
+.turn-clock { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 0.35rem; margin-bottom: 0.4rem; position: relative; }
+.tc-time { font: 700 1.25rem/1 var(--label); color: var(--chalk); font-variant-numeric: tabular-nums; padding: 0.15rem 0.45rem; border-radius: 4px; background: rgba(0, 0, 0, 0.35); }
+.tc-time.idle { color: #a99a7a; }
+.tc-time.low { color: #f1cd6b; }
+.tc-time.over { color: #fff; background: #9c1f1f; }
+.tc-note { font-size: 0.75rem; }
+.tc-settings { position: absolute; top: 100%; left: 50%; transform: translateX(-50%); z-index: 20; display: grid; gap: 0.45rem; padding: 0.6rem 0.7rem; min-width: 220px; text-align: left;
+  background: #1f1a15; border: 1px solid var(--brass); border-radius: 6px; box-shadow: 0 10px 24px rgba(0, 0, 0, 0.6); }
+.tc-settings label { display: grid; gap: 0.25rem; font: 600 0.8rem/1.2 var(--label); color: #d8cba9; }
+.tc-settings label.check { display: flex; align-items: center; gap: 0.4rem; }
+
+.menu-backdrop { position: fixed; inset: 0; z-index: 50; }
+.piece-menu { position: fixed; z-index: 51; min-width: 220px; max-width: min(300px, 94vw); max-height: 90vh; overflow-y: auto; padding: 0.35rem; border-radius: 6px;
+  background: linear-gradient(180deg, #2b241d, #17130f); border: 1px solid var(--brass); box-shadow: 0 14px 30px rgba(0, 0, 0, 0.7); }
+.piece-menu button { display: flex; width: 100%; justify-content: space-between; gap: 0.6rem; text-align: left; min-height: 0; padding: 0.35rem 0.55rem; border: 0; border-radius: 4px;
+  background: none; box-shadow: none; color: var(--chalk); font: 600 0.88rem/1.2 var(--label); text-transform: none; letter-spacing: 0; }
+.piece-menu button:hover, .piece-menu button:focus-visible { background: rgba(214, 168, 58, 0.2); }
+.pm-head { padding: 0.3rem 0.55rem 0.4rem; font: 700 0.95rem/1.2 var(--label); color: var(--gold-light); border-bottom: 1px solid rgba(214, 168, 58, 0.25); overflow-wrap: anywhere; }
+.pm-label { padding: 0.45rem 0.55rem 0.15rem; font: 600 0.7rem/1 var(--label); text-transform: uppercase; letter-spacing: 0.1em; color: #a99a7a; }
+.pm-spp { color: var(--gold); font-size: 0.8rem; }
+
+.spp-awards { display: grid; gap: 0.35rem; }
+.spp-awards > label { font: 600 0.8rem/1.2 var(--label); text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+.event-list { list-style: none; margin: 0.3rem 0 0; padding: 0; display: grid; gap: 0.2rem; font-size: 0.88rem; }
+.event-list li { display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap; }
+.event-list li button { margin-left: auto; }
+.spp-side + .spp-side { margin-top: 0.6rem; }
+.spp-team { font: 700 0.9rem/1.2 var(--label); color: var(--fg-strong, inherit); text-transform: uppercase; letter-spacing: 0.05em; overflow-wrap: anywhere; }
+.practice-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.45rem; }
+.practice-list li { display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
+.practice-list li button { margin-left: auto; }
+.pitch-check ul { margin: 0.4rem 0 0; padding-left: 1.1rem; }

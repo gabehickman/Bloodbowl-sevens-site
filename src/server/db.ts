@@ -94,6 +94,15 @@ function migrate(db: DB) {
       data BLOB NOT NULL,
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+    CREATE TABLE IF NOT EXISTS practice_boards (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      coach_id INTEGER NOT NULL REFERENCES coaches(id) ON DELETE CASCADE,
+      home_team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+      away_team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+      state TEXT NOT NULL,
+      version INTEGER NOT NULL DEFAULT 1,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
     CREATE TABLE IF NOT EXISTS boards (
       match_id INTEGER PRIMARY KEY REFERENCES matches(id) ON DELETE CASCADE,
       state TEXT NOT NULL,

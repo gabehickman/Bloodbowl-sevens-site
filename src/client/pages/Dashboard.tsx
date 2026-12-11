@@ -2,7 +2,7 @@ import { Link } from 'react-router-dom';
 import { useAuth } from '../main.tsx';
 import { Loading, useApi, useLeague } from '../util.tsx';
 import { HeroArt } from '../art/HeroArt.tsx';
-import { IconCalendar, IconHelmet, IconPlus, IconTrophy, IconLevelUp } from '../art/Icons.tsx';
+import { IconCalendar, IconHelmet, IconPlus, IconTrophy, IconLevelUp, IconPitch } from '../art/Icons.tsx';
 import { Empty, Fixture, TeamCard, type MatchSummary, type TeamSummary } from '../components/Ui.tsx';
 
 export type { MatchSummary, TeamSummary };
@@ -30,7 +30,10 @@ export function Dashboard() {
               {!levelUps && !toConfirm ? 'The crowd is restless. Time to get some blood on the pitch.' : ''}
             </p>
           </div>
-          <Link className="btn primary" to="/teams/new"><IconPlus size={18} /> Draft a team</Link>
+          <div className="btn-row">
+            <Link className="btn ghost" to="/practice"><IconPitch size={18} /> Practice pitch</Link>
+            <Link className="btn primary" to="/teams/new"><IconPlus size={18} /> Draft a team</Link>
+          </div>
         </div>
       </section>
 
