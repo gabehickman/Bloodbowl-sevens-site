@@ -24,15 +24,23 @@ export class TestServer {
   readonly sent: Mail[] = [];
   /** Make the next sends fail, as if the mail server were down. */
   failMail = false;
+  /** Discord posts the site "made" (only with { discord: true }). */
+  readonly posts: { url: string; body: any }[] = [];
+  /** Make the next posts fail, as if Discord were down. */
+  failDiscord = false;
   jobs!: Jobs;
-  constructor(private opts: { mail?: boolean; siteUrl?: string } = {}) {}
+  constructor(private opts: { mail?: boolean; siteUrl?: string; discord?: boolean; discordWebhook?: string } = {}) {}
   async start() {
     this.db = openDb(this.file);
     const mailer: Mailer | null = this.opts.mail ? {
       describe: 'test mailbox',
       send: async (m) => { if (this.failMail) throw new Error('Mail server unavailable'); this.sent.push(m); },
     } : null;
-    const app = createApp(this.db, { backupDir: this.backupDir, mailer, siteUrl: this.opts.siteUrl });
+    const discordTransport = this.opts.discord ? async (url: string, body: unknown) => {
+      if (this.failDiscord) throw new Error('Discord answered 404: Unknown Webhook');
+      this.posts.push({ url, body });
+    } : null;
+    const app = createApp(this.db, { backupDir: this.backupDir, mailer, siteUrl: this.opts.siteUrl, discordTransport, discordWebhook: this.opts.discordWebhook });
     this.jobs = app.locals.jobs as Jobs;
     this.server = app.listen(0);
     await new Promise((r) => this.server.once('listening', r));
@@ -43,6 +51,8 @@ export class TestServer {
     await new Promise((r) => this.server.close(r));
     this.db.close();
   }
+  /** Discord posts so far, after letting pending sends finish. */
+  async discordPosts() { await new Promise((r) => setTimeout(r, 5)); return this.posts.map((p) => p.body); }
   /** Emails to one address, after letting pending sends finish. */
   async mailTo(to: string) { await new Promise((r) => setTimeout(r, 5)); return this.sent.filter((m) => m.to === to); }
   async dispose() {

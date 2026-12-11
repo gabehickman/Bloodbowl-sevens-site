@@ -95,7 +95,10 @@ It never touches your league database: the browser step runs its own server on p
 | `BACKUP_DIR` | `backups/` next to the database | Where the daily automatic backups go (the last 14 are kept). |
 | `SMTP_URL` | unset | Email server, e.g. `smtps://you%40gmail.com:APP-PASSWORD@smtp.gmail.com:465`. Without it the site sends no email. (Or use `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_SECURE`.) |
 | `MAIL_FROM` | the SMTP user | Sender shown on emails, e.g. `Sevens League <you@gmail.com>`. |
+| `DISCORD_WEBHOOK_URL` | unset | Optional: fixes the league's Discord channel on the server. Normally the commissioner pastes the webhook on the Commissioner page instead. |
 | `SITE_URL` | unset | The site's address, used for links in emails, e.g. `https://my-league.fly.dev`. |
+
+**Discord (optional, instead of or as well as email):** in Discord, open the league channel's settings → **Integrations** → **Webhooks** → **New Webhook**, then **Copy Webhook URL**. Paste it under **Discord channel** on the Commissioner page and press **Send a test message**. Tick which events are posted: results (the opponent is pinged to confirm), fixtures (new rounds, friendlies, champions) and play-by reminders. Each coach can add their Discord user ID on their **Account** page to be @mentioned. The page explains how to find it (Developer Mode → right-click your name → Copy User ID). Nothing else is needed: no bot and no server settings. `SITE_URL` makes the posts link back to the site.
 
 **Email with Gmail:** turn on 2-step verification for the Google account, create an *app password* (Google Account → Security → App passwords), and use it in `SMTP_URL` (write the `@` in the address as `%40`). On Fly.io: `fly secrets set SMTP_URL='smtps://…' MAIL_FROM='Sevens League <you@gmail.com>' SITE_URL='https://your-app.fly.dev'`. Each coach adds their own address and picks what to be emailed about on the **Account** page; the commissioner page has a "send a test email" button.
 

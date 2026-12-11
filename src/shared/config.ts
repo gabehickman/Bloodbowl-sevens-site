@@ -111,4 +111,12 @@ export const EMAIL_KINDS = {
   backups: { label: 'Weekly backup', help: 'A copy of the whole league once a week, as an attachment (commissioners only).', adminOnly: true },
 } as const;
 export type EmailKind = keyof typeof EMAIL_KINDS;
+/** What the league's Discord channel can be told about (the commissioner picks). */
+export const DISCORD_KINDS = {
+  results: { label: 'Match results', help: 'A result is entered (the opponent is pinged to confirm it), confirmed, rejected or reverted.' },
+  fixtures: { label: 'Fixtures', help: 'A competition starts or draws its next round, a friendly is arranged, or a competition finishes.' },
+  reminders: { label: 'Play-by reminders', help: 'Two days before a round must be played, the games still unplayed (their coaches are pinged).' },
+} as const;
+export type DiscordKind = keyof typeof DISCORD_KINDS;
+export const DEFAULT_DISCORD_EVENTS: Record<DiscordKind, boolean> = { results: true, fixtures: true, reminders: true };
 export const DEFAULT_EMAIL_PREFS: Record<EmailKind, boolean> = { results: true, fixtures: true, reminders: true, backups: true };

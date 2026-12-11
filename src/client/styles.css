@@ -906,3 +906,7 @@ label.btn { cursor: pointer; }
 .practice-list li { display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
 .practice-list li button { margin-left: auto; }
 .pitch-check ul { margin: 0.4rem 0 0; padding-left: 1.1rem; }
+code.webhook { overflow-wrap: anywhere; font-size: 0.85em; }
+.help-details { margin-top: 0.5rem; }
+.help-details summary { cursor: pointer; font: 600 0.85rem/1.2 var(--label); color: var(--muted); }
+.help-details ol { margin: 0.4rem 0 0; padding-left: 1.2rem; }

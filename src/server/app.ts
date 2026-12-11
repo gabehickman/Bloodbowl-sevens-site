@@ -16,10 +16,11 @@ import {
 import { getRoster } from '../shared/rules.ts';
 import { GameNightError, applyGameNight, budgets, parseGameNight, type GameNightAction } from '../shared/gamenight.ts';
 import { BoardError, applyBoardAction, expireTurn, newBoard, normalizeBoard, pitchTally, type BoardAction, type BoardState, type Side } from '../shared/board.ts';
-import { DEFAULT_LEAGUE_SETTINGS, EMAIL_KINDS, type EmailKind, type LeagueSettings } from '../shared/config.ts';
+import { DEFAULT_DISCORD_EVENTS, DEFAULT_LEAGUE_SETTINGS, DISCORD_KINDS, EMAIL_KINDS, type DiscordKind, type EmailKind, type LeagueSettings } from '../shared/config.ts';
 import { BackupError, createBackup, isBackupName, listBackups, restoreBackup } from './backup.ts';
 import { validEmail, type Mailer } from './mail.ts';
 import { createNotifier, prefsOf } from './notify.ts';
+import { maskWebhook, validDiscordId, validWebhook, type DiscordTransport } from './discord.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -32,6 +33,10 @@ export interface AppOptions {
   mailer?: Mailer | null;
   /** The site's public address for links in emails (otherwise the address visitors use). */
   siteUrl?: string;
+  /** Posts to Discord. Without it, nothing is posted. */
+  discordTransport?: DiscordTransport | null;
+  /** A webhook fixed by the server (DISCORD_WEBHOOK_URL); it overrides the one saved on the Commissioner page. */
+  discordWebhook?: string;
 }
 
 interface TeamRow { id: number; coach_id: number; name: string; roster_id: string; status: string; data: string; ruleset_id: number | null; image_v: number; created_at: string; updated_at: string; coach_name?: string }
@@ -187,7 +192,22 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     if (!opts.siteUrl && req.headers.host) seenOrigin = `${String(req.headers['x-forwarded-proto'] ?? req.protocol).split(',')[0]}://${req.headers.host}`;
     next();
   });
+  // ---------- Discord: the league channel's webhook, saved by the commissioner (or fixed by the server) ----------
+  type DiscordSaved = { url: string | null; events: Record<DiscordKind, boolean> };
+  const discordSaved = (): DiscordSaved => {
+    const row = db.prepare(`SELECT value FROM settings WHERE key = 'discord'`).get() as { value: string } | undefined;
+    const v = row ? JSON.parse(row.value) as Partial<DiscordSaved> : {};
+    return { url: v.url ?? null, events: { ...DEFAULT_DISCORD_EVENTS, ...v.events } };
+  };
+  const discordUrl = () => (opts.discordWebhook && validWebhook(opts.discordWebhook) ? opts.discordWebhook.trim() : discordSaved().url);
+  const discordConfig = () => {
+    const url = discordUrl();
+    return url && opts.discordTransport ? { url, events: discordSaved().events, username: getSettings().leagueName } : null;
+  };
+
   const notify = createNotifier({
+    discord: discordConfig,
+    discordTransport: opts.discordTransport ?? undefined,
     db,
     mailer: opts.mailer ?? null,
     siteUrl: () => opts.siteUrl ?? seenOrigin,
@@ -196,6 +216,8 @@ export function createApp(db: DB, opts: AppOptions = {}) {
   });
   /** Runs anything that must not break the request it follows (emails). */
   const quietly = (fn: () => void) => { try { fn(); } catch (e) { console.error('Notification failed:', e); } };
+
+  const setSetting = (key: string, value: string) => db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value);
 
   // ---------- auth ----------
   api.get('/auth/status', wrap((_req, res) => {
@@ -290,15 +312,23 @@ export function createApp(db: DB, opts: AppOptions = {}) {
 
   // ---------- my account: email address and which emails I want ----------
   const accountOf = (id: number) => {
-    const row = db.prepare('SELECT email, email_prefs, is_admin FROM coaches WHERE id = ?').get(id) as { email: string | null; email_prefs: string | null; is_admin: number };
-    return { email: row.email ?? '', prefs: prefsOf(row), mailEnabled: !!opts.mailer };
+    const row = db.prepare('SELECT email, email_prefs, is_admin, discord_id FROM coaches WHERE id = ?').get(id) as { email: string | null; email_prefs: string | null; is_admin: number; discord_id: string | null };
+    return { email: row.email ?? '', prefs: prefsOf(row), mailEnabled: !!opts.mailer, discordId: row.discord_id ?? '', discordEnabled: !!discordConfig() };
   };
   api.get('/account', wrap((req, res) => { res.json(accountOf(req.coach!.id)); }));
   api.put('/account', wrap((req, res) => {
-    const email = String(req.body.email ?? '').trim();
+    // each field is optional: what is left out stays as it is
+    const email = req.body.email === undefined
+      ? ((db.prepare('SELECT email FROM coaches WHERE id = ?').get(req.coach!.id) as { email: string | null }).email ?? '')
+      : String(req.body.email ?? '').trim();
     if (email && !validEmail(email)) return res.status(400).json({ error: "That doesn't look like an email address." });
     const prefs = prefsOf(db.prepare('SELECT email_prefs FROM coaches WHERE id = ?').get(req.coach!.id) as { email_prefs: string | null });
     for (const k of Object.keys(EMAIL_KINDS) as EmailKind[]) if (typeof req.body.prefs?.[k] === 'boolean') prefs[k] = req.body.prefs[k];
+    if (req.body.discordId !== undefined) {
+      const discordId = String(req.body.discordId ?? '').trim();
+      if (discordId && !validDiscordId(discordId)) return res.status(400).json({ error: 'A Discord user ID is a long number (17 to 20 digits), not your user name. See the help below the box.' });
+      db.prepare('UPDATE coaches SET discord_id = ? WHERE id = ?').run(discordId || null, req.coach!.id);
+    }
     db.prepare('UPDATE coaches SET email = ?, email_prefs = ? WHERE id = ?').run(email || null, JSON.stringify(prefs), req.coach!.id);
     res.json(accountOf(req.coach!.id));
   }));
@@ -993,6 +1023,36 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     }
   });
   api.get('/admin/email', requireAdmin, wrap((_req, res) => { res.json(notify.status()); }));
+
+  const discordView = () => {
+    const saved = discordSaved();
+    const fixed = !!(opts.discordWebhook && validWebhook(opts.discordWebhook));
+    const url = discordUrl();
+    return {
+      available: !!opts.discordTransport, fromServer: fixed, connected: !!url, webhook: url ? maskWebhook(url) : null,
+      events: saved.events, ...notify.discordStatus(),
+      coachesWithId: (db.prepare('SELECT COUNT(*) AS n FROM coaches WHERE discord_id IS NOT NULL').get() as { n: number }).n,
+    };
+  };
+  api.get('/admin/discord', requireAdmin, wrap((_req, res) => { res.json(discordView()); }));
+  api.put('/admin/discord', requireAdmin, wrap((req, res) => {
+    const saved = discordSaved();
+    const b = req.body ?? {};
+    if (b.url !== undefined) {
+      const url = String(b.url ?? '').trim();
+      if (url && !validWebhook(url)) return res.status(400).json({ error: "That isn't a Discord webhook URL. In Discord: channel settings → Integrations → Webhooks → New Webhook → Copy Webhook URL. It starts with https://discord.com/api/webhooks/." });
+      saved.url = url || null;
+    }
+    for (const k of Object.keys(DISCORD_KINDS) as DiscordKind[]) if (typeof b.events?.[k] === 'boolean') saved.events[k] = b.events[k];
+    setSetting('discord', JSON.stringify(saved));
+    res.json(discordView());
+  }));
+  api.post('/admin/discord/test', requireAdmin, wrap((req, res) => {
+    if (!opts.discordTransport) return res.status(400).json({ error: 'Discord posting is turned off on this server.' });
+    const problem = notify.discordTest(req.coach!.id);
+    if (problem) return res.status(400).json({ error: problem });
+    res.json({ ok: true });
+  }));
 
   api.get('/admin/backups', requireAdmin, backupErrors((_req, res) => {
     res.json({ enabled: !!opts.backupDir, backups: opts.backupDir ? listBackups(opts.backupDir) : [] });

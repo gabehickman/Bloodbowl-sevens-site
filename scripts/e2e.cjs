@@ -972,6 +972,37 @@ let browser;
     await guest.context().close();
   });
 
+  await step('discord: connect the channel, test, events, coach ID, disconnect', async () => {
+    await a.goto(`${B}/admin`);
+    await a.waitForSelector('h2:has-text("Discord channel")');
+    await refusal(a, async () => {
+      await a.fill('input[aria-label="Discord webhook URL"]', 'https://example.com/not-a-webhook');
+      await a.click('button:has-text("Connect")');
+    }, /isn't a Discord webhook/);
+    await a.fill('input[aria-label="Discord webhook URL"]', 'https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz_ABCDEFG-123');
+    await a.click('button:has-text("Connect")');
+    await a.waitForSelector('code.webhook');
+    await a.click('button:has-text("Send a test message")');
+    await a.waitForSelector('.alert.ok:has-text("Test message sent")');
+    await a.click('input[aria-label="Post Play-by reminders"]');
+    await a.waitForSelector('.alert.ok:has-text("play-by reminders: off")');
+    await a.click('input[aria-label="Post Play-by reminders"]');
+    // the coach's own Discord ID, for @mentions
+    await a.reload();
+    await a.waitForSelector('input[aria-label="Discord user ID"]');
+    await a.click('summary:has-text("How do I find my Discord user ID?")');
+    await refusal(a, async () => {
+      await a.fill('input[aria-label="Discord user ID"]', 'Gabe#1234');
+      await a.click('section:has(input[aria-label="Discord user ID"]) button:has-text("Save")');
+    }, /17 to 20 digits/);
+    await a.fill('input[aria-label="Discord user ID"]', '123456789012345678');
+    await a.click('section:has(input[aria-label="Discord user ID"]) button:has-text("Save")');
+    await a.waitForSelector('.alert.ok:has-text("Discord ID saved")');
+    await snap(a, 'admin-discord');
+    await a.click('button:has-text("Disconnect")');
+    await a.waitForSelector('.alert.ok:has-text("disconnected")');
+  });
+
   // ---------------------------------------------------------- remaining screens
   for (const [path, name] of [['/', 'dashboard'], ['/teams', 'teams'], ['/rules', 'rules'], ['/rules/teams', 'rules-teams'], ['/rules/skills', 'rules-skills'],
     ['/rules/advancement', 'rules-adv'], ['/rules/faq', 'rules-faq'], ['/rules/sources', 'rules-sources'], ['/admin', 'admin'], ['/art', 'art']]) {

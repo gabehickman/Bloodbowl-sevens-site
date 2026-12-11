@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { api } from '../api.ts';
 import { useAuth } from '../main.tsx';
 import { Loading, fmtDate, invalidateSettings, useApi, useRulesets } from '../util.tsx';
-import { EMAIL_KINDS, type EmailKind, type LeagueSettings } from '../../shared/config.ts';
+import { DISCORD_KINDS, EMAIL_KINDS, type DiscordKind, type EmailKind, type LeagueSettings } from '../../shared/config.ts';
 import { PageHeader, type TeamSummary } from '../components/Ui.tsx';
 import { IconCog, IconScroll } from '../art/Icons.tsx';
 
@@ -24,7 +24,7 @@ export function AdminPage() {
 
   return (
     <>
-      <PageHeader kicker={me?.name} title={me?.is_admin ? "Commissioner's office" : 'Account'} sub={me?.is_admin ? 'League settings, coaches, team ownership, email and backups.' : 'Your PIN and email.'} />
+      <PageHeader kicker={me?.name} title={me?.is_admin ? "Commissioner's office" : 'Account'} sub={me?.is_admin ? 'League settings, coaches, team ownership, email, Discord and backups.' : 'Your PIN, email and Discord.'} />
       {msg && <div className={`alert ${msg.ok ? 'ok' : 'error'}`}>{msg.text}</div>}
       <section className="panel">
         <h2>Change my PIN</h2>
@@ -35,6 +35,7 @@ export function AdminPage() {
         </div>
       </section>
       <EmailPanel admin={!!me?.is_admin} onMsg={setMsg} />
+      <DiscordIdPanel onMsg={setMsg} />
       {me?.is_admin ? (
         <>
           <LeagueSettingsPanel onSaved={(t) => setMsg({ ok: true, text: t })} onError={(t) => setMsg({ ok: false, text: t })} />
@@ -92,6 +93,7 @@ export function AdminPage() {
             )}
           </section>
           <MailStatusPanel />
+          <DiscordPanel onMsg={setMsg} />
           <BackupPanel onMsg={setMsg} />
         </>
       ) : null}
@@ -207,7 +209,7 @@ function BackupPanel({ onMsg }: { onMsg: (m: { ok: boolean; text: string }) => v
 const fmtWhen = (iso: string) => new Date(iso).toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' });
 const fmtSize = (n: number) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
 
-interface Account { email: string; prefs: Record<EmailKind, boolean>; mailEnabled: boolean }
+interface Account { email: string; prefs: Record<EmailKind, boolean>; mailEnabled: boolean; discordId: string; discordEnabled: boolean }
 
 /** Every coach: their email address and which emails they want. */
 function EmailPanel({ admin, onMsg }: { admin: boolean; onMsg: (m: { ok: boolean; text: string }) => void }) {
@@ -265,6 +267,94 @@ function MailStatusPanel() {
         </>
       ) : (
         <p className="muted">Off. Set SMTP_URL (or SMTP_HOST, SMTP_USER, SMTP_PASS), MAIL_FROM and SITE_URL on the server to turn it on. The README has the steps for a Gmail account.</p>
+      )}
+    </section>
+  );
+}
+
+/** Every coach: their Discord user ID, so the league channel can @mention them. */
+function DiscordIdPanel({ onMsg }: { onMsg: (m: { ok: boolean; text: string }) => void }) {
+  const acc = useApi<Account>('/account');
+  const [id, setId] = useState<string | null>(null);
+  if (!acc.data) return null;
+  const a = acc.data;
+  if (!a.discordEnabled && !a.discordId) return null;
+  const value = id ?? a.discordId;
+  const save = async () => {
+    try {
+      acc.setData(await api.put<Account>('/account', { discordId: value }));
+      setId(null);
+      onMsg({ ok: true, text: value ? 'Discord ID saved: the league channel will @mention you when something needs you.' : 'Discord ID removed.' });
+    } catch (e) { onMsg({ ok: false, text: (e as Error).message }); }
+  };
+  return (
+    <section className="panel">
+      <h2>Discord</h2>
+      <p className="muted" style={{ marginTop: 0 }}>The league posts results, fixtures and reminders in its Discord channel. Add your Discord user ID to be @mentioned when something needs you, such as a result to confirm.</p>
+      <div className="row">
+        <input style={{ maxWidth: 260 }} inputMode="numeric" placeholder="e.g. 123456789012345678" value={value} onChange={(e) => setId(e.target.value.trim())} aria-label="Discord user ID" />
+        <button onClick={save} disabled={id === null || id === a.discordId}>Save</button>
+      </div>
+      <details className="help-details">
+        <summary>How do I find my Discord user ID?</summary>
+        <ol>
+          <li>In Discord, open <b>User Settings → Advanced</b> and turn on <b>Developer Mode</b>.</li>
+          <li>Right-click your own name (on a phone: tap your profile, then the ⋯ menu) and choose <b>Copy User ID</b>.</li>
+          <li>Paste the long number here. It is not your user name.</li>
+        </ol>
+      </details>
+    </section>
+  );
+}
+
+interface DiscordView {
+  available: boolean; fromServer: boolean; connected: boolean; webhook: string | null;
+  events: Record<DiscordKind, boolean>; sent: number; lastError: { at: string; message: string } | null; coachesWithId: number;
+}
+
+/** Commissioner: connect the league's Discord channel and choose what it hears about. */
+function DiscordPanel({ onMsg }: { onMsg: (m: { ok: boolean; text: string }) => void }) {
+  const d = useApi<DiscordView>('/admin/discord');
+  const [url, setUrl] = useState('');
+  if (!d.data) return null;
+  const v = d.data;
+  const put = async (body: Record<string, unknown>, text: string) => {
+    try { d.setData(await api.put<DiscordView>('/admin/discord', body)); setUrl(''); onMsg({ ok: true, text }); }
+    catch (e) { onMsg({ ok: false, text: (e as Error).message }); }
+  };
+  const test = async () => {
+    try { await api.post('/admin/discord/test'); onMsg({ ok: true, text: 'Test message sent. It should appear in the channel within a few seconds.' }); setTimeout(d.reload, 1500); }
+    catch (e) { onMsg({ ok: false, text: (e as Error).message }); }
+  };
+  return (
+    <section className="panel">
+      <h2>Discord channel</h2>
+      {!v.available ? <p className="muted">Discord posting is turned off on this server.</p> : (
+        <>
+          {v.connected ? (
+            <p style={{ marginTop: 0 }}>Posting to <code className="webhook">{v.webhook}</code>{v.fromServer ? ' (set on the server with DISCORD_WEBHOOK_URL)' : ''}. {v.sent} message{v.sent === 1 ? '' : 's'} posted since the server started. {v.coachesWithId} coach{v.coachesWithId === 1 ? ' has' : 'es have'} added a Discord ID for @mentions.</p>
+          ) : (
+            <p className="muted" style={{ marginTop: 0 }}>Not connected. In Discord, open the channel's settings → <b>Integrations</b> → <b>Webhooks</b> → <b>New Webhook</b>, name it, then <b>Copy Webhook URL</b> and paste it here.</p>
+          )}
+          {v.lastError && <div className="alert error">Last failure ({fmtWhen(v.lastError.at)}): {v.lastError.message}</div>}
+          {!v.fromServer && (
+            <div className="row">
+              <input style={{ flex: '1 1 280px', minWidth: 0 }} placeholder="https://discord.com/api/webhooks/…" value={url} onChange={(e) => setUrl(e.target.value)} aria-label="Discord webhook URL" />
+              <button className="primary" disabled={!url.trim()} onClick={() => put({ url }, 'Discord channel connected. Send a test to check it.')}>{v.connected ? 'Replace' : 'Connect'}</button>
+              {v.connected && <button className="danger" onClick={() => confirm('Disconnect the Discord channel?') && put({ url: '' }, 'Discord channel disconnected.')}>Disconnect</button>}
+            </div>
+          )}
+          {v.connected && <div className="btn-row" style={{ marginTop: '0.5rem' }}><button className="small" onClick={test}>Send a test message</button></div>}
+          <div className="email-prefs">
+            {(Object.keys(DISCORD_KINDS) as DiscordKind[]).map((k) => (
+              <label key={k} className="row" style={{ margin: '6px 0', alignItems: 'flex-start' }}>
+                <input type="checkbox" aria-label={`Post ${DISCORD_KINDS[k].label}`} checked={v.events[k]} onChange={(e) => put({ events: { [k]: e.target.checked } }, `Discord, ${DISCORD_KINDS[k].label.toLowerCase()}: ${e.target.checked ? 'on' : 'off'}.`)} />
+                <span><b>{DISCORD_KINDS[k].label}</b> <small>— {DISCORD_KINDS[k].help}</small></span>
+              </label>
+            ))}
+          </div>
+          <p className="muted" style={{ marginBottom: 0 }}>Keep the webhook URL private: anyone who has it can post in the channel. Only the start of it is shown here.</p>
+        </>
       )}
     </section>
   );

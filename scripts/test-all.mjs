@@ -77,7 +77,7 @@ else {
   fs.rmSync(shots, { recursive: true, force: true });
   const server = spawn(process.execPath, ['--import', 'tsx', 'src/server/index.ts'], {
     cwd: root, stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, NODE_ENV: 'production', PORT: String(port), DB_PATH: path.join(tmp, 'e2e.db'), INSECURE_COOKIES: '1', INVITE_CODE: '' },
+    env: { ...process.env, NODE_ENV: 'production', PORT: String(port), DB_PATH: path.join(tmp, 'e2e.db'), INSECURE_COOKIES: '1', INVITE_CODE: '', DISCORD_DRY_RUN: '1' },
   });
   let serverLog = '';
   server.stdout.on('data', (d) => { serverLog += d; });

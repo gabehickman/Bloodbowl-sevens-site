@@ -5,6 +5,7 @@ import { openDb } from './db.ts';
 import { createApp, type Jobs } from './app.ts';
 import { startBackupSchedule } from './backup.ts';
 import { mailerFromEnv } from './mail.ts';
+import { fetchTransport, type DiscordTransport } from './discord.ts';
 
 const dbFile = process.env.DB_PATH ?? path.resolve('data/league.db');
 const db = openDb(dbFile);
@@ -12,7 +13,12 @@ const db = openDb(dbFile);
 const backupDir = process.env.BACKUP_DIR ?? path.join(path.dirname(path.resolve(dbFile)), 'backups');
 // Email is optional: set SMTP_URL (or SMTP_HOST etc.) and MAIL_FROM to turn it on. See the README.
 const mailer = mailerFromEnv(process.env);
-const app = createApp(db, { backupDir, mailer, siteUrl: process.env.SITE_URL || undefined });
+// Discord: the commissioner pastes a channel webhook on the Commissioner page (or set DISCORD_WEBHOOK_URL).
+// DISCORD_DRY_RUN=1 prints posts instead of sending them (used by the test runs).
+const discordTransport: DiscordTransport = process.env.DISCORD_DRY_RUN === '1'
+  ? async (_url, body) => { console.log(`Discord (dry run): ${JSON.stringify(body)}`); }
+  : fetchTransport();
+const app = createApp(db, { backupDir, mailer, siteUrl: process.env.SITE_URL || undefined, discordTransport, discordWebhook: process.env.DISCORD_WEBHOOK_URL || undefined });
 startBackupSchedule(db, backupDir);
 console.log(mailer ? `Email: on (${mailer.describe})` : 'Email: off (no SMTP settings)');
 // Play-by reminders and the weekly backup email: a few minutes after start, then hourly.

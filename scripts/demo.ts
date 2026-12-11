@@ -73,7 +73,7 @@ Changes you make stay until you run it with -- --reset. Ctrl+C to stop.
 const child = spawn(process.execPath, ['--import', 'tsx', 'src/server/index.ts'], {
   cwd: root,
   stdio: 'inherit',
-  env: { ...process.env, NODE_ENV: 'production', INSECURE_COOKIES: '1', PORT: String(port), DB_PATH: file, INVITE_CODE: '' },
+  env: { ...process.env, NODE_ENV: 'production', INSECURE_COOKIES: '1', PORT: String(port), DB_PATH: file, INVITE_CODE: '', DISCORD_DRY_RUN: '1' },
 });
 for (const sig of ['SIGINT', 'SIGTERM'] as const) process.on(sig, () => child.kill(sig));
 child.on('exit', (code) => process.exit(code ?? 0));
