@@ -639,6 +639,27 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     res.json({ id: c.id, name: c.name, format: c.format, status: c.status, settings, rulesetId: c.ruleset_id, rules, teams, matches, standings: table, leaders: leaders(c.id, rules) });
   }));
 
+  /**
+   * Everything that happened on the rosters of a competition's teams while they were in it: hires,
+   * level-ups, injuries and results, re-drafts, commissioner adjustments. Visible to every coach.
+   */
+  api.get('/competitions/:id/activity', wrap((req, res) => {
+    const c = getComp(Number(req.params.id));
+    if (!c) return res.status(404).json({ error: 'Competition not found.' });
+    const limit = Math.max(1, Math.min(500, Math.trunc(Number(req.query.limit)) || 200));
+    const before = Math.trunc(Number(req.query.before)) || null;
+    const rows = db.prepare(`
+      SELECT l.id, l.team_id AS teamId, t.name AS teamName, t.roster_id AS rosterId, l.kind, l.text, l.at, co.name AS by
+      FROM team_log l
+      JOIN competition_teams ct ON ct.team_id = l.team_id AND ct.competition_id = ?
+      JOIN teams t ON t.id = l.team_id
+      LEFT JOIN coaches co ON co.id = l.coach_id
+      JOIN competitions c ON c.id = ct.competition_id
+      WHERE l.at >= ct.joined_at AND (c.finished_at IS NULL OR l.at <= c.finished_at) AND (? IS NULL OR l.id < ?)
+      ORDER BY l.id DESC LIMIT ?`).all(c.id, before, before, limit + 1) as { id: number }[];
+    res.json({ entries: rows.slice(0, limit), more: rows.length > limit });
+  }));
+
   api.put('/competitions/:id', requireAdmin, wrap((req, res) => {
     const c = getComp(Number(req.params.id));
     if (!c) return res.status(404).json({ error: 'Competition not found.' });
@@ -743,7 +764,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
       winners.push(w);
     }
     if (winners.length < 2) {
-      db.prepare(`UPDATE competitions SET status = 'finished' WHERE id = ?`).run(c.id);
+      db.prepare(`UPDATE competitions SET status = 'finished', finished_at = datetime('now') WHERE id = ?`).run(c.id);
       quietly(() => notify.competitionFinished(c.id, winners[0] ? getTeamRow(winners[0])?.name ?? null : null));
       return res.json({ ok: true, champion: winners[0] ?? null });
     }
@@ -758,7 +779,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     const c = getComp(Number(req.params.id));
     if (!c) return res.status(404).json({ error: 'Competition not found.' });
     const wasFinished = c.status === 'finished';
-    db.prepare(`UPDATE competitions SET status = 'finished' WHERE id = ?`).run(c.id);
+    if (!wasFinished) db.prepare(`UPDATE competitions SET status = 'finished', finished_at = datetime('now') WHERE id = ?`).run(c.id);
     db.prepare(`UPDATE matches SET status = 'void' WHERE competition_id = ? AND status = 'scheduled'`).run(c.id);
     if (!wasFinished) quietly(() => notify.competitionFinished(c.id, championOf(c.id)));
     res.json({ ok: true });

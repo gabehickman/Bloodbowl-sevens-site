@@ -1,6 +1,6 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { api } from '../api.ts';
+import { ApiError, api } from '../api.ts';
 import { useAuth } from '../main.tsx';
 import { Loading, gp, useApi } from '../util.tsx';
 import { teamsPerCoachLimit, type CompetitionSettings, type Standing } from '../../shared/competition.ts';
@@ -26,7 +26,7 @@ export function CompetitionPage() {
   const [joinId, setJoinId] = useState('');
   const [editing, setEditing] = useState(false);
   const [opp, setOpp] = useState({ mine: '', theirs: '' });
-  const [tab, setTab] = useState<'table' | 'fixtures' | 'leaders'>('table');
+  const [tab, setTab] = useState<'table' | 'fixtures' | 'leaders' | 'activity'>('table');
   if (!data) return <Loading error={error} />;
 
   const act = async (fn: () => Promise<unknown>) => {
@@ -130,6 +130,7 @@ export function CompetitionPage() {
         <button className={tab === 'table' ? 'active' : ''} onClick={() => setTab('table')}>{data.format === 'knockout' ? 'Teams' : 'Standings'}</button>
         <button className={tab === 'fixtures' ? 'active' : ''} onClick={() => setTab('fixtures')}>Fixtures ({played}/{data.matches.filter((m) => m.status !== 'void').length})</button>
         <button className={tab === 'leaders' ? 'active' : ''} onClick={() => setTab('leaders')}>Leaderboards</button>
+        <button className={tab === 'activity' ? 'active' : ''} onClick={() => setTab('activity')}>Activity</button>
       </div>
 
       {tab === 'table' && (
@@ -245,6 +246,8 @@ export function CompetitionPage() {
         </section>
       )}
 
+      {tab === 'activity' && <Activity compId={data.id} teams={data.teams} />}
+
       {editing && <CompetitionForm existing={data} teamsJoined={data.teams.length} onClose={() => setEditing(false)} />}
     </>
   );
@@ -291,4 +294,85 @@ function knockoutRoundName(r: number, matches: MatchSummary[]) {
   if (inRound === 2) return 'Semi-finals';
   if (inRound === 4) return 'Quarter-finals';
   return `Round ${r}`;
+}
+
+// ---------------------------------------------------------------- activity log
+
+interface ActivityEntry { id: number; teamId: number; teamName: string; rosterId: string; kind: string; text: string; at: string; by: string | null }
+
+/** What each kind of roster change is called in the activity log. */
+const ACTIVITY_KINDS: Record<string, { label: string; group: string }> = {
+  match: { label: 'Result', group: 'results' }, revert: { label: 'Result reverted', group: 'results' },
+  hire: { label: 'Hired', group: 'roster' }, fire: { label: 'Released', group: 'roster' }, set_veteran: { label: 'Veteran', group: 'roster' },
+  buy_reroll: { label: 'Re-roll', group: 'roster' }, buy_staff: { label: 'Staff', group: 'roster' }, drop_staff: { label: 'Staff', group: 'roster' },
+  edit_player: { label: 'Player', group: 'roster' }, rename_player: { label: 'Player', group: 'roster' }, pro_offer: { label: 'Pro offer', group: 'roster' },
+  advance_skill: { label: 'Level-up', group: 'levelups' }, pick_random_skill: { label: 'Level-up', group: 'levelups' },
+  roll_characteristic: { label: 'Level-up', group: 'levelups' }, take_characteristic: { label: 'Level-up', group: 'levelups' },
+  sevens_primary: { label: 'Advancement', group: 'levelups' }, sevens_secondary_player: { label: 'Advancement', group: 'levelups' },
+  sevens_secondary_roll: { label: 'Advancement', group: 'levelups' }, sevens_secondary_pick: { label: 'Advancement', group: 'levelups' },
+  sevens_forfeit: { label: 'Advancement', group: 'levelups' },
+  adjust: { label: 'Commissioner', group: 'commissioner' }, transfer: { label: 'Commissioner', group: 'commissioner' },
+  offseason_rolls: { label: 'Off-season', group: 'roster' }, redraft: { label: 'Re-draft', group: 'roster' },
+  join: { label: 'Joined', group: 'team' }, create: { label: 'Founded', group: 'team' }, retire: { label: 'Retired', group: 'team' },
+  retire_team: { label: 'Retired', group: 'team' }, rename_team: { label: 'Renamed', group: 'team' }, image: { label: 'Team image', group: 'team' },
+};
+const ACTIVITY_GROUPS: { id: string; label: string }[] = [
+  { id: '', label: 'Everything' }, { id: 'results', label: 'Results' }, { id: 'levelups', label: 'Level-ups' },
+  { id: 'roster', label: 'Hiring and roster' }, { id: 'commissioner', label: 'Commissioner changes' }, { id: 'team', label: 'Team' },
+];
+const BADGE: Record<string, string> = { results: 'green', levelups: 'gold', commissioner: 'red', team: 'blue', roster: 'dark' };
+const kindOf = (k: string) => ACTIVITY_KINDS[k] ?? { label: 'Change', group: 'roster' };
+const fmtWhen = (s: string) => new Date(s.replace(' ', 'T') + 'Z').toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+/** Every change to the rosters of the teams in this competition, for every coach to see. */
+function Activity({ compId, teams }: { compId: number; teams: TeamSummary[] }) {
+  const [entries, setEntries] = useState<ActivityEntry[] | null>(null);
+  const [more, setMore] = useState(false);
+  const [err, setErr] = useState('');
+  const [team, setTeam] = useState('');
+  const [group, setGroup] = useState('');
+  const load = async (before?: number) => {
+    try {
+      const r = await api.get<{ entries: ActivityEntry[]; more: boolean }>(`/competitions/${compId}/activity${before ? `?before=${before}` : ''}`);
+      setEntries((cur) => (before && cur ? [...cur, ...r.entries] : r.entries));
+      setMore(r.more);
+    } catch (e) { setErr((e as ApiError).message); }
+  };
+  useEffect(() => { void load(); }, [compId]);
+  if (!entries) return <section className="panel"><h2>Activity</h2><Loading error={err} /></section>;
+  const shown = entries.filter((e) => (!team || String(e.teamId) === team) && (!group || kindOf(e.kind).group === group));
+  return (
+    <section className="panel activity">
+      <h2>Activity</h2>
+      <p className="muted" style={{ marginTop: 0 }}>Every change to the rosters of the teams in this competition since they joined: results, injuries, level-ups, hiring and firing, and commissioner adjustments. Click a team to see its roster.</p>
+      <div className="row activity-filters">
+        <select value={team} onChange={(e) => setTeam(e.target.value)} aria-label="Team">
+          <option value="">All teams</option>
+          {teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+        </select>
+        <select value={group} onChange={(e) => setGroup(e.target.value)} aria-label="Kind of change">
+          {ACTIVITY_GROUPS.map((g) => <option key={g.id} value={g.id}>{g.label}</option>)}
+        </select>
+      </div>
+      {shown.length === 0 ? <Empty>Nothing yet{team || group ? ' for this choice' : ''}.</Empty> : (
+        <ul className="activity-list">
+          {shown.map((e) => {
+            const k = kindOf(e.kind);
+            return (
+              <li key={e.id} className={`act-${k.group}`}>
+                <div className="act-head">
+                  <TeamCrest rosterId={e.rosterId} size={22} />
+                  <Link to={`/teams/${e.teamId}`}><b>{e.teamName}</b></Link>
+                  <span className={`badge ${BADGE[k.group] ?? 'dark'}`}>{k.label}</span>
+                  <time className="muted">{fmtWhen(e.at)}{e.by ? ` · ${e.by}` : ''}</time>
+                </div>
+                <div className="act-text">{e.text}</div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {more && <button className="small ghost" onClick={() => load(entries[entries.length - 1].id)}>Show older</button>}
+    </section>
+  );
 }

@@ -9,7 +9,7 @@ import {
   type BoardAction, type BoardState, type DiceKind, type DugoutBox, type Piece, type Side, type Square,
 } from '../../shared/board.ts';
 import type { Player, Team } from '../../shared/types.ts';
-import { Skill, Skills, StatHeader, Statline } from '../components/Bits.tsx';
+import { Skill, Skills, StatTable } from '../components/Bits.tsx';
 import { TeamCrest, teamColors, type MatchSummary } from '../components/Ui.tsx';
 import { SpikedBall } from '../art/Football.tsx';
 import { IconDice, IconFlag, IconReroll, IconSkull, IconStar, IconUsers, IconWhistle } from '../art/Icons.tsx';
@@ -392,7 +392,7 @@ function PlayerInfo({ player, team, piece, compact = false }: { player: Player |
     <div>
       <div className="pi-name">#{player.number} {player.name}</div>
       <div className="muted pi-pos">{pos?.name} · {team.name}{piece.status !== 'standing' ? ` · ${piece.status === 'prone' ? 'Prone' : 'Stunned'}` : ''}</div>
-      <div className="pi-stats"><StatHeader /><Statline ma={prof.ma} st={prof.st} ag={prof.ag} pa={prof.pa} av={prof.av} delta={prof.delta} /></div>
+      <StatTable ma={prof.ma} st={prof.st} ag={prof.ag} pa={prof.pa} av={prof.av} delta={prof.delta} className="pi-stats" />
       <div className="pi-skills">
         {prof.skills.map((s, i) => <Skill key={i} name={s.name} kind={s.source === 'gained' ? 'gained' : undefined} />)}
         <Skills list={prof.injuries} kind="injury" />

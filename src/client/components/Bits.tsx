@@ -24,6 +24,24 @@ export function Statline({ ma, st, ag, pa, av, delta }: { ma: number; st: number
   );
 }
 
+const STAT_NAMES: [string, string][] = [['MA', 'Movement allowance'], ['ST', 'Strength'], ['AG', 'Agility'], ['PA', 'Passing ability'], ['AV', 'Armour value']];
+
+/** A player's characteristics as a small labelled table: names on top, values below, with changes from the position's base marked. */
+export function StatTable({ ma, st, ag, pa, av, delta, className = '' }: { ma: number; st: number; ag: number; pa: number | null; av: number; delta?: Record<string, number>; className?: string }) {
+  const vals: Record<string, string> = { MA: String(ma), ST: String(st), AG: `${ag}+`, PA: pa == null ? '–' : `${pa}+`, AV: `${av}+` };
+  // The change counts advances up and injuries down, whichever way the number itself moves.
+  const better = (k: string) => delta?.[k] ?? 0;
+  const note = (k: string) => (!delta?.[k] ? undefined : `${better(k) > 0 ? 'Improved' : 'Reduced'} from the position's base`);
+  return (
+    <table className={`stat-table ${className}`.trim()}>
+      <thead><tr>{STAT_NAMES.map(([k, name]) => <th key={k} scope="col" title={name}><abbr title={name}>{k}</abbr></th>)}</tr></thead>
+      <tbody><tr>{STAT_NAMES.map(([k]) => (
+        <td key={k} className={better(k) > 0 ? 'up' : better(k) < 0 ? 'down' : undefined} title={note(k)}>{vals[k]}</td>
+      ))}</tr></tbody>
+    </table>
+  );
+}
+
 export function StatHeader() {
   return (
     <span className="statline muted" style={{ fontSize: '0.75rem' }}>

@@ -378,6 +378,8 @@ let browser;
   await a.locator('.sq[aria-label="Square 9, 6"]').click({ force: true });
   await a.waitForTimeout(400);
   await a.locator('.piece.mine').first().hover();
+  await a.waitForSelector('.hover-card table.stat-table');
+  if ((await a.locator('.hover-card .stat-table th').count()) !== 5) errors.push('Pitch hover card has no MA ST AG PA AV table');
   await snap(a, 'board-hover', false);
   await a.click('.dice-buttons button:has-text("2 Block")');
   await a.click('.dice-buttons button:has-text("D6") >> nth=0');
@@ -1001,6 +1003,42 @@ let browser;
     await snap(a, 'admin-discord');
     await a.click('button:has-text("Disconnect")');
     await a.waitForSelector('.alert.ok:has-text("disconnected")');
+  });
+
+  await step('competition activity log, and viewing another coach\'s team', async () => {
+    // Sam reads the activity of the league, which includes Gabe's team
+    await b.goto(`${B}/competitions/${compSpp}`);
+    await b.click('.tabs button:has-text("Activity")');
+    await b.waitForSelector('.activity-list li');
+    await b.locator('select[aria-label="Kind of change"]').selectOption({ label: 'Results' });
+    await b.waitForSelector('.activity-list li .badge:has-text("Result")');
+    await b.locator('select[aria-label="Kind of change"]').selectOption({ label: 'Everything' });
+    await pick(b.locator('.activity-filters'), /Reikland Reavers 7s/);
+    await b.waitForSelector('.activity-list li');
+    if (await b.locator('.activity-list li', { hasNotText: 'Reikland Reavers 7s' }).count()) errors.push('Activity team filter shows other teams');
+    await snap(b, 'comp-activity');
+    // and opens that team from the log: read only
+    await b.locator('.activity-list li a').first().click();
+    await b.waitForURL(new RegExp(`/teams/${gHuman}$`));
+    await b.waitForSelector('.alert.view-only:has-text("viewing Gabe\'s team")');
+    for (const label of ['Hire player', 'Friendly', 'Name & colours', 'Level up', 'Edit', 'Retire team']) {
+      if (await b.locator(`button:has-text("${label}")`).count()) errors.push(`Another coach's team shows the "${label}" button`);
+    }
+    if (await b.locator('.stat-tiles button').count()) errors.push('Another coach\'s team shows buy buttons');
+    await b.locator('table.roster .pname').first().click(); // the player card still opens
+    await b.waitForSelector('.modal .stat-table');
+    await b.keyboard.press('Escape');
+    await b.click('.tabs button:has-text("Notes")');
+    if (await b.locator('textarea').count()) errors.push('Another coach\'s notes are editable');
+    await snap(b, 'team-view-only');
+    // the commissioner can edit anyone's team, and is told whose it is
+    await a.goto(`${B}/teams/${sOrc}`);
+    await a.waitForSelector('.alert.view-only:has-text("Commissioner")');
+    if (!(await a.locator('button:has-text("Hire player")').count())) errors.push('The commissioner cannot edit another coach\'s team');
+    // the teams list filters by coach
+    await b.goto(`${B}/teams`);
+    await b.locator('select[aria-label="Filter by coach"]').selectOption({ label: 'Gabe' });
+    if (await b.locator('.team-card', { hasText: 'Gouged Eye' }).count()) errors.push('Coach filter on the teams page shows other coaches');
   });
 
   // ---------------------------------------------------------- remaining screens

@@ -13,7 +13,7 @@ import type { Ruleset } from '../../shared/ruleset.ts';
 import { randomPlayerName } from '../../shared/names.ts';
 import { ProOffers, RedraftModal, SevensPanel, VeteranPicker, type Act } from '../components/TeamPanels.tsx';
 import type { Player, Team } from '../../shared/types.ts';
-import { Skill, StatHeader, Statline, PositionStats, Skills, cats } from '../components/Bits.tsx';
+import { PositionStats, Skill, Skills, StatHeader, StatTable, Statline, cats } from '../components/Bits.tsx';
 import { Empty, Fixture, PageHeader, PriceTag, TeamCrest, Tile, teamColors, type MatchSummary, type TeamSummary } from '../components/Ui.tsx';
 import {
   IconApothecary, IconBall, IconCoin, IconDice, IconFans, IconHelmet, IconLevelUp, IconMegaphone, IconPlus, IconReroll,
@@ -122,6 +122,16 @@ export function TeamPage() {
         </Tile>
       </div>
 
+      {!canEdit && (
+        <div className="alert info view-only" role="note">
+          <IconShield size={16} /> You are viewing {summary.coachName}'s team. Only {summary.coachName} and the commissioner can change it.
+        </div>
+      )}
+      {canEdit && isAdmin && summary.coachId !== me?.id && (
+        <div className="alert warn view-only" role="note">
+          <IconShield size={16} /> Commissioner: this is {summary.coachName}'s team. You can change it, and every change shows in the team history and the competition activity log.
+        </div>
+      )}
       {msg && (
         <div className={`alert ${msg.ok ? 'ok' : 'error'}`}>
           {msg.text}
@@ -558,8 +568,7 @@ function PlayerCard({ team, rules, player, image, onClose }: { team: Team; rules
       </div>
       <div className="grid cols-2" style={{ marginTop: '0.8rem' }}>
         <div>
-          <div><StatHeader /></div>
-          <Statline ma={prof.ma} st={prof.st} ag={prof.ag} pa={prof.pa} av={prof.av} delta={prof.delta} />
+          <StatTable ma={prof.ma} st={prof.st} ag={prof.ag} pa={prof.pa} av={prof.av} delta={prof.delta} />
           <h3 style={{ marginTop: '0.8rem' }}>Skills</h3>
           {prof.skills.length ? prof.skills.map((s, i) => <Skill key={i} name={s.name} kind={s.source === 'gained' ? 'gained' : undefined} />) : <span className="muted">None</span>}
           {prof.injuries.length > 0 && (<><h3>Injuries</h3><Skills list={prof.injuries} kind="injury" /></>)}

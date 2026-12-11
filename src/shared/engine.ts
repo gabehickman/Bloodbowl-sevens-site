@@ -679,6 +679,7 @@ export function applyTeamAction(
     case 'edit_player':
     case 'rename_player': {
       const p = findPlayer(action.playerId);
+      const before = `#${p.number} ${p.name}`;
       if (action.name !== undefined) p.name = String(action.name).trim().slice(0, 40) || p.name;
       if (action.number !== undefined) {
         const n = Math.trunc(Number(action.number));
@@ -686,7 +687,8 @@ export function applyTeamAction(
         if (activePlayers(team).some((x) => x.id !== p.id && x.number === n)) throw new RuleError(`Number ${n} is already taken.`);
         p.number = n;
       }
-      return { team, message: '' };
+      const after = `#${p.number} ${p.name}`;
+      return { team, message: after === before ? '' : `${before} is now ${after}.` };
     }
     case 'rename_team': {
       const name = String(action.name ?? '').trim();

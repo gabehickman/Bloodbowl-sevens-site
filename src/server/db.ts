@@ -113,6 +113,7 @@ function migrate(db: DB) {
   addColumn(db, 'teams', 'ruleset_id', 'INTEGER REFERENCES rulesets(id)');
   addColumn(db, 'teams', 'image_v', 'INTEGER NOT NULL DEFAULT 0');
   addColumn(db, 'competitions', 'ruleset_id', 'INTEGER REFERENCES rulesets(id)');
+  addColumn(db, 'competitions', 'finished_at', 'TEXT');
   addColumn(db, 'coaches', 'email', 'TEXT');
   addColumn(db, 'coaches', 'email_prefs', 'TEXT');
   addColumn(db, 'coaches', 'discord_id', 'TEXT');

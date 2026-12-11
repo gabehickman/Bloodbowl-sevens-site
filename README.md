@@ -11,7 +11,9 @@ Games are played on the table (or on the site's virtual pitch when you can't mee
 - **Level-ups**: the official Sevens rule (one skill per team per game, Primary D3 route or random Secondary route), the core BB2025 SPP rules, or none, set per ruleset.
 - **Team images**: upload a picture or logo for each team (PNG, JPEG or WebP). It is cropped to a square and replaces the drawn crest everywhere.
 - **Virtual pitch** for playing online: a checkerboard pitch where each team is a set of circles in its colours. See [Playing online](#playing-online).
-- **Competitions**: round-robin leagues (single or double), knockouts or open play, each tied to a ruleset, with a limit on teams per coach (1 by default, 0 for no limit), standings, fixtures, leaderboards (TD, CAS, SPP, completions, interceptions, MVPs) and points settings.
+- **Competitions**: round-robin leagues (single or double), knockouts or open play, each tied to a ruleset, with a limit on teams per coach (1 by default, 0 for no limit), standings, fixtures, leaderboards (TD, CAS, SPP, completions, interceptions, MVPs), an **Activity** log and points settings.
+- **Activity log**: each competition's **Activity** tab lists every change to the rosters of its teams since they joined, newest first, with who made it: results, injuries, level-ups, hiring and releasing, re-rolls and staff, renames and commissioner adjustments. Every coach can read it, and filter it by team or kind of change. It stops when the competition finishes.
+- **Viewing other teams**: any coach can open any team (from **Teams**, standings, fixtures or the activity log) and read its roster, player cards, matches, stats, history and notes. Only the team's coach and the commissioner can change it; everyone else sees a read-only page with no edit buttons, and the server refuses changes from them.
 - **Rules reference**: Sevens rules, all 31 rosters, skills and traits, advancement and injury tables, and the latest FAQs, each with its source and a confidence level. See [RULES.md](RULES.md).
 - **PIN login**: coaches pick their name and enter a 4–8 digit PIN. The first coach to register becomes the **commissioner** (admin).
 
@@ -169,7 +171,7 @@ For a site that never pauses, set `auto_stop_machines = "off"` and `min_machines
 7. Coaches spend their advancements on the team page with **Level up**.
 8. The **History** page keeps the champions, all-time team and coach records, career leaders, record games and the fallen.
 
-The commissioner can also reset PINs, promote other commissioners, transfer teams and use **Adjust** on any team. Adjust fixes treasury, fans, re-rolls, SPP and injuries, and grants Sevens advancements; every change is logged.
+The commissioner can also reset PINs, promote other commissioners, transfer teams and use **Adjust** on any team. Adjust fixes treasury, fans, re-rolls, SPP and injuries, and grants Sevens advancements; every change is logged in the team's history and the competition's activity log, under the commissioner's name.
 
 A database from an earlier version is migrated automatically: the three presets are created, and existing teams and competitions are given the preset that matches the old league settings.
 
@@ -177,7 +179,7 @@ A database from an earlier version is migrated automatically: the three presets 
 
 When you can't meet, open any fixture or friendly and press **Play online**. Both coaches open the same page; each sees the other's changes within a couple of seconds. The site does not enforce the rules of play: you know the rules, and the site is a shared table with the tools you would have on one.
 
-- **Set-up**: each team starts with one circle per player on the pitch (7 for Sevens, 11 for classic) in a kick-off formation. Use **Your line-up** to assign a roster player to each circle, or **Fill in roster order**. Once assigned, both coaches can hover a circle to see the player's name, position, stats, skills and injuries.
+- **Set-up**: each team starts with one circle per player on the pitch (7 for Sevens, 11 for classic) in a kick-off formation. Use **Your line-up** to assign a roster player to each circle, or **Fill in roster order**. Once assigned, both coaches can hover a circle to see the player's name, position, skills and injuries, with the stats in a small MA / ST / AG / PA / AV table (improved stats in green, injured ones in red).
 - **Moving**: click one of your circles, then an empty square. On your own turn you can also push, knock down and injure your opponent's players. Click the ball, then a square or a player, to place or hand it off. Selected circles can be set Standing, Prone or Stunned, moved to the Reserves, KO'd or Casualties box, or removed.
 - **Right-click a player** (or select them, on a phone) for a menu: Star Player Points, *Mark as moved*, status, dugout boxes, the ball, and *Measure a pass from here*.
 - **Star Player Points**: credit a touchdown (it also scores), casualty, kill, completion, interception or landed team-mate throw to the player who earned it. They are listed beside the pitch, can be removed again, and **fill in the match report**: score and SPP are already entered when you open the fixture. The other coach still confirms the report, and the confirm screen lists anything in the report that differs from the pitch.
