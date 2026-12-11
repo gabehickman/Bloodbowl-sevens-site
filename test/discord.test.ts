@@ -162,11 +162,15 @@ describe('the league Discord channel', () => {
   });
 
   it('posts each play-by reminder once, pinging those who still have to play', async () => {
+    // Fixtures are shuffled, so give the play-by date to a round that still has a game to play.
+    const open = ((await ana.ok('GET', `/competitions/${league}`)).matches as any[]).find((g) => g.status === 'scheduled');
+    const settings = (await ana.ok('GET', `/competitions/${league}`)).settings;
+    await ana.ok('PUT', `/competitions/${league}`, { settings: { ...settings, deadlines: { [open.round]: '2027-01-10' } } });
     const n = (await posts()).length;
     srv.jobs.reminders(new Date('2027-01-08T12:00:00Z'));
     const p = (await posts()).slice(n);
     expect(p).toHaveLength(1);
-    expect(p[0].embeds[0].title).toBe('Winter League, round 1: play by Sunday, January 10');
+    expect(p[0].embeds[0].title).toBe(`Winter League, round ${open.round}: play by Sunday, January 10`);
     srv.jobs.reminders(new Date('2027-01-09T12:00:00Z'));
     expect(await posts()).toHaveLength(n + 1);
   });
