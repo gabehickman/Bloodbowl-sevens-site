@@ -4,7 +4,9 @@ import { api } from '../api.ts';
 import { useAuth } from '../main.tsx';
 import { Loading, Modal, gp, useApi, useRulesets } from '../util.tsx';
 import { ROSTERS } from '../../shared/rules.ts';
-import { DEFAULT_SETTINGS, teamsPerCoachLimit, type CompetitionSettings } from '../../shared/competition.ts';
+import { DEFAULT_SETTINGS, cleanSettings, teamsPerCoachLimit, type CompetitionSettings } from '../../shared/competition.ts';
+import { formatOf } from '../../shared/stages.ts';
+import { ScoringEditor, StageEditor, TemplatePicker, templateOf } from '../components/StageEditor.tsx';
 import { Empty, PageHeader, TeamCrest } from '../components/Ui.tsx';
 import { IconCalendar, IconFlag, IconPlus, IconScroll, IconSwords, IconTrophy } from '../art/Icons.tsx';
 
@@ -16,10 +18,21 @@ interface CompListItem {
 export const FORMAT_LABEL: Record<string, string> = {
   league: 'League (round robin)',
   knockout: 'Knockout (single elimination)',
-  open: 'Open ladder (play anyone, any time)',
+  open: 'Open league (play anyone, any time)',
+  round_robin: 'Round robin in groups',
+  swiss: 'Swiss tournament',
+  ladder: 'Challenge ladder',
+  single_elim: 'Knockout (single elimination)',
+  double_elim: 'Double elimination',
+  page: 'Page playoff',
+  stepladder: 'Stepladder',
+  staged: 'Multi-stage competition',
 };
-export const FORMAT_SHORT: Record<string, string> = { league: 'League', knockout: 'Knockout', open: 'Open ladder' };
-const FORMAT_ICON: Record<string, typeof IconTrophy> = { league: IconCalendar, knockout: IconTrophy, open: IconSwords };
+export const FORMAT_SHORT: Record<string, string> = {
+  league: 'League', knockout: 'Knockout', open: 'Open league', round_robin: 'Groups', swiss: 'Swiss', ladder: 'Ladder',
+  single_elim: 'Knockout', double_elim: 'Double elimination', page: 'Page playoff', stepladder: 'Stepladder', staged: 'Multi-stage',
+};
+const FORMAT_ICON: Record<string, typeof IconTrophy> = { league: IconCalendar, round_robin: IconCalendar, swiss: IconCalendar, knockout: IconTrophy, open: IconSwords, ladder: IconSwords };
 export const STATUS_LABEL: Record<string, string> = { signup: 'Sign-ups open', active: 'In progress', finished: 'Finished' };
 
 export function CompetitionsPage() {
@@ -59,7 +72,7 @@ export function CompetitionsPage() {
               <div className="comp-icon"><Icon size={30} /></div>
               <div style={{ minWidth: 0 }}>
                 <div className="title">{c.name}</div>
-                <div className="sub">{FORMAT_SHORT[c.format]} · {c.rulesetName ?? 'No ruleset'}</div>
+                <div className="sub">{FORMAT_SHORT[c.format] ?? c.format} · {c.rulesetName ?? 'No ruleset'}</div>
                 <div className="meta">
                   <span className={`badge ${c.status === 'signup' ? 'green' : c.status === 'active' ? 'gold' : 'dark'}`}>{STATUS_LABEL[c.status] ?? c.status}</span>
                   <span className="badge">{c.teams}{c.settings.maxTeams ? `/${c.settings.maxTeams}` : ''} teams</span>
@@ -78,15 +91,18 @@ export function CompetitionsPage() {
 
 export function CompetitionForm({ onClose, existing, teamsJoined = 0 }: {
   onClose: () => void;
-  existing?: { id: number; name: string; format: string; settings: CompetitionSettings; rulesetId: number | null };
+  existing?: { id: number; name: string; format: string; status: string; settings: CompetitionSettings; rulesetId: number | null };
   teamsJoined?: number;
 }) {
   const nav = useNavigate();
   const rulesets = useRulesets();
   const [name, setName] = useState(existing?.name ?? '');
-  const [format, setFormat] = useState(existing?.format ?? 'league');
   const [pickedRuleset, setRulesetId] = useState<string>(existing?.rulesetId ? String(existing.rulesetId) : '');
-  const [s, setS] = useState<CompetitionSettings>({ ...DEFAULT_SETTINGS, ...existing?.settings, maxTeamsPerCoach: teamsPerCoachLimit(existing?.settings ?? DEFAULT_SETTINGS) });
+  const [s, setS] = useState<CompetitionSettings>(() => {
+    const base = cleanSettings(existing?.settings ?? DEFAULT_SETTINGS);
+    return { ...base, maxTeamsPerCoach: teamsPerCoachLimit(base) };
+  });
+  const stagesLocked = !!existing && existing.status !== 'signup';
   const [err, setErr] = useState('');
   if (!rulesets) return null;
   const usable = rulesets.filter((r) => !r.archived || String(r.id) === pickedRuleset);
@@ -106,27 +122,18 @@ export function CompetitionForm({ onClose, existing, teamsJoined = 0 }: {
         onClose();
         window.location.reload();
       } else {
-        const r = await api.post<{ id: number }>('/competitions', { name, format, settings, rulesetId: +rulesetId });
+        const r = await api.post<{ id: number }>('/competitions', { name, settings, rulesetId: +rulesetId });
         nav(`/competitions/${r.id}`);
       }
     } catch (e) {
       setErr((e as Error).message);
     }
   };
-  const pts = (k: 'win' | 'draw' | 'loss', label: string) => (
-    <div className="field"><label>{label}</label><input className="num" type="number" value={s.points[k]} onChange={(e) => setS({ ...s, points: { ...s.points, [k]: +e.target.value } })} /></div>
-  );
   return (
     <Modal title={existing ? 'Edit competition' : 'New competition'} onClose={onClose} wide>
       <form onSubmit={submit}>
         <div className="form-grid">
           <div className="field"><label>Name</label><input value={name} onChange={(e) => setName(e.target.value)} required maxLength={60} placeholder="e.g. Spring Sevens Cup" /></div>
-          <div className="field">
-            <label>Format</label>
-            <select value={format} onChange={(e) => setFormat(e.target.value)} disabled={!!existing}>
-              {Object.entries(FORMAT_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-            </select>
-          </div>
           <div className="field">
             <label>Ruleset</label>
             <select value={rulesetId} onChange={(e) => setRulesetId(e.target.value)} disabled={lockedRuleset} required>
@@ -143,15 +150,23 @@ export function CompetitionForm({ onClose, existing, teamsJoined = 0 }: {
           </div>
         )}
         <div className="field"><label>Description / house rules</label><textarea rows={3} value={s.description} onChange={(e) => setS({ ...s, description: e.target.value })} /></div>
-        <div className="form-grid">
-          {pts('win', 'Win pts')}{pts('draw', 'Draw pts')}{pts('loss', 'Loss pts')}
-          {format === 'league' && (
-            <div className="field"><label>Rounds</label>
-              <select value={s.rounds} onChange={(e) => setS({ ...s, rounds: +e.target.value as 1 | 2 })}>
-                <option value={1}>Single round robin</option><option value={2}>Double (home & away)</option>
-              </select>
-            </div>
+        <fieldset className="comp-section">
+          <legend>Format: {FORMAT_LABEL[formatOf(s.stages)] ?? 'Custom'}</legend>
+          {stagesLocked ? (
+            <p className="muted" style={{ marginTop: 0 }}>The competition has started, so its stages are fixed.</p>
+          ) : (
+            <details open={!existing}>
+              <summary>Start from a ready-made format</summary>
+              <TemplatePicker current={templateOf(s.stages)} onPick={(stages, tiebreakers) => setS({ ...s, stages, ...(tiebreakers ? { tiebreakers } : {}) })} />
+            </details>
           )}
+          <StageEditor stages={s.stages} onChange={(stages) => setS({ ...s, stages })} teams={teamsJoined} locked={stagesLocked} />
+        </fieldset>
+        <fieldset className="comp-section">
+          <legend>Scoring and tie-breakers</legend>
+          <ScoringEditor s={s} setS={setS} />
+        </fieldset>
+        <div className="form-grid">
           <div className="field">
             <label>Teams per coach (0 = no limit)</label>
             <input className="num" type="number" min={0} max={20} value={s.maxTeamsPerCoach}

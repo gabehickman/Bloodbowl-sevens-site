@@ -321,7 +321,7 @@ describe('walkovers, withdrawals and corrections', () => {
   });
 
   it('refuses a double forfeit in a knockout, and undoes a result the draw depends on', async () => {
-    const id = await make([stage('single_elim'), stage('round_robin', { qualifyPerGroup: 2 })], {}, T.slice(0, 4));
+    const id = await make([stage('single_elim'), stage('round_robin', { qualifyPerGroup: 2, seeding: 'rank' })], {}, T.slice(0, 4));
     await ana.ok('POST', `/competitions/${id}/start`);
     let c = await get(id);
     const [sf1, sf2] = open(c);
@@ -374,6 +374,81 @@ describe('walkovers, withdrawals and corrections', () => {
     expect(games).toHaveLength(2);
     // Ana has three teams, so one of her games is against Bob and one against herself
     expect(games.filter((m) => m.home.id === bobTeam || m.away.id === bobTeam)).toHaveLength(1);
+  });
+});
+
+describe('when a stage cannot go on', () => {
+  it('explains why the next stage cannot start after withdrawals', async () => {
+    const id = await make([stage('round_robin'), stage('page', { qualifyPerGroup: 4, seeding: 'rank' })], {}, T.slice(0, 4));
+    await ana.ok('POST', `/competitions/${id}/start`);
+    await ana.ok('POST', `/competitions/${id}/withdraw`, { teamId: T[3] });
+    await playOut(id);
+    refused(await ana.post(`/competitions/${id}/next-stage`), 400, 'needs exactly 4 teams (there are 3)');
+    const step = await make([stage('round_robin'), stage('stepladder', { qualifyPerGroup: 3, seeding: 'rank' })], {}, T.slice(0, 3));
+    await ana.ok('POST', `/competitions/${step}/start`);
+    await ana.ok('POST', `/competitions/${step}/withdraw`, { teamId: T[0] });
+    await playOut(step);
+    refused(await ana.post(`/competitions/${step}/next-stage`), 400, 'needs at least 3 teams');
+    const grp = await make([stage('round_robin'), stage('single_elim', { qualifyPerGroup: 4, groups: 2, seeding: 'rank' })], {}, T.slice(0, 4));
+    await ana.ok('POST', `/competitions/${grp}/start`);
+    await ana.ok('POST', `/competitions/${grp}/withdraw`, { teamId: T[0] });
+    await playOut(grp);
+    refused(await ana.post(`/competitions/${grp}/next-stage`), 400, 'cannot fill 2 groups');
+    const two = await make([stage('round_robin'), stage('single_elim', { qualifyPerGroup: 2, seeding: 'rank' })], {}, T.slice(0, 3));
+    await ana.ok('POST', `/competitions/${two}/start`);
+    for (const t of [T[0], T[1]]) await ana.ok('POST', `/competitions/${two}/withdraw`, { teamId: t });
+    await playOut(two);
+    refused(await ana.post(`/competitions/${two}/next-stage`), 400, 'needs at least 2 teams');
+  });
+
+  it('checks the commissioner tools are used on the right competitions', async () => {
+    refused(await ana.post('/competitions/9999/withdraw', { teamId: T[0] }), 404);
+    refused(await ana.post('/competitions/9999/next-stage'), 404);
+    const id = await make([stage('round_robin'), stage('single_elim', { qualifyPerGroup: 2 })], {}, T.slice(0, 2));
+    refused(await ana.post(`/competitions/${id}/withdraw`, { teamId: T[0] }), 400, 'Only a running competition');
+    refused(await ana.post(`/competitions/${id}/next-stage`), 400, 'not running');
+    await ana.ok('POST', `/competitions/${id}/start`);
+    await ana.ok('POST', `/competitions/${id}/leave`, { teamId: T[0] });
+    refused(await ana.post(`/competitions/${id}/leave`, { teamId: T[0] }), 400, 'already withdrawn');
+    await ana.ok('POST', `/competitions/${id}/finish`);
+    await ana.ok('POST', `/competitions/${id}/finish`); // finishing twice changes nothing
+    expect((await get(id)).status).toBe('finished');
+  });
+
+  it('seeds by Team Value, and waits for results to be confirmed before the next stage', async () => {
+    // a richer team is seeded first
+    await ana.ok('POST', `/teams/${T[5]}/action`, { type: 'buy_reroll' });
+    const id = await make([stage('open', { maxGamesPerPair: 2 }), stage('single_elim', { qualifyPerGroup: 2, seeding: 'tv' })], { requireConfirmation: true }, [T[4], T[5]]);
+    await bob.ok('POST', `/competitions/${id}/join`, { teamId: bobTeam });
+    const m = (await bob.ok('POST', '/matches', { homeTeamId: bobTeam, awayTeamId: T[4], competitionId: id })).id;
+    await ana.ok('POST', '/matches', { homeTeamId: T[4], awayTeamId: T[5], competitionId: id });
+    await ana.ok('POST', '/matches', { homeTeamId: T[5], awayTeamId: T[4], competitionId: id });
+    refused(await ana.post('/matches', { homeTeamId: T[4], awayTeamId: T[5], competitionId: id }), 400, 'already played each other 2 times');
+    await bob.ok('POST', `/matches/${m}/report`, { report: report({}) });
+    refused(await ana.post(`/competitions/${id}/next-stage`), 400, 'waiting to be confirmed');
+    await ana.ok('POST', `/matches/${m}/confirm`);
+    // the open games not played are voided when the stage ends
+    await ana.ok('POST', `/competitions/${id}/next-stage`);
+    const c = await get(id);
+    expect(c.matches.filter((x: M) => x.stage === 0 && x.status === 'void')).toHaveLength(2);
+    expect(c.stages[1].groups[0].teams).toHaveLength(2);
+    const ladder = await make([stage('ladder', { challengeRange: 2, seeding: 'signup' })], {}, T.slice(0, 4));
+    refused(await ana.post('/matches', { homeTeamId: T[3], awayTeamId: T[0], competitionId: ladder }), 400, 'at most 2 places');
+  });
+
+  it('voids a withdrawn team\'s open-play games instead of awarding them', async () => {
+    const id = await make([stage('open')], {}, T.slice(0, 3));
+    const m = (await ana.ok('POST', '/matches', { homeTeamId: T[0], awayTeamId: T[1], competitionId: id })).id;
+    await ana.ok('POST', `/competitions/${id}/withdraw`, { teamId: T[0] });
+    expect((await ana.ok('GET', `/matches/${m}`)).status).toBe('void');
+    refused(await ana.post('/matches', { homeTeamId: T[0], awayTeamId: T[2], competitionId: id }), 400, 'Both teams must be in');
+  });
+
+  it('changes a league\'s legs through the old settings, and refuses a broken stage list', async () => {
+    const id = (await ana.ok('POST', '/competitions', { name: 'Legacy form', format: 'league', rulesetId: HYBRID })).id;
+    await ana.ok('PUT', `/competitions/${id}`, { settings: { rounds: 2 } });
+    expect((await get(id)).settings.stages[0].legs).toBe(2);
+    refused(await ana.put(`/competitions/${id}`, { stages: [stage('single_elim', { games: 4 })] }), 400, 'odd number');
   });
 });
 

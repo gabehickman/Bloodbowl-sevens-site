@@ -5,6 +5,7 @@ import { useAuth } from '../main.tsx';
 import { Errors, Loading, Modal, gp, invalidateRulesets, useApi, type RulesetInfo } from '../util.tsx';
 import { ROSTERS, SKILLS, categoryName } from '../../shared/rules.ts';
 import { PRESETS, PRESET_IDS, type PresetId, type RulesetData } from '../../shared/ruleset.ts';
+import { changeProblems, checkRuleset } from '../../shared/rulesetCheck.ts';
 import { IconPlus, IconScroll } from '../art/Icons.tsx';
 import { Empty, PageHeader, TeamCrest } from '../components/Ui.tsx';
 
@@ -143,13 +144,15 @@ export function RulesetPage() {
   const r = editing ? draft : data;
   const set = <K extends keyof RulesetData>(k: K, v: RulesetData[K]) => setDraft({ ...draft, [k]: v });
 
+  const live = checkRuleset(draft);
+  const liveErrors = [...live.errors, ...changeProblems(data, draft, data.usage.teams).errors];
   const save = async () => {
     setErrors([]); setMsg('');
     try {
-      await api.put(`/rulesets/${data.id}`, draft);
+      const r = await api.put<{ warnings?: string[] }>(`/rulesets/${data.id}`, draft);
       invalidateRulesets();
       setEditing(false);
-      setMsg('Ruleset saved.');
+      setMsg(r.warnings?.length ? `Ruleset saved. Worth a look: ${r.warnings.join(' ')}` : 'Ruleset saved.');
       reload();
     } catch (e) {
       setErrors(e instanceof ApiError && Array.isArray(e.details) ? (e.details as string[]) : [(e as Error).message]);
@@ -176,7 +179,7 @@ export function RulesetPage() {
         title={r.name}
         sub={<><span>Based on {PRESETS[data.base]?.name ?? data.base}</span><span className="badge">{data.usage.teams} teams</span><span className="badge">{data.usage.competitions} competitions</span>{data.archived && <span className="badge red">Archived</span>}</>}
         actions={admin ? (
-          editing ? <><button className="primary" onClick={save}>Save ruleset</button><button onClick={() => { setDraft(structuredClone(data)); setEditing(false); setErrors([]); }}>Cancel</button></>
+          editing ? <><button className="primary" onClick={save} disabled={liveErrors.length > 0} title={liveErrors[0] ?? ''}>Save ruleset</button><button onClick={() => { setDraft(structuredClone(data)); setEditing(false); setErrors([]); }}>Cancel</button></>
             : <><button className="primary" onClick={() => setEditing(true)}>Edit</button>
                 <button onClick={() => archive(!data.archived)}>{data.archived ? 'Restore' : 'Archive'}</button>
                 {data.usage.teams + data.usage.competitions === 0 && <button className="danger" onClick={remove}>Delete</button>}</>
@@ -184,6 +187,16 @@ export function RulesetPage() {
       />
       {msg && <div className="alert ok">{msg}</div>}
       <Errors list={errors} />
+      {editing && (liveErrors.length > 0 || live.warnings.length > 0) && (
+        <div className="panel rules-check">
+          <h2>Rules check</h2>
+          {liveErrors.length > 0 && <div className="alert error">These settings cannot work together:<ul>{liveErrors.map((e, i) => <li key={i}>{e}</li>)}</ul></div>}
+          {live.warnings.length > 0 && <div className="alert warn">Allowed, but check these:<ul>{live.warnings.map((e, i) => <li key={i}>{e}</li>)}</ul></div>}
+        </div>
+      )}
+      {!editing && admin && data.check && data.check.warnings.length > 0 && (
+        <div className="alert warn">Rules check: <ul>{data.check.warnings.map((e, i) => <li key={i}>{e}</li>)}</ul></div>
+      )}
       {editing && data.usage.teams > 0 && (
         <div className="alert warn">{data.usage.teams} team{data.usage.teams > 1 ? 's' : ''} use this ruleset. Progression, injury and post-game changes apply to their next action or match; team-building limits apply to future hires and purchases.</div>
       )}
@@ -193,7 +206,7 @@ export function RulesetPage() {
         {editing ? (
           <div className="form-grid">
             <Field label="Name"><input value={draft.name} maxLength={60} onChange={(e) => set('name', e.target.value)} /></Field>
-            <Field label="Players on the pitch" hint="7 for Sevens, 11 for classic"><Num value={draft.playersOnPitch} min={3} max={16} onChange={(v) => set('playersOnPitch', v)} /></Field>
+            <Field label="Players on the pitch" hint="7 for Sevens, 11 for classic"><Num value={draft.playersOnPitch} min={3} max={11} onChange={(v) => set('playersOnPitch', v)} /></Field>
             <div style={{ gridColumn: '1 / -1' }}>
               <Field label="Description"><textarea value={draft.description} onChange={(e) => set('description', e.target.value)} style={{ minHeight: '4rem' }} /></Field>
             </div>

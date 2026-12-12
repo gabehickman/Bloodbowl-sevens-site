@@ -91,8 +91,6 @@ export const DRAW_LABEL: Record<DrawMode, string> = {
 };
 
 export const isElimination = (t: StageType) => t === 'single_elim' || t === 'double_elim' || t === 'page' || t === 'stepladder';
-/** Stages with a table: points, tie-breakers and a ranking from results. */
-export const isTable = (t: StageType) => t === 'round_robin' || t === 'swiss' || t === 'open';
 /** Stages where coaches arrange their own games instead of the site making fixtures. */
 export const isFreePlay = (t: StageType) => t === 'open' || t === 'ladder';
 export const usesGroups = (t: StageType) => t === 'round_robin' || t === 'single_elim' || t === 'double_elim';
@@ -206,7 +204,7 @@ export function describeStage(s: StageConfig, i: number, prevGroups = 1): string
   const groups = s.groups > 1 ? `${s.groups} groups (${s.groupFill === 'snake' ? 'balanced by seed' : 'filled in seed order'}), ` : '';
   switch (s.type) {
     case 'round_robin': parts.push(`${groups}everyone plays everyone ${LEGS[s.legs]}`); break;
-    case 'swiss': parts.push(`${plural(s.rounds, 'Swiss round')}, no rematches where possible, a bye is worth a ${s.byePoints === 'none' ? 'nothing' : s.byePoints}`); break;
+    case 'swiss': parts.push(`${plural(s.rounds, 'Swiss round')}, no rematches where possible, a bye is worth ${s.byePoints === 'none' ? 'nothing' : `a ${s.byePoints}`}`); break;
     case 'open': parts.push(`open play: arrange games with anyone${s.maxGamesPerPair ? `, at most ${plural(s.maxGamesPerPair, 'game')} per pair` : ''}${s.maxGamesPerTeam ? `, at most ${plural(s.maxGamesPerTeam, 'game')} per team` : ''}${s.minGames ? `, ${plural(s.minGames, 'game')} to be ranked` : ''}`); break;
     case 'ladder': parts.push(`challenge ladder: challenge up to ${plural(s.challengeRange, 'place')} above; a winning challenger ${s.ladderMove === 'swap' ? 'swaps places' : 'takes the place and everyone between moves down one'}`); break;
     case 'single_elim': parts.push(`${groups}single elimination, ${DRAW_LABEL[s.draw].split(' (')[0].toLowerCase()}${s.thirdPlace ? ', third-place game' : ''}`); break;

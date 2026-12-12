@@ -4,17 +4,26 @@ import { ApiError, api } from '../api.ts';
 import { useAuth } from '../main.tsx';
 import { Loading, gp, useApi } from '../util.tsx';
 import { teamsPerCoachLimit, type CompetitionSettings, type Standing } from '../../shared/competition.ts';
+import { describeStage, isElimination, isFreePlay, stageName, type StageConfig } from '../../shared/stages.ts';
 import type { Ruleset } from '../../shared/ruleset.ts';
 import { Empty, Fixture, PageHeader, TeamCrest, fmtDay, localToday, type MatchSummary, type TeamSummary } from '../components/Ui.tsx';
 import { CompetitionForm, FORMAT_LABEL, STATUS_LABEL } from './Competitions.tsx';
 import { IconBall, IconCalendar, IconScroll, IconShield, IconSkull, IconStar, IconSwords, IconTrophy } from '../art/Icons.tsx';
 
 interface Leader { teamId: number; teamName: string; playerId: string; name: string; number: number; td: number; cas: number; cmp: number; int: number; mvp: number; kills: number; spp: number }
+interface GroupView { teams: number[]; ranking: number[]; table: Standing[] | null; champion: number | null; complete: boolean }
+interface StageView {
+  index: number; name: string; type: StageConfig['type']; firstRound: number; complete: boolean; current: boolean;
+  groups: GroupView[]; draws: Record<string, (number | null)[]>; ladder: number[] | null;
+}
 interface CompDetail {
   id: number; name: string; format: string; status: string; settings: CompetitionSettings; rulesetId: number | null; rules: Ruleset;
   teams: TeamSummary[]; matches: MatchSummary[]; standings: Standing[];
   leaders: Record<'td' | 'cas' | 'cmp' | 'int' | 'mvp' | 'spp', Leader[]>;
+  stage: number; stages: StageView[]; withdrawn: number[]; champion: number | null; validation: string[];
+  nextStage: { index: number; name: string; ready: boolean } | null;
 }
+const GROUP = (g: number) => `Group ${String.fromCharCode(65 + (g % 26))}${g >= 26 ? Math.floor(g / 26) : ''}`;
 
 export function CompetitionPage() {
   const { id } = useParams();
@@ -40,24 +49,25 @@ export function CompetitionPage() {
   const myInComp = data.teams.filter((t) => t.coachId === me?.id);
   const perCoach = teamsPerCoachLimit(data.settings);
   const atLimit = perCoach > 0 && myInComp.length >= perCoach;
-  const rounds = [...new Set(data.matches.map((m) => m.round ?? 0))].sort((a, b) => a - b);
-  const canJoin = data.status === 'signup' || (data.format === 'open' && data.status !== 'finished');
-  const played = data.matches.filter((m) => m.status === 'confirmed').length;
-  const champion = (() => {
-    if (data.status !== 'finished') return null;
-    if (data.format === 'knockout') {
-      const last = data.matches.filter((m) => m.status === 'confirmed').at(-1);
-      if (!last?.score) return null;
-      const c = last.score[0] > last.score[1] ? last.home : last.away;
-      return c ? teamById(c.id) ?? null : null;
-    }
-    return data.standings[0] ? teamById(data.standings[0].teamId) ?? null : null;
-  })();
+  const cfgs = data.settings.stages;
+  const curCfg = cfgs[Math.max(0, data.stage)];
+  const freeNow = isFreePlay(curCfg.type) && data.status !== 'finished' && (data.status === 'active' || data.stage <= 0);
+  const canJoin = data.status === 'signup' || (data.status === 'active' && data.stage === 0 && isFreePlay(cfgs[0].type));
+  const played = data.matches.filter((m) => m.status === 'confirmed' || m.status === 'forfeit').length;
+  const champion = data.status === 'finished' && data.champion ? teamById(data.champion) ?? null : null;
+  const out = new Set(data.withdrawn);
+  const ladder = data.stages[data.stage]?.ladder ?? null;
+  // on a ladder, a team may only challenge the teams a few places above it
+  const opponents = data.teams.filter((t) => t.coachId !== me?.id && !out.has(t.id) && (() => {
+    if (!ladder || curCfg.type !== 'ladder' || !opp.mine) return true;
+    const gap = ladder.indexOf(+opp.mine) - ladder.indexOf(t.id);
+    return Math.abs(gap) <= curCfg.challengeRange;
+  })());
 
   return (
     <>
       <PageHeader
-        kicker={<>{FORMAT_LABEL[data.format]} · <Link to={`/rulesets/${data.rulesetId ?? ''}`}>{data.rules.name}</Link></>}
+        kicker={<>{FORMAT_LABEL[data.format] ?? data.format} · <Link to={`/rulesets/${data.rulesetId ?? ''}`}>{data.rules.name}</Link></>}
         title={data.name}
         sub={
           <>
@@ -70,17 +80,22 @@ export function CompetitionPage() {
         }
         actions={me?.is_admin ? (
           <>
-            {data.status === 'signup' && data.format !== 'open' && (
-              <button className="primary" disabled={data.teams.length < 2} onClick={() => act(() => api.post(`/competitions/${id}/start`))}>Start & generate fixtures</button>
+            {data.status === 'signup' && (
+              <button className="primary" disabled={data.validation.length > 0 || (data.teams.length < 2 && !isFreePlay(cfgs[0].type))}
+                title={data.validation[0] ?? ''} onClick={() => act(() => api.post(`/competitions/${id}/start`))}>
+                {isFreePlay(cfgs[0].type) ? 'Start' : 'Start & generate fixtures'}
+              </button>
             )}
-            {data.status === 'active' && data.format === 'knockout' && (
-              <button className="primary" onClick={() => act(() => api.post(`/competitions/${id}/next-round`))}>Next round</button>
+            {data.nextStage?.ready && (
+              <button className="primary" onClick={() => confirm(`Start ${data.nextStage!.name}?${isFreePlay(curCfg.type) ? ' Games not yet played in this stage are voided.' : ''}`) && act(() => api.post(`/competitions/${id}/next-stage`))}>
+                Start {data.nextStage.name}
+              </button>
             )}
             <button className="ghost" onClick={() => setEditing(true)}>Edit</button>
             {data.status !== 'finished' && (
               <button className="ghost" onClick={() => confirm('Finish this competition? Unplayed fixtures become void.') && act(() => api.post(`/competitions/${id}/finish`))}>Finish</button>
             )}
-            {!data.matches.some((m) => m.status === 'confirmed') && (
+            {!data.matches.some((m) => m.status === 'confirmed' || m.status === 'forfeit') && (
               <button className="danger" onClick={() => confirm('Delete this competition?') && api.del(`/competitions/${id}`).then(() => nav('/competitions'))}>Delete</button>
             )}
           </>
@@ -100,6 +115,15 @@ export function CompetitionPage() {
       )}
       {data.settings.description && <div className="panel rule-text">{data.settings.description}</div>}
       {err && <div className="alert error">{err}</div>}
+      {data.status === 'signup' && data.validation.length > 0 && me?.is_admin && (
+        <div className="alert warn">Not ready to start with {data.teams.length} teams: <ul>{data.validation.map((v, i) => <li key={i}>{v}</li>)}</ul></div>
+      )}
+      {data.status === 'active' && data.stages[data.stage]?.complete && !data.nextStage && !isElimination(curCfg.type) && me?.is_admin && (
+        <div className="alert ok">Every game is played. Check the table (and any points adjustments), then press Finish to crown the champion.</div>
+      )}
+      {data.nextStage && !data.nextStage.ready && (
+        <div className="alert">Next: <b>{data.nextStage.name}</b>. It starts {isElimination(curCfg.type) ? 'by itself' : 'when the commissioner presses Start'} once every game of {data.stages[data.stage].name} is played.</div>
+      )}
 
       {canJoin && (joinable.length > 0 || wrongRuleset.length > 0) && (
         <section className="panel join-panel">
@@ -127,72 +151,66 @@ export function CompetitionPage() {
       )}
 
       <div className="tabs">
-        <button className={tab === 'table' ? 'active' : ''} onClick={() => setTab('table')}>{data.format === 'knockout' ? 'Teams' : 'Standings'}</button>
+        <button className={tab === 'table' ? 'active' : ''} onClick={() => setTab('table')}>{data.stages.length ? 'Standings' : 'Teams & format'}</button>
         <button className={tab === 'fixtures' ? 'active' : ''} onClick={() => setTab('fixtures')}>Fixtures ({played}/{data.matches.filter((m) => m.status !== 'void').length})</button>
         <button className={tab === 'leaders' ? 'active' : ''} onClick={() => setTab('leaders')}>Leaderboards</button>
         <button className={tab === 'activity' ? 'active' : ''} onClick={() => setTab('activity')}>Activity</button>
       </div>
 
       {tab === 'table' && (
-        <section className="panel flush">
-          {data.teams.length === 0 ? <Empty icon={<IconShield size={44} />}>No teams have joined yet.</Empty> : (
-            <div className="table-wrap">
-              <table className="standings">
-                <thead>
-                  <tr><th className="c">#</th><th>Team</th><th className="c">P</th><th className="c">W</th><th className="c">D</th><th className="c">L</th><th className="c">TD±</th><th className="c">CAS±</th><th className="c">Pts</th></tr>
-                </thead>
-                <tbody>
-                  {data.standings.map((s, i) => {
-                    const t = teamById(s.teamId);
-                    const diff = (n: number) => `${n > 0 ? '+' : ''}${n}`;
-                    return (
-                      <tr key={s.teamId} className={t?.coachId === me?.id ? 'highlight' : ''}>
-                        <td className="num">{i + 1}</td>
-                        <td style={{ minWidth: 180 }}>
-                          <div className="row" style={{ flexWrap: 'nowrap', gap: '0.55rem' }}>
-                            {t && <TeamCrest rosterId={t.rosterId} colors={t.colors} image={t.image} size={30} />}
-                            <div style={{ minWidth: 0 }}>
-                              <Link to={`/teams/${s.teamId}`} className="pname">{t?.name}</Link>
-                              <div className="ppos">{t?.rosterName} · {t?.coachName}</div>
-                            </div>
-                          </div>
-                        </td>
-                        <td className="c">{s.played}</td><td className="c">{s.won}</td><td className="c">{s.drawn}</td><td className="c">{s.lost}</td>
-                        <td className="c">{diff(s.tdFor - s.tdAgainst)}</td>
-                        <td className="c">{diff(s.casFor - s.casAgainst)}</td>
-                        <td className="c"><strong className="pts">{s.points}</strong></td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+        <>
+          {[...data.stages].reverse().map((sv) => (
+            <StagePanel key={sv.index} sv={sv} cfg={cfgs[sv.index]} next={cfgs[sv.index + 1]} prevGroups={cfgs[sv.index - 1]?.groups} data={data} myId={me?.id}
+              onChallenge={(mineId, theirs) => act(async () => {
+                const r = await api.post<{ id: number }>('/matches', { homeTeamId: mineId, awayTeamId: theirs, competitionId: data.id });
+                nav(`/matches/${r.id}`);
+              })} />
+          ))}
+          {cfgs.length > 1 || !data.stages.length ? (
+            <section className="panel">
+              <h2>Format</h2>
+              <ol className="stage-summary">
+                {cfgs.map((c, i) => (
+                  <li key={i} className={i === data.stage ? 'current' : i < data.stage ? 'done' : ''}>
+                    <b>{stageName(c, i)}.</b> {describeStage(c, i, cfgs[i - 1]?.groups)}
+                  </li>
+                ))}
+              </ol>
+            </section>
+          ) : null}
+          {!data.stages.length && (
+            <section className="panel flush">
+              {data.teams.length === 0 ? <Empty icon={<IconShield size={44} />}>No teams have joined yet.</Empty> : (
+                <StandingsTable rows={data.standings} data={data} myId={me?.id} />
+              )}
+              {data.status === 'signup' && myInComp.length > 0 && (
+                <div className="panel-foot btn-row">
+                  {myInComp.map((t) => (
+                    <button key={t.id} className="small ghost" onClick={() => act(() => api.post(`/competitions/${id}/leave`, { teamId: t.id }))}>Withdraw {t.name}</button>
+                  ))}
+                </div>
+              )}
+            </section>
           )}
-          {data.status === 'signup' && myInComp.length > 0 && (
-            <div className="panel-foot btn-row">
-              {myInComp.map((t) => (
-                <button key={t.id} className="small ghost" onClick={() => act(() => api.post(`/competitions/${id}/leave`, { teamId: t.id }))}>Withdraw {t.name}</button>
-              ))}
-            </div>
-          )}
-        </section>
+          {me?.is_admin && data.status === 'active' && <CommissionerTools data={data} act={act} />}
+        </>
       )}
 
       {tab === 'fixtures' && (
         <section className="panel">
           <h2>Fixtures & results</h2>
-          {data.format === 'open' && data.status !== 'finished' && myInComp.length > 0 && (
+          {freeNow && myInComp.some((t) => !out.has(t.id)) && (
             <div className="card" style={{ marginBottom: '0.8rem' }}>
-              <div className="section-mini"><IconSwords size={16} /> Arrange a match</div>
+              <div className="section-mini"><IconSwords size={16} /> {curCfg.type === 'ladder' ? `Make a challenge (up to ${curCfg.challengeRange} ${curCfg.challengeRange === 1 ? 'place' : 'places'} above)` : 'Arrange a match'}</div>
               <div className="row">
                 <select value={opp.mine} onChange={(e) => setOpp({ ...opp, mine: e.target.value })} style={{ flex: '1 1 160px', width: 'auto', minWidth: 0 }}>
                   <option value="">your team</option>
-                  {myInComp.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+                  {myInComp.filter((t) => !out.has(t.id)).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
                 </select>
                 <span className="vs">vs</span>
                 <select value={opp.theirs} onChange={(e) => setOpp({ ...opp, theirs: e.target.value })} style={{ flex: '1 1 160px', width: 'auto', minWidth: 0 }}>
                   <option value="">opponent</option>
-                  {data.teams.filter((t) => t.coachId !== me?.id).map((t) => <option key={t.id} value={t.id}>{t.name} ({t.coachName})</option>)}
+                  {opponents.map((t) => <option key={t.id} value={t.id}>{t.name} ({t.coachName})</option>)}
                 </select>
                 <button className="primary" disabled={!opp.mine || !opp.theirs}
                   onClick={() => act(async () => {
@@ -207,26 +225,7 @@ export function CompetitionPage() {
               {data.status === 'signup' ? 'Fixtures are generated when the commissioner starts the competition.' : 'No matches yet.'}
             </Empty>
           )}
-          {rounds.map((r) => {
-            const ms = data.matches.filter((m) => (m.round ?? 0) === r && m.status !== 'void');
-            if (!ms.length) return null;
-            return (
-              <div key={r} className="round">
-                {r > 0 && (
-                  <div className="round-head">
-                    <h3 className="round-title">{data.format === 'knockout' ? knockoutRoundName(r, data.matches) : `Round ${r}`}</h3>
-                    <PlayBy due={data.settings.deadlines[r]} open={ms.some((m) => m.status !== 'confirmed')} admin={!!me?.is_admin && data.status !== 'finished'}
-                      onChange={(v) => act(() => {
-                        const deadlines = { ...data.settings.deadlines };
-                        if (v) deadlines[r] = v; else delete deadlines[r];
-                        return api.put(`/competitions/${id}`, { settings: { deadlines } });
-                      })} />
-                  </div>
-                )}
-                {ms.map((m) => <Fixture key={m.id} m={m} />)}
-              </div>
-            );
-          })}
+          <FixtureList data={data} admin={!!me?.is_admin} act={act} />
         </section>
       )}
 
@@ -288,12 +287,265 @@ function LeaderBoard({ title, icon, list, k }: { title: string; icon: ReactNode;
   );
 }
 
-function knockoutRoundName(r: number, matches: MatchSummary[]) {
-  const inRound = matches.filter((m) => m.round === r && m.status !== 'void').length;
-  if (inRound === 1) return 'Final';
-  if (inRound === 2) return 'Semi-finals';
-  if (inRound === 4) return 'Quarter-finals';
+// ---------------------------------------------------------------- stages
+
+/** The ties of a round, by name: Final, Semi-finals, Quarter-finals or Round N. */
+function roundName(r: number, ms: MatchSummary[], elimination: boolean) {
+  if (!elimination) return `Round ${r}`;
+  const ties = new Set(ms.filter((m) => m.tie !== '3rd').map((m) => `${m.grp}:${m.tie}`)).size;
+  const groups = new Set(ms.map((m) => m.grp)).size;
+  const per = ties / Math.max(1, groups);
+  if (per === 1) return 'Final';
+  if (per === 2) return 'Semi-finals';
+  if (per === 4) return 'Quarter-finals';
   return `Round ${r}`;
+}
+
+/** What a fixture is within its stage: the group, and the game of a tie. */
+function fixtureLabel(m: MatchSummary, cfg: StageConfig | undefined, groups: number) {
+  const parts: string[] = [];
+  if (groups > 1) parts.push(GROUP(m.grp ?? 0));
+  if (m.tie === '3rd') parts.push('Third-place game');
+  if (cfg && isElimination(cfg.type) && (m.game ?? 1) > 1) parts.push(cfg.seriesType === 'aggregate' || cfg.finalSeriesType === 'aggregate' ? `Leg ${m.game}` : `Game ${m.game}`);
+  return parts.length ? parts.join(' · ') : undefined;
+}
+
+function FixtureList({ data, admin, act }: { data: CompDetail; admin: boolean; act: (fn: () => Promise<unknown>) => void }) {
+  const live = data.matches.filter((m) => m.status !== 'void');
+  const stageIds = [...new Set(live.map((m) => m.stage ?? 0))].sort((a, b) => a - b);
+  return (
+    <>
+      {stageIds.map((si) => {
+        const cfg = data.settings.stages[si];
+        const sv = data.stages[si];
+        const ms = live.filter((m) => (m.stage ?? 0) === si);
+        const rounds = [...new Set(ms.map((m) => m.round ?? 0))].sort((a, b) => a - b);
+        return (
+          <div key={si}>
+            {stageIds.length > 1 || data.settings.stages.length > 1 ? <h3 className="stage-title">{sv?.name ?? `Stage ${si + 1}`}</h3> : null}
+            {rounds.map((r) => {
+              const inRound = ms.filter((m) => (m.round ?? 0) === r);
+              return (
+                <div key={r} className="round">
+                  {r > 0 && (
+                    <div className="round-head">
+                      <h3 className="round-title">{roundName(r, inRound, !!cfg && isElimination(cfg.type))}</h3>
+                      <PlayBy due={data.settings.deadlines[r]} open={inRound.some((m) => m.status === 'scheduled' || m.status === 'submitted')} admin={admin && data.status !== 'finished'}
+                        onChange={(v) => act(() => {
+                          const deadlines = { ...data.settings.deadlines };
+                          if (v) deadlines[r] = v; else delete deadlines[r];
+                          return api.put(`/competitions/${data.id}`, { settings: { deadlines } });
+                        })} />
+                    </div>
+                  )}
+                  {inRound.map((m) => <Fixture key={m.id} m={m} label={fixtureLabel(m, cfg, sv?.groups.length ?? 1)} />)}
+                </div>
+              );
+            })}
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
+function StandingsTable({ rows, data, myId, qualify = 0 }: { rows: Standing[]; data: CompDetail; myId?: number; qualify?: number }) {
+  const teamById = (tid: number) => data.teams.find((t) => t.id === tid);
+  const b = data.settings.bonus;
+  const showBonus = !!(b.td || b.cas || b.cleanSheet || b.narrowLoss || b.concede);
+  const out = new Set(data.withdrawn);
+  const diff = (n: number) => `${n > 0 ? '+' : ''}${n}`;
+  return (
+    <div className="table-wrap">
+      <table className="standings">
+        <thead>
+          <tr><th className="c">#</th><th>Team</th><th className="c">P</th><th className="c">W</th><th className="c">D</th><th className="c">L</th><th className="c">TD±</th><th className="c">CAS±</th>{showBonus && <th className="c" title="Bonus points">B</th>}<th className="c">Pts</th></tr>
+        </thead>
+        <tbody>
+          {rows.map((s, i) => {
+            const t = teamById(s.teamId);
+            return (
+              <tr key={s.teamId} className={[t?.coachId === myId ? 'highlight' : '', i < qualify && !out.has(s.teamId) ? 'qualify' : '', out.has(s.teamId) ? 'withdrawn' : ''].filter(Boolean).join(' ')}>
+                <td className="num">{i + 1}</td>
+                <td style={{ minWidth: 180 }}>
+                  <div className="row" style={{ flexWrap: 'nowrap', gap: '0.55rem' }}>
+                    {t && <TeamCrest rosterId={t.rosterId} colors={t.colors} image={t.image} size={30} />}
+                    <div style={{ minWidth: 0 }}>
+                      <Link to={`/teams/${s.teamId}`} className="pname">{t?.name}</Link>
+                      <div className="ppos">{t?.rosterName} · {t?.coachName}{out.has(s.teamId) ? ' · withdrawn' : ''}</div>
+                    </div>
+                  </div>
+                </td>
+                <td className="c">{s.played}</td><td className="c">{s.won}</td><td className="c">{s.drawn}</td><td className="c">{s.lost}</td>
+                <td className="c">{diff(s.tdFor - s.tdAgainst)}</td>
+                <td className="c">{diff(s.casFor - s.casAgainst)}</td>
+                {showBonus && <td className="c">{s.bonus}</td>}
+                <td className="c"><strong className="pts">{s.points}</strong></td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function StagePanel({ sv, cfg, next, prevGroups, data, myId, onChallenge }: {
+  sv: StageView; cfg: StageConfig; next?: StageConfig; prevGroups?: number; data: CompDetail; myId?: number;
+  onChallenge: (mine: number, theirs: number) => void;
+}) {
+  const teamById = (tid: number) => data.teams.find((t) => t.id === tid);
+  const qualify = next ? next.qualifyPerGroup : 0;
+  const ms = data.matches.filter((m) => (m.stage ?? 0) === sv.index && m.status !== 'void');
+  return (
+    <section className={`panel${isElimination(cfg.type) || cfg.type === 'ladder' ? '' : ' flush'}`}>
+      <div className="stage-panel-head">
+        <h2>{sv.name}</h2>
+        <span className={`badge ${sv.current && !sv.complete ? 'gold' : 'dark'}`}>{sv.current ? (sv.complete ? 'Complete' : 'In progress') : 'Finished'}</span>
+      </div>
+      <p className="muted stage-desc">{describeStage(cfg, sv.index, prevGroups)}{qualify ? ` The top ${qualify}${sv.groups.length > 1 ? ' of each group' : ''} go through.` : ''}</p>
+      {sv.groups.map((g, gi) => (
+        <div key={gi} className="stage-group">
+          {sv.groups.length > 1 && <h3 className="group-title">{GROUP(gi)}{g.champion ? ` · won by ${teamById(g.champion)?.name ?? ''}` : ''}</h3>}
+          {cfg.type === 'ladder' ? (
+            <LadderView order={sv.ladder ?? g.ranking} data={data} myId={myId} cfg={cfg} matches={ms} active={sv.current && data.status === 'active'} onChallenge={onChallenge} />
+          ) : g.table ? (
+            <StandingsTable rows={g.table} data={data} myId={myId} qualify={qualify} />
+          ) : (
+            <Bracket matches={ms.filter((m) => (m.grp ?? 0) === gi)} data={data} firstRound={sv.firstRound} ranking={g.ranking} complete={g.complete} />
+          )}
+        </div>
+      ))}
+    </section>
+  );
+}
+
+/** An elimination stage as columns of rounds, each tie with its games. */
+function Bracket({ matches, data, firstRound, ranking, complete }: { matches: MatchSummary[]; data: CompDetail; firstRound: number; ranking: number[]; complete: boolean }) {
+  const name = (tid: number | undefined) => (tid ? data.teams.find((t) => t.id === tid)?.name ?? '?' : 'bye');
+  const rounds = [...new Set(matches.map((m) => m.round ?? 0))].sort((a, b) => a - b);
+  if (!rounds.length) return <Empty>No games drawn yet.</Empty>;
+  return (
+    <>
+      <div className="bracket">
+        {rounds.map((r) => {
+          const inRound = matches.filter((m) => m.round === r);
+          const ties = [...new Set(inRound.map((m) => m.tie ?? ''))];
+          return (
+            <div key={r} className="bracket-round">
+              <div className="bracket-head">{roundName(r, inRound, true)} <small className="muted">R{r - firstRound + 1}</small></div>
+              {ties.map((tie) => {
+                const games = inRound.filter((m) => m.tie === tie).sort((a, b) => (a.game ?? 1) - (b.game ?? 1));
+                const a = games[0].home?.id, b = games[0].away?.id;
+                const wins = (tid?: number) => games.filter((g) => g.winnerId === tid && tid != null).length;
+                return (
+                  <div key={tie} className="tie-card">
+                    {tie === '3rd' && <div className="muted tie-tag">Third place</div>}
+                    {[a, b].map((tid) => (
+                      <div key={tid ?? 'x'} className="tie-team">
+                        <span className="tie-name">{name(tid)}</span>
+                        <span className="tie-games">
+                          {games.map((g) => (
+                            <Link key={g.id} to={`/matches/${g.id}`} className={g.winnerId === tid ? 'won' : ''}>
+                              {g.status === 'scheduled' || g.status === 'submitted' ? '–' : g.home?.id === tid ? g.score?.[0] ?? '·' : g.score?.[1] ?? '·'}{g.walkover ? '*' : ''}
+                            </Link>
+                          ))}
+                          {games.length > 1 && <b className="tie-wins">{wins(tid)}</b>}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                );
+              })}
+            </div>
+          );
+        })}
+      </div>
+      {complete && (
+        <p className="muted bracket-foot">Final order: {ranking.slice(0, 4).map((t, i) => `${i + 1}. ${name(t)}`).join(' · ')}{ranking.length > 4 ? ' …' : ''}. <small>* walkover</small></p>
+      )}
+    </>
+  );
+}
+
+function LadderView({ order, data, myId, cfg, matches, active, onChallenge }: {
+  order: number[]; data: CompDetail; myId?: number; cfg: StageConfig; matches: MatchSummary[]; active: boolean; onChallenge: (mine: number, theirs: number) => void;
+}) {
+  const out = new Set(data.withdrawn);
+  const busy = (tid: number) => matches.some((m) => (m.status === 'scheduled' || m.status === 'submitted') && (m.home?.id === tid || m.away?.id === tid));
+  return (
+    <ol className="ladder-list">
+      {order.map((tid, i) => {
+        const t = data.teams.find((x) => x.id === tid);
+        const mine = data.teams.filter((x) => x.coachId === myId && !out.has(x.id) && !busy(x.id));
+        // my teams below this one, within range
+        const challengers = mine.filter((x) => { const at = order.indexOf(x.id); return at > i && at - i <= cfg.challengeRange; });
+        return (
+          <li key={tid} className={`${t?.coachId === myId ? 'mine' : ''}${out.has(tid) ? ' withdrawn' : ''}`}>
+            <span className="rank">{i + 1}</span>
+            {t && <TeamCrest rosterId={t.rosterId} colors={t.colors} image={t.image} size={28} />}
+            <Link to={`/teams/${tid}`} className="who-l"><b>{t?.name}</b><small className="muted">{t?.coachName}{busy(tid) ? ' · challenge pending' : ''}{out.has(tid) ? ' · withdrawn' : ''}</small></Link>
+            {active && !out.has(tid) && !busy(tid) && challengers.map((c) => (
+              <button key={c.id} className="small" onClick={() => onChallenge(c.id, tid)}>{challengers.length > 1 ? `Challenge with ${c.name}` : 'Challenge'}</button>
+            ))}
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+/** Withdrawing a team and adjusting points: the commissioner's tools for a running competition. */
+function CommissionerTools({ data, act }: { data: CompDetail; act: (fn: () => Promise<unknown>) => void }) {
+  const [team, setTeam] = useState('');
+  const [adj, setAdj] = useState({ team: '', points: '', reason: '' });
+  const out = new Set(data.withdrawn);
+  const inPlay = data.teams.filter((t) => !out.has(t.id));
+  const name = (tid: number) => data.teams.find((t) => t.id === tid)?.name ?? '?';
+  const list = data.settings.adjustments;
+  const save = (adjustments: CompetitionSettings['adjustments']) => act(() => api.put(`/competitions/${data.id}`, { settings: { adjustments } }));
+  return (
+    <section className="panel">
+      <h2>Commissioner tools</h2>
+      <div className="grid cols-2">
+        <div className="card">
+          <div className="section-mini">Withdraw a team</div>
+          <p className="muted" style={{ marginTop: 0 }}>Its remaining games become walkovers for the opponents, it drops to the bottom of the table and goes no further.</p>
+          <div className="row">
+            <select value={team} onChange={(e) => setTeam(e.target.value)} aria-label="Team to withdraw" style={{ flex: '1 1 160px', width: 'auto' }}>
+              <option value="">— team —</option>
+              {inPlay.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+            </select>
+            <button className="danger small" disabled={!team} onClick={() => confirm(`Withdraw ${name(+team)}? This cannot be undone.`) && act(() => api.post(`/competitions/${data.id}/withdraw`, { teamId: +team }))}>Withdraw</button>
+          </div>
+        </div>
+        <div className="card">
+          <div className="section-mini">Adjust points</div>
+          <p className="muted" style={{ marginTop: 0 }}>Add or take away table points in {data.stages[data.stage]?.name ?? 'this stage'} (for example −3 for ducking a game).</p>
+          <div className="row">
+            <select value={adj.team} onChange={(e) => setAdj({ ...adj, team: e.target.value })} aria-label="Team to adjust" style={{ flex: '1 1 140px', width: 'auto' }}>
+              <option value="">— team —</option>
+              {data.teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+            </select>
+            <input className="num" type="number" min={-99} max={99} value={adj.points} placeholder="±pts" aria-label="Points" onChange={(e) => setAdj({ ...adj, points: e.target.value })} style={{ width: '5rem' }} />
+            <input value={adj.reason} placeholder="Reason" aria-label="Reason" maxLength={200} onChange={(e) => setAdj({ ...adj, reason: e.target.value })} style={{ flex: '2 1 160px', width: 'auto' }} />
+            <button className="small" disabled={!adj.team || !+adj.points}
+              onClick={() => { save([...list, { teamId: +adj.team, points: Math.trunc(+adj.points), reason: adj.reason, stage: Math.max(0, data.stage) }]); setAdj({ team: '', points: '', reason: '' }); }}>Add</button>
+          </div>
+          {list.length > 0 && (
+            <ul className="adjust-list">
+              {list.map((a, i) => (
+                <li key={i}>
+                  <b>{a.points > 0 ? '+' : ''}{a.points}</b> {name(a.teamId)} <span className="muted">({data.stages[a.stage]?.name ?? `stage ${a.stage + 1}`}{a.reason ? `: ${a.reason}` : ''})</span>
+                  <button className="small ghost" onClick={() => save(list.filter((_, j) => j !== i))} aria-label="Remove adjustment">✕</button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
+    </section>
+  );
 }
 
 // ---------------------------------------------------------------- activity log

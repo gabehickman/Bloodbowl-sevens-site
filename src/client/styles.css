@@ -928,3 +928,59 @@ code.webhook { overflow-wrap: anywhere; font-size: 0.85em; }
 .help-details { margin-top: 0.5rem; }
 .help-details summary { cursor: pointer; font: 600 0.85rem/1.2 var(--label); color: var(--muted); }
 .help-details ol { margin: 0.4rem 0 0; padding-left: 1.2rem; }
+
+/* ------------------------------------------------------------------ competition design and stages */
+.comp-section { border: 1px solid var(--line-strong); border-radius: var(--radius); padding: 0.6rem 0.8rem 0.8rem; margin: 0 0 0.9rem; min-width: 0; }
+.comp-section legend { font: 700 0.95rem/1.2 var(--label); text-transform: uppercase; letter-spacing: 0.08em; padding: 0 0.4rem; }
+.template-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr)); gap: 0.5rem; margin: 0.6rem 0 0.9rem; }
+.template-grid .card { padding: 0.6rem 0.7rem; }
+.template .title { font-size: 1rem; }
+.template .t-from { font-size: 0.78rem; color: var(--muted); margin: 0.1rem 0 0.25rem; }
+.template .t-blurb { font-size: 0.85rem; line-height: 1.3; }
+.stage-editor { display: grid; gap: 0.7rem; }
+.stage-card { padding: 0.7rem 0.8rem; }
+.stage-head { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+.stage-head input { flex: 2 1 160px; width: auto; min-width: 0; }
+.stage-head select { flex: 1 1 150px; width: auto; min-width: 0; }
+.stage-no { font: 700 1.3rem/1 var(--label); color: var(--brass); width: 1.6rem; text-align: center; }
+.stage-help { font-size: 0.85rem; margin: 0.35rem 0 0.5rem; }
+.stage-desc { font-size: 0.9rem; margin: 0.4rem 0 0; overflow-wrap: anywhere; }
+.stage-summary { margin: 0; padding-left: 1.3rem; }
+.stage-summary li { margin: 0.25rem 0; }
+.stage-summary li.done { opacity: 0.65; }
+.stage-summary li.current b { color: var(--gold); }
+.tiebreak-list { margin: 0.2rem 0 0.4rem; padding-left: 1.3rem; }
+.tiebreak-list li { margin: 0.15rem 0; }
+.tiebreak-list li span { margin-right: 0.4rem; }
+.stage-panel-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; }
+.stage-panel-head h2 { margin-bottom: 0; }
+.panel.flush .stage-panel-head, .panel.flush > .stage-desc { padding: 0 1rem; }
+.panel.flush .stage-panel-head { padding-top: 0.9rem; }
+.panel.flush > .stage-desc { padding-bottom: 0.6rem; }
+.group-title { font: 700 0.95rem/1.2 var(--label); text-transform: uppercase; letter-spacing: 0.08em; margin: 0.8rem 0 0.3rem; }
+.panel.flush .group-title { padding: 0 1rem; }
+.stage-title { font: 700 1.05rem/1.2 var(--label); text-transform: uppercase; letter-spacing: 0.08em; margin: 1.2rem 0 0.4rem; color: var(--gold); }
+tr.qualify td:first-child { box-shadow: inset 4px 0 0 var(--ok); }
+tr.withdrawn td { opacity: 0.5; }
+.bracket { display: flex; gap: 0.8rem; overflow-x: auto; padding-bottom: 0.4rem; align-items: flex-start; }
+.bracket-round { flex: 0 0 min(230px, 80vw); display: grid; gap: 0.5rem; }
+.bracket-head { font: 700 0.9rem/1.2 var(--label); text-transform: uppercase; letter-spacing: 0.08em; border-bottom: 2px solid var(--line-strong); padding-bottom: 0.2rem; }
+.tie-card { border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--tint); padding: 0.35rem 0.5rem; }
+.tie-tag { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.06em; }
+.tie-team { display: flex; justify-content: space-between; gap: 0.4rem; align-items: center; padding: 0.12rem 0; }
+.tie-team + .tie-team { border-top: 1px dashed var(--line); }
+.tie-name { font: 600 0.95rem/1.2 var(--label); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tie-games { display: flex; gap: 0.3rem; flex: none; }
+.tie-games a { display: inline-block; min-width: 1.3rem; text-align: center; font: 700 0.95rem/1.2 var(--label); color: var(--muted); }
+.tie-games a.won { color: var(--fg-strong); }
+.tie-wins { min-width: 1.2rem; text-align: center; color: var(--gold); }
+.bracket-foot { margin: 0.4rem 0 0; font-size: 0.88rem; }
+.ladder-list { list-style: none; padding: 0; margin: 0; }
+.ladder-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.55rem; padding: 0.35rem 0; border-bottom: 1px dashed var(--line); }
+.ladder-list li.mine { background: rgba(214, 168, 58, 0.1); }
+.ladder-list li.withdrawn { opacity: 0.5; }
+.ladder-list .rank { font: 700 1.1rem/1 var(--label); color: var(--brass); width: 1.8rem; text-align: center; }
+.ladder-list .who-l { flex: 1 1 160px; min-width: 0; }
+.ladder-list .who-l b, .ladder-list .who-l small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.adjust-list { list-style: none; padding: 0; margin: 0.5rem 0 0; }
+.adjust-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; padding: 0.2rem 0; }

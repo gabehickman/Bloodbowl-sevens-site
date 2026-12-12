@@ -151,7 +151,9 @@ async function newComp(page, { name, format, ruleset, tag, perCoach }) {
   await page.goto(B + '/competitions');
   await page.click('button:has-text("New competition")');
   await page.fill('.modal input >> nth=0', name);
-  await pick(page.locator('.modal'), new RegExp(format));
+  // the format is a ready-made template card
+  const template = { League: 'League', Knockout: 'Knockout cup', 'Open ladder': 'Open league' }[format] ?? format;
+  await page.click(`.modal .template .title:text-is("${template}")`);
   await pick(page.locator('.modal'), new RegExp(`^${ruleset.replace(/[+()]/g, '\\$&')}`));
   if (perCoach != null) await page.locator('.modal .field', { hasText: 'Teams per coach' }).locator('input').fill(String(perCoach));
   if (tag) await snap(page, `${tag}-comp-form`, false);
@@ -810,10 +812,9 @@ let browser;
     await a.waitForURL((u) => !/\/matches\//.test(u.pathname));
   });
 
-  await step('knockout: next round crowns the champion', async () => {
+  await step('knockout: the final crowns the champion by itself', async () => {
     await a.goto(`${B}/competitions/${compOff}`);
-    await a.click('button:has-text("Next round")');
-    await a.waitForTimeout(600);
+    await a.waitForSelector('.bracket');
     if (!(await a.locator('.champion-banner').count())) errors.push('No champion shown after the knockout final');
     await snap(a, 'knockout-champion');
   });

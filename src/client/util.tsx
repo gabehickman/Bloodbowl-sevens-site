@@ -77,7 +77,7 @@ export function useLeague(): LeagueSettings | null {
 
 // ---- rulesets (fetched once per page load, refreshed after edits)
 import type { Ruleset } from '../shared/ruleset.ts';
-export type RulesetInfo = Ruleset & { archived: boolean; usage: { teams: number; competitions: number } };
+export type RulesetInfo = Ruleset & { archived: boolean; usage: { teams: number; competitions: number }; check?: { errors: string[]; warnings: string[] } };
 let rulesetCache: Promise<RulesetInfo[]> | null = null;
 export function invalidateRulesets() { rulesetCache = null; }
 export function useRulesets(): RulesetInfo[] | null {

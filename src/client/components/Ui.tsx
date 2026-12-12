@@ -101,15 +101,19 @@ export interface MatchSummary {
   winnerId: number | null; playedAt: string | null; submittedBy: number | null;
   /** The round's play-by date (YYYY-MM-DD), if the commissioner set one. */
   playBy?: string | null;
+  /** Competition games: the stage, group, tie and game within the tie. */
+  stage?: number | null; grp?: number; tie?: string | null; game?: number;
+  /** Not played: a walkover, or a loss for both teams. */
+  walkover?: boolean; bothLose?: boolean;
 }
 
 /** Today as YYYY-MM-DD in the viewer's own time zone. */
 export const localToday = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 export const fmtDay = (s: string) => new Date(`${s}T12:00:00`).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
 
-const STATUS_LABEL: Record<string, string> = { scheduled: 'vs', submitted: 'awaiting confirmation', confirmed: 'full time', void: 'void' };
+const STATUS_LABEL: Record<string, string> = { scheduled: 'vs', submitted: 'awaiting confirmation', confirmed: 'full time', void: 'void', forfeit: 'walkover' };
 
-export function Fixture({ m, showComp = false }: { m: MatchSummary; showComp?: boolean }) {
+export function Fixture({ m, showComp = false, label }: { m: MatchSummary; showComp?: boolean; label?: string }) {
   const side = (s: MatchSide | null, away = false) => (
     <div className={`side${away ? ' away' : ''}`}>
       {!away && s && <TeamCrest rosterId={s.rosterId} colors={s.colors} image={s.image} size={30} />}
@@ -126,8 +130,8 @@ export function Fixture({ m, showComp = false }: { m: MatchSummary; showComp?: b
       <div className="mid">
         {m.score ? `${m.score[0]} – ${m.score[1]}` : <span style={{ fontSize: '0.9rem' }}>VS</span>}
         <small className={m.status === 'submitted' ? '' : 'muted'} style={m.status === 'submitted' ? { color: 'var(--warn)' } : undefined}>
-          {showComp && m.competitionName ? `${m.competitionName}${m.round ? ` · R${m.round}` : ''}` : m.round ? `Round ${m.round}` : m.competitionName ? '' : 'Friendly'}
-          {m.status !== 'confirmed' ? ` ${STATUS_LABEL[m.status] ?? m.status}` : ''}
+          {label ?? (showComp && m.competitionName ? `${m.competitionName}${m.round ? ` · R${m.round}` : ''}` : m.round ? `Round ${m.round}` : m.competitionName ? '' : 'Friendly')}
+          {m.status !== 'confirmed' ? ` ${m.bothLose ? 'not played' : STATUS_LABEL[m.status] ?? m.status}` : ''}
         </small>
         {m.playBy && m.status === 'scheduled' && (
           <small className={localToday() > m.playBy ? 'overdue' : 'muted'}>{localToday() > m.playBy ? 'overdue · ' : ''}play by {fmtDay(m.playBy)}</small>

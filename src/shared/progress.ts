@@ -151,13 +151,14 @@ export function qualifiers(groups: GroupProgress[], perGroup: number, extra: num
   const take = perGroup <= 0 ? Math.max(...lists.map((l) => l.length), 0) : perGroup;
   for (let place = 0; place < take; place++) for (const l of lists) if (l[place] != null) picked.push(l[place]);
   if (extra > 0) {
-    const rowOf = (g: GroupProgress, id: number) => g.table?.find((r) => r.teamId === id);
-    const next = lists.map((l, gi) => ({ id: l[take], row: l[take] != null ? rowOf(groups[gi], l[take]) : undefined, gi })).filter((x) => x.id != null);
-    const perGame = (r?: Standing) => (r && r.played + r.byes ? r.points / (r.played + r.byes) : 0);
+    // a team from a bracket stage has no table row: it compares as zero on everything
+    const zero = { points: 0, played: 0, byes: 0, tdFor: 0, tdAgainst: 0, casFor: 0, casAgainst: 0 };
+    const next = lists.map((l, gi) => ({ id: l[take], row: groups[gi].table?.find((r) => r.teamId === l[take]) ?? zero, gi })).filter((x) => x.id != null);
+    const perGame = (r: typeof zero) => (r.played + r.byes ? r.points / (r.played + r.byes) : 0);
     next.sort((a, b) => perGame(b.row) - perGame(a.row)
-      || ((b.row?.tdFor ?? 0) - (b.row?.tdAgainst ?? 0)) - ((a.row?.tdFor ?? 0) - (a.row?.tdAgainst ?? 0))
-      || ((b.row?.casFor ?? 0) - (b.row?.casAgainst ?? 0)) - ((a.row?.casFor ?? 0) - (a.row?.casAgainst ?? 0))
-      || (b.row?.tdFor ?? 0) - (a.row?.tdFor ?? 0)
+      || (b.row.tdFor - b.row.tdAgainst) - (a.row.tdFor - a.row.tdAgainst)
+      || (b.row.casFor - b.row.casAgainst) - (a.row.casFor - a.row.casAgainst)
+      || b.row.tdFor - a.row.tdFor
       || a.gi - b.gi);
     picked.push(...next.slice(0, extra).map((x) => x.id));
   }

@@ -228,6 +228,58 @@ describe('stage engine details', () => {
     expect(sw.sim.matches.filter((m) => m.round === 3 && (m.home === 6 || m.away === 6))).toHaveLength(0);
   });
 
+  it('plays on through withdrawals in every bracket and draw', () => {
+    for (const draw of ['bracket', 'reseed', 'redraw'] as const) {
+      for (let team = 1; team <= 6; team++) {
+        const r = play(stage('single_elim', { draw, thirdPlace: true }), [ids(6)], { withdraw: { after: 1, team }, seed: team });
+        expect(r.p.complete, `${draw} without ${team}`).toBe(true);
+        expect(r.p.groups[0].champion).not.toBe(team);
+      }
+    }
+    for (let team = 1; team <= 5; team++) {
+      const d = play(stage('double_elim'), [ids(5)], { withdraw: { after: 3, team }, seed: team });
+      expect(d.p.complete).toBe(true);
+      expect(d.p.groups[0].champion).not.toBe(team);
+      const page = play(stage('page'), [ids(4)], { withdraw: { after: 1, team: Math.min(team, 4) }, seed: team });
+      expect(page.p.complete).toBe(true);
+      const step = play(stage('stepladder'), [ids(5)], { withdraw: { after: 1, team }, seed: team });
+      expect(step.p.complete).toBe(true);
+    }
+    // a group of one is decided before it starts
+    const one = stageProgress({ cfg: stage('single_elim'), scoring: { points: DEFAULT_SETTINGS.points }, groups: [[7]], matches: [], memo: emptyMemo(), withdrawn: [] });
+    expect(one).toMatchObject({ complete: true, create: [] });
+    expect(one.groups[0].champion).toBe(7);
+    const oneD = stageProgress({ cfg: stage('double_elim'), scoring: { points: DEFAULT_SETTINGS.points }, groups: [[7]], matches: [], memo: emptyMemo(), withdrawn: [] });
+    expect(oneD.groups[0].champion).toBe(7);
+  });
+
+  it('settles a tie both teams left, and caps endless replays', () => {
+    const info = { games: 3, type: 'best_of' as const, final: false };
+    expect(tieState([], 1, 2, info, new Set([1, 2]))).toMatchObject({ decided: true, winner: null, loser: null });
+    expect(tieState([], 1, 2, info, new Set([1]))).toMatchObject({ winner: 2, loser: 1 });
+    const g = (n: number, hs: number, as: number, home = n % 2 ? 1 : 2): StageMatch => ({
+      id: n, round: 1, grp: 0, tie: 't', game: n, home, away: home === 1 ? 2 : 1, status: 'confirmed', decidedAt: null,
+      result: { homeScore: hs, awayScore: as, homeCas: 0, awayCas: 0, winner: hs > as ? home : as > hs ? (home === 1 ? 2 : 1) : null, concededBy: null, decider: null, walkover: false },
+    });
+    // seven draws in a best of three: the higher seed goes through
+    expect(tieState(Array.from({ length: 7 }, (_, i) => g(i + 1, 1, 1)), 1, 2, info, new Set())).toMatchObject({ decided: true, winner: 1 });
+    // two legs level on aggregate with no team named: replayed, then the higher seed after three replays
+    const agg = { games: 2, type: 'aggregate' as const, final: false };
+    expect(tieState([g(1, 1, 1), g(2, 0, 0)], 1, 2, agg, new Set()).next).toBe(3);
+    expect(tieState([1, 2, 3, 4, 5].map((n) => g(n, 0, 0)), 1, 2, agg, new Set())).toMatchObject({ decided: true, winner: 1 });
+    expect(tieState([g(1, 0, 2), g(2, 1, 0)], 1, 2, agg, new Set())).toMatchObject({ decided: true, winner: 2 });
+  });
+
+  it('values a Swiss bye as the stage says', () => {
+    for (const byePoints of ['win', 'draw', 'none'] as const) {
+      const r = play(stage('swiss', { rounds: 2, byePoints }), [ids(5)], { seed: 3 });
+      expect(r.p.complete).toBe(true);
+      const bye = r.p.memo.byes[0];
+      const row = r.p.groups[0].table!.find((x) => x.teamId === bye.team)!;
+      expect(row.byes).toBe(1);
+    }
+  });
+
   it('keeps a coach\'s two teams apart in a Swiss when it can', () => {
     const { sim } = play(stage('swiss', { rounds: 3 }), [ids(6)], { coachOf: { 1: 1, 2: 1, 3: 2, 4: 2, 5: 3, 6: 3 }, seed: 8 });
     const same = sim.matches.filter((m) => Math.ceil(m.home / 2) === Math.ceil(m.away / 2));
@@ -295,6 +347,9 @@ describe('tables: the BB2025 options', () => {
     const inPoints = standings([1, 2, 3], res, undefined, { bonus });
     expect(inPoints.find((s) => s.teamId === 1)).toMatchObject({ points: 5, bonus: 2, lost: 1 });
     expect(inPoints.find((s) => s.teamId === 3)).toMatchObject({ points: 0, lost: 1 });
+    // every tie-breaker can be chosen; an unknown one changes nothing
+    const tb = (t: string) => standings([1, 2, 3], res, undefined, { tiebreakers: [t as 'wins'] }).length;
+    for (const t of ['cas_for', 'td_against', 'wins', 'td_for', 'cas_diff', 'nonsense']) expect(tb(t)).toBe(3);
     const tiebreakOnly = standings([1, 2, 3], res, undefined, { bonus, bonusInPoints: false, tiebreakers: ['bonus'] });
     expect(tiebreakOnly.find((s) => s.teamId === 1)).toMatchObject({ points: 3, bonus: 2 });
     const docked = standings([1, 2, 3], res, undefined, { adjust: { 1: -3 } });
@@ -330,6 +385,29 @@ describe('stage settings', () => {
     expect(validateStages([stage('stepladder')], 2).join(' ')).toMatch(/at least 3/);
     expect(validateStages([stage('single_elim')], 1).join(' ')).toMatch(/at least 2 teams/);
     expect(validateStages([stage('open')], 1)).toEqual([]); // open play can start with anyone
+    expect(validateStages(Array.from({ length: 7 }, () => stage('round_robin'))).join(' ')).toMatch(/At most 6 stages/);
+    expect(validateStages([stage('single_elim', { finalGames: 2 })]).join(' ')).toMatch(/best-of final needs an odd number/);
+    expect(validateStages([stage('round_robin', { groups: 2 }), stage('single_elim', { qualifyPerGroup: 4, qualifyExtra: 1 })], 8).join(' ')).toMatch(/no next place/);
+  });
+
+  it('describes each kind of stage in plain words', () => {
+    const d = (s: StageConfig, i = 0, prev = 1) => describeStage(s, i, prev);
+    expect(d(stage('swiss', { rounds: 1, byePoints: 'none' }))).toMatch(/^1 Swiss round, .*a bye is worth nothing/);
+    expect(d(stage('swiss', { byePoints: 'draw' }))).toMatch(/a bye is worth a draw/);
+    expect(d(stage('open', { maxGamesPerPair: 1, maxGamesPerTeam: 6, minGames: 3 }))).toMatch(/at most 1 game per pair, at most 6 games per team, 3 games to be ranked/);
+    expect(d(stage('ladder', { challengeRange: 1, ladderMove: 'swap' }))).toMatch(/up to 1 place above; a winning challenger swaps places/);
+    expect(d(stage('double_elim', { grandFinalReset: false, groups: 2, groupFill: 'blocks' }))).toMatch(/2 groups \(filled in seed order\), double elimination, one-game grand final/);
+    expect(d(stage('single_elim', { qualifyPerGroup: 2, qualifyExtra: 2, games: 3, finalGames: 5 }), 1, 4)).toMatch(/^The top 2 of each group and the 2 best teams in the next place go through.*best of 3, the final best of 5/);
+    expect(d(stage('single_elim', { games: 2, seriesType: 'aggregate', finalGames: 2, finalSeriesType: 'aggregate' }))).toMatch(/each tie 2 legs, most touchdowns on aggregate;/);
+    expect(d(stage('page'))).toMatch(/Page playoff/);
+    expect(d(stage("stepladder"))).toMatch(/^Stepladder/);
+    expect(d(stage('open'))).not.toMatch(/seeding/);
+  });
+
+  it('cleans stage settings from untrusted input', () => {
+    expect(cleanStage('nonsense')).toMatchObject({ type: 'round_robin', seeding: 'random', qualifyPerGroup: 0 });
+    expect(cleanStage({ type: 'swiss', groups: 4 }, 1)).toMatchObject({ groups: 1, seeding: 'rank', qualifyPerGroup: 2 });
+    expect(cleanStage({ type: 'single_elim', games: 99, name: 7 })).toMatchObject({ games: 7, finalGames: 7, name: '' });
   });
 
   it('has templates that all work for the team counts they suit, and describes every stage', () => {

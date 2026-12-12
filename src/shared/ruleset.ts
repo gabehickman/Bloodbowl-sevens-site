@@ -216,7 +216,7 @@ export function sanitizeRuleset(input: Partial<RulesetData> | undefined, fallbac
     name,
     description: String(src.description ?? base.description).slice(0, 1000),
     base: pick(src.base, PRESET_IDS, base.base),
-    playersOnPitch: int(src.playersOnPitch, 3, 16, base.playersOnPitch),
+    playersOnPitch: int(src.playersOnPitch, 3, 11, base.playersOnPitch),
     budget: int(src.budget, 0, M, base.budget),
     minPlayers: int(src.minPlayers, 1, 30, base.minPlayers),
     maxPlayers: int(src.maxPlayers, 1, 30, base.maxPlayers),

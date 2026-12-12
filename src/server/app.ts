@@ -6,8 +6,9 @@ import {
 } from './auth.ts';
 import type { Player, Team } from '../shared/types.ts';
 import {
-  RuleError, buildNewTeam, applyTeamAction, teamValue, pendingAdvancements, positionFor, type TeamAction, type NewTeamRequest,
+  RuleError, buildNewTeam, applyTeamAction, teamValue, pendingAdvancements, positionFor, compositionErrors, type TeamAction, type NewTeamRequest,
 } from '../shared/engine.ts';
+import { changeProblems, checkRuleset, competitionEntryProblems } from '../shared/rulesetCheck.ts';
 import { applyMatch, finalScore, sppFor, teamAwards, validateReport, type MatchReport } from '../shared/postgame.ts';
 import { DEFAULT_RULESET, PRESETS, PRESET_IDS, sanitizeRuleset, type PresetId, type Ruleset, type RulesetData } from '../shared/ruleset.ts';
 import {
@@ -157,8 +158,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
 
   // ---------- competition stages ----------
   const compState = (c: CompRow): CompState => {
-    const v = c.state ? JSON.parse(c.state) as Partial<CompState> : {};
-    return { stage: v.stage ?? -1, stages: v.stages ?? [], withdrawn: v.withdrawn ?? [] };
+    return { stage: -1, stages: [], withdrawn: [], ...JSON.parse(c.state ?? '{}') as Partial<CompState> };
   };
   const saveState = (id: number, st: CompState) => db.prepare('UPDATE competitions SET state = ? WHERE id = ?').run(JSON.stringify(st), id);
   const compTeamIds = (compId: number) =>
@@ -166,7 +166,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
   const toStageMatch = (m: MatchRow, firstRound: number): StageMatch => {
     const o = m.outcome ? JSON.parse(m.outcome) : null;
     return {
-      id: m.id, round: m.round == null ? null : m.round - firstRound + 1, grp: m.grp ?? 0, tie: m.tie ?? '', game: m.game ?? 1,
+      id: m.id, round: m.round == null ? null : m.round - firstRound + 1, grp: m.grp, tie: m.tie ?? '', game: m.game,
       home: m.home_team_id, away: m.away_team_id, status: m.status as StageMatch['status'], decidedAt: m.decided_at ?? m.played_at,
       result: o ? {
         homeScore: o.score[0], awayScore: o.score[1], homeCas: o.cas[0], awayCas: o.cas[1], winner: o.winner ?? null,
@@ -262,12 +262,9 @@ export function createApp(db: DB, opts: AppOptions = {}) {
   /** The knockout rule for a match (null outside elimination stages). */
   const ruleOf = (m: MatchRow) => {
     if (!m.competition_id || m.stage == null) return null;
-    const c = getComp(m.competition_id);
-    if (!c) return null;
-    const st = compState(c);
-    const s = st.stages[m.stage];
+    const c = getComp(m.competition_id)!;
+    const s = compState(c).stages[m.stage];
     const cfg = compSettings(c.settings).stages[m.stage];
-    if (!s || !cfg) return null;
     const ms = stageRows(c.id, m.stage).map((r) => toStageMatch(r, s.firstRound));
     const me = ms.find((x) => x.id === m.id)!;
     return knockoutRule(cfg, s.memo, me, ms.filter((x) => x.grp === me.grp && x.tie === me.tie));
@@ -278,8 +275,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
    * last stage played to a table, whoever tops it.
    */
   const championIdOf = (compId: number): number | null => {
-    const c = getComp(compId);
-    if (!c) return null;
+    const c = getComp(compId)!;
     const settings = compSettings(c.settings);
     const st = compState(c);
     const last = settings.stages.length - 1;
@@ -497,25 +493,52 @@ export function createApp(db: DB, opts: AppOptions = {}) {
   api.get('/rulesets/:id', wrap((req, res) => {
     const r = getRuleset(Number(req.params.id));
     if (!r) return res.status(404).json({ error: 'Ruleset not found.' });
-    res.json({ ...r, usage: rulesetUsage(r.id) });
+    res.json({ ...r, usage: rulesetUsage(r.id), check: checkRuleset(r) });
+  }));
+  /**
+   * Everything wrong with a ruleset as it would be saved: impossible combinations (errors) and
+   * likely mistakes (warnings), including for a ruleset in use, what the change does to its teams.
+   */
+  const rulesetReview = (data: RulesetData, sanitizeErrors: string[], cur?: Ruleset) => {
+    const check = checkRuleset(data);
+    const errors = [...sanitizeErrors, ...check.errors];
+    const warnings = [...check.warnings];
+    if (cur) {
+      const rows = db.prepare(`SELECT * FROM teams WHERE ruleset_id = ? AND status != 'retired'`).all(cur.id) as unknown as TeamRow[];
+      errors.push(...changeProblems(cur, data, rows.length).errors);
+      const broken = rows.filter((row) => compositionErrors(parseTeam(row), { ...data, id: cur.id }).some((e) => !e.startsWith('Treasury')));
+      if (broken.length) warnings.push(`${broken.length === 1 ? 'This team no longer meets' : `${broken.length} teams no longer meet`} these rules and must fix their roster before hiring again: ${broken.slice(0, 8).map((r) => r.name).join(', ')}${broken.length > 8 ? '…' : ''}.`);
+    }
+    return { errors, warnings };
+  };
+  api.post('/rulesets/check', requireAdmin, wrap((req, res) => {
+    const b = (req.body ?? {}) as Partial<RulesetData> & { id?: number };
+    const cur = b.id ? getRuleset(Number(b.id)) : null;
+    const base = cur ?? PRESETS[PRESET_IDS.includes(b.base as PresetId) ? (b.base as PresetId) : 'sevens-spp'];
+    const { data, errors } = sanitizeRuleset({ ...base, ...b }, base);
+    res.json(rulesetReview(data, errors, cur ?? undefined));
   }));
   api.post('/rulesets', requireAdmin, wrap((req, res) => {
     const b = (req.body ?? {}) as Partial<RulesetData> & { preset?: PresetId; copyFrom?: number };
     const copy = b.copyFrom ? getRuleset(Number(b.copyFrom)) : null;
     const base: RulesetData = copy ?? PRESETS[PRESET_IDS.includes(b.preset as PresetId) ? (b.preset as PresetId) : 'sevens-spp'];
-    const { data, errors } = sanitizeRuleset({ ...base, ...b, base: base.base }, base);
+    const sane = sanitizeRuleset({ ...base, ...b, base: base.base }, base);
+    const { errors, warnings } = rulesetReview(sane.data, sane.errors);
     if (errors.length) throw new RuleError('This ruleset has problems.', errors);
+    const data = sane.data;
     const r = db.prepare('INSERT INTO rulesets (name, data, created_by) VALUES (?, ?, ?)').run(data.name, JSON.stringify(data), req.coach!.id);
-    res.json({ id: Number(r.lastInsertRowid) });
+    res.json({ id: Number(r.lastInsertRowid), warnings });
   }));
   api.put('/rulesets/:id', requireAdmin, wrap((req, res) => {
     const cur = getRuleset(Number(req.params.id));
     if (!cur) return res.status(404).json({ error: 'Ruleset not found.' });
-    const { data, errors } = sanitizeRuleset({ ...cur, ...(req.body ?? {}) }, cur);
+    const sane = sanitizeRuleset({ ...cur, ...(req.body ?? {}) }, cur);
+    const { errors, warnings } = rulesetReview(sane.data, sane.errors, cur);
     if (errors.length) throw new RuleError('This ruleset has problems.', errors);
+    const data = sane.data;
     const archived = typeof req.body?.archived === 'boolean' ? (req.body.archived ? 1 : 0) : cur.archived ? 1 : 0;
     db.prepare('UPDATE rulesets SET name = ?, data = ?, archived = ? WHERE id = ?').run(data.name, JSON.stringify(data), archived, cur.id);
-    res.json({ ok: true });
+    res.json({ ok: true, warnings });
   }));
   api.delete('/rulesets/:id', requireAdmin, wrap((req, res) => {
     const id = Number(req.params.id);
@@ -761,7 +784,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     if (!rules) return res.status(400).json({ error: 'Choose the ruleset for this competition.' });
     if (rules.archived) return res.status(400).json({ error: `"${rules.name}" is archived.` });
     const settings = compSettings(raw);
-    const problems = validateStages(settings.stages);
+    const problems = [...validateStages(settings.stages), ...competitionEntryProblems(rules, settings.allowedRosters, settings.maxTeamValue)];
     if (problems.length) return res.status(400).json({ error: problems[0], details: problems });
     const r = db.prepare('INSERT INTO competitions (name, format, settings, created_by, ruleset_id, state) VALUES (?, ?, ?, ?, ?, ?)')
       .run(name, formatOf(settings.stages), JSON.stringify(settings), req.coach!.id, rules.id, JSON.stringify({ stage: -1, stages: [], withdrawn: [] }));
@@ -786,7 +809,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
       return {
         index: i, name: stageName(cfg, i), type: cfg.type, firstRound: s.firstRound, complete: p.complete, current: i === st.stage,
         groups: p.groups, draws: s.memo.draws, byes: s.memo.byes, ties: s.memo.ties,
-        ladder: cfg.type === 'ladder' ? p.groups[0]?.ranking ?? [] : null,
+        ladder: cfg.type === 'ladder' ? p.groups[0].ranking : null,
       };
     });
     const cur = stages[st.stage];
@@ -846,6 +869,10 @@ export function createApp(db: DB, opts: AppOptions = {}) {
       const rules = getRuleset(Number(req.body.rulesetId));
       if (!rules) return res.status(400).json({ error: 'Ruleset not found.' });
       rulesetId = rules.id;
+    }
+    const entry = competitionEntryProblems(rulesFor({ ruleset_id: rulesetId }), settings.allowedRosters, settings.maxTeamValue);
+    if (entry.length && (JSON.stringify(settings.allowedRosters) !== JSON.stringify(old.allowedRosters) || settings.maxTeamValue !== old.maxTeamValue || rulesetId !== c.ruleset_id)) {
+      return res.status(400).json({ error: entry[0], details: entry });
     }
     db.prepare('UPDATE competitions SET name = ?, settings = ?, ruleset_id = ?, format = ? WHERE id = ?').run(name, JSON.stringify(settings), rulesetId, formatOf(settings.stages), c.id);
     if (c.status === 'active') advance(c.id); // points adjustments can complete nothing, but keep the draw current
@@ -936,7 +963,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
       saveState(c.id, st);
       const rows = db.prepare(`SELECT * FROM matches WHERE competition_id = ? AND status = 'scheduled' AND (home_team_id = ? OR away_team_id = ?)`).all(c.id, teamId, teamId) as unknown as MatchRow[];
       for (const m of rows) {
-        const free = m.stage != null && isFreePlay(compSettings(c.settings).stages[m.stage]?.type ?? 'open');
+        const free = isFreePlay(compSettings(c.settings).stages[m.stage!].type);
         if (free) db.prepare(`UPDATE matches SET status = 'void' WHERE id = ?`).run(m.id);
         else giveWalkover(m, m.home_team_id === teamId ? m.away_team_id : m.home_team_id, coachId);
       }
@@ -1007,7 +1034,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     if (!c || !cfg || !isElimination(cfg.type)) return res.status(400).json({ error: 'Knockout competitions only.' });
     if (stageRows(c.id, st!.stage).some((m) => m.status === 'scheduled' || m.status === 'submitted')) return res.status(400).json({ error: 'Finish all matches of this round first.' });
     advance(c.id);
-    res.json({ ok: true, champion: getComp(c.id)!.status === 'finished' ? championIdOf(c.id) : null });
+    res.json({ ok: true, champion: championIdOf(c.id) });
   }));
 
   api.post('/competitions/:id/finish', requireAdmin, wrap((req, res) => {
@@ -1045,8 +1072,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
       for (const t of st.withdrawn) members.delete(t);
       if (!members.has(home.id) || !members.has(away.id)) return res.status(400).json({ error: 'Both teams must be in the competition.' });
       if (c.status === 'signup') {
-        const err = startStage(c, 0, st);
-        if (err) return res.status(400).json({ error: err });
+        startStage(c, 0, st); // a stage of open play or a ladder starts with any number of teams
         db.prepare(`UPDATE competitions SET status = 'active' WHERE id = ?`).run(c.id);
       }
       const rows = stageRows(c.id, i).filter((m) => m.status !== 'void');

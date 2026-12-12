@@ -23,6 +23,9 @@ interface MatchDetail extends MatchSummary {
   homeTeam: Team; awayTeam: Team; homeValue: TeamValue; awayValue: TeamValue; rules: Ruleset;
   requireConfirmation: boolean; canSubmit: boolean; canConfirm: boolean; canRevert: boolean;
   competitionFormat: string | null;
+  /** For a game in an elimination stage: the tie it belongs to and what a level score needs. */
+  knockout: { games: number; type: 'best_of' | 'aggregate'; game: number; final: boolean; winnerOnDraw: boolean; aggregateBefore: [number, number] | null } | null;
+  canWalkover: boolean;
   gameNight: GameNightData['gameNight']; gameBudgets: GameNightData['gameBudgets']; mySides: Record<'home' | 'away', boolean>;
   /** Score and Star Player Points recorded on the virtual pitch, if it was used. */
   pitch: PitchRecord | null;
@@ -107,6 +110,21 @@ export function MatchPage() {
       )}
 
       {data.status === 'void' && <div className="alert">This fixture was voided.</div>}
+      {data.knockout && <div className="alert">{tieText(data.knockout)}</div>}
+      {data.status === 'forfeit' && (
+        <div className="alert warn">
+          {data.bothLose ? 'Not played: the commissioner recorded a loss for both teams.' : `Not played: a walkover to ${data.winnerId === data.home?.id ? data.home?.name : data.away?.name}.`}
+          {data.canRevert && <> <button className="small ghost" onClick={() => confirm('Undo this walkover? The game goes back to being unplayed.') && run(() => api.post(`/matches/${id}/revert`), 'Walkover undone.')}>Undo walkover</button></>}
+        </div>
+      )}
+      {data.canWalkover && (
+        <div className="card row" style={{ marginBottom: '1rem' }}>
+          <b>Commissioner: game not played?</b>
+          <button className="small ghost" onClick={() => confirm(`Give ${data.home?.name} a walkover?`) && run(() => api.post(`/matches/${id}/walkover`, { winner: data.home?.id }), 'Walkover recorded.')}>Walkover to {data.home?.name}</button>
+          <button className="small ghost" onClick={() => confirm(`Give ${data.away?.name} a walkover?`) && run(() => api.post(`/matches/${id}/walkover`, { winner: data.away?.id }), 'Walkover recorded.')}>Walkover to {data.away?.name}</button>
+          {!data.knockout && <button className="small ghost" onClick={() => confirm('Record a loss for both teams?') && run(() => api.post(`/matches/${id}/walkover`, { winner: null }), 'Recorded as a loss for both teams.')}>Loss for both</button>}
+        </div>
+      )}
 
       {data.status !== 'void' && (
         <div className="pitch-cta">
@@ -174,7 +192,7 @@ export function MatchPage() {
 
       {data.status === 'scheduled' && !data.canSubmit && <p className="muted">Waiting for one of the coaches to enter the result.</p>}
 
-      {data.status !== 'confirmed' && (me?.is_admin || (!data.competitionId && data.canSubmit)) ? (
+      {data.status !== 'confirmed' && data.status !== 'forfeit' && (me?.is_admin || (!data.competitionId && data.canSubmit)) ? (
         <button className="small danger" style={{ marginTop: '1rem' }}
           onClick={() => confirm('Remove this match?') && api.del(`/matches/${id}`).then(() => nav(-1))}>Remove match</button>
       ) : null}
@@ -310,9 +328,9 @@ function ReportForm({ data, rules, initial, onSubmit, isAdmin }: {
               Without penalty (could not field 3 players)
             </label>
           )}
-          {data.competitionFormat === 'knockout' && score[0] === score[1] && !report.conceded && (
+          {needsDecider(data.knockout, score) && !report.conceded && (
             <div className="field">
-              <label>Knockout: who advanced? (extra time / shoot-out)</label>
+              <label>{data.knockout?.aggregateBefore ? 'Level on aggregate: who won the tie? (extra time / shoot-out)' : 'Knockout: who advanced? (extra time / shoot-out)'}</label>
               <select value={report.knockoutWinner ?? ''} onChange={(e) => setReport({ ...report, knockoutWinner: (e.target.value || null) as Side | null })}>
                 <option value="">—</option>
                 <option value="home">{teams.home.name}</option>
@@ -512,7 +530,7 @@ function ScoreSide({ side, value, away }: { side: MatchSide | null; value: numbe
 function Scoreboard({ data }: { data: MatchDetail }) {
   const h = data.home ? teamColors(data.home.rosterId, data.home.colors) : null;
   const a = data.away ? teamColors(data.away.rosterId, data.away.colors) : null;
-  const status = data.status === 'confirmed' ? 'Full time' : data.status === 'submitted' ? 'Awaiting confirmation' : data.status === 'void' ? 'Void' : 'Kick-off pending';
+  const status = data.status === 'confirmed' ? 'Full time' : data.status === 'forfeit' ? (data.bothLose ? 'Not played' : 'Walkover') : data.status === 'submitted' ? 'Awaiting confirmation' : data.status === 'void' ? 'Void' : 'Kick-off pending';
   return (
     <div className="scoreboard" style={{ '--home': h?.primary ?? '#8f1414', '--away': a?.primary ?? '#2e6a2c' } as CSSProperties}>
       <div className="sb-meta">
@@ -530,4 +548,22 @@ function Scoreboard({ data }: { data: MatchDetail }) {
       </div>
     </div>
   );
+}
+
+type KnockoutInfo = MatchDetail['knockout'];
+/** A level score needs a team named: a one-game tie, or the last leg of a tie level on aggregate. */
+function needsDecider(k: KnockoutInfo, score: [number, number]) {
+  if (!k) return false;
+  if (k.winnerOnDraw) return score[0] === score[1];
+  return !!k.aggregateBefore && k.aggregateBefore[0] + score[0] === k.aggregateBefore[1] + score[1];
+}
+/** The tie a knockout game belongs to, in words. */
+function tieText(k: NonNullable<KnockoutInfo>) {
+  const what = k.final ? 'Final' : 'Knockout tie';
+  if (k.games === 1) return `${what}: one game. A draw goes to extra time or a shoot-out, so name the team that went through.`;
+  if (k.type === 'aggregate') {
+    const agg = k.aggregateBefore ? ` Aggregate before this leg: ${k.aggregateBefore[0]} – ${k.aggregateBefore[1]} (home team first).` : '';
+    return `${what}: leg ${k.game} of ${k.games}, won on aggregate touchdowns.${agg}`;
+  }
+  return `${what}: game ${k.game}${k.game > k.games ? ' (replay)' : ''}, best of ${k.games}. A drawn game counts for neither team and is replayed.`;
 }
