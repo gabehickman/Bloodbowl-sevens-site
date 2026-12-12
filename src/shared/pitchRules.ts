@@ -22,6 +22,9 @@ export interface PitchProfile {
 
 export interface PitchPiece { id: string; side: Side; x: number | null; y: number | null; status: string; dugout: string | null; playerId: string | null }
 
+/** Profiles are keyed by side and player id: player ids are only unique within a team. */
+export const profileKey = (p: { side: Side; playerId: string | null }) => `${p.side}:${p.playerId}`;
+
 export const has = (p: PitchProfile | undefined, skill: string) => !!p?.skills.some((s) => s === skill || s.startsWith(`${skill} (`));
 
 export type Weather = 'Sweltering Heat' | 'Very Sunny' | 'Perfect Conditions' | 'Pouring Rain' | 'Blizzard';
@@ -203,7 +206,7 @@ export interface BlockPlan {
  * marked by any other opponent (Guard ignores that). Skills like Dauntless or Horns are not counted.
  */
 export function planBlock(pieces: PitchPiece[], attacker: PitchPiece, defender: PitchPiece, profiles: Record<string, PitchProfile | undefined>, extra: { attacker?: number; defender?: number } = {}): BlockPlan {
-  const prof = (p: PitchPiece) => (p.playerId ? profiles[p.playerId] : undefined);
+  const prof = (p: PitchPiece) => (p.playerId ? profiles[profileKey(p)] : undefined);
   const assists = (helperSide: Side, target: PitchPiece, ignore: PitchPiece) =>
     pieces.filter((h) => h.side === helperSide && h.id !== ignore.id && standingOnPitch(h) && adjacent(h as Sq, target as Sq)
       && (has(prof(h), 'Guard') || markers(pieces, helperSide, h as Sq, [target.id]).length === 0));

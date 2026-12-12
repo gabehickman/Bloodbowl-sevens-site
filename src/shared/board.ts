@@ -7,7 +7,7 @@
 import { KICKOFF_CORE, KICKOFF_SEVENS, WEATHER, lookup } from './gamenight.ts';
 import type { InjuryCode } from './postgame.ts';
 import {
-  TEST_LABEL, armourCheck, casualtyResult, injuryResult, planBlock, planTest, setupProblems, testOutcome, turnsPerHalf,
+  TEST_LABEL, armourCheck, casualtyResult, injuryResult, planBlock, profileKey, planTest, setupProblems, testOutcome, turnsPerHalf,
   type PitchProfile, type TestKind, type Weather,
 } from './pitchRules.ts';
 
@@ -353,7 +353,7 @@ export function applyBoardAction(input: BoardState, action: BoardAction, ctx: Ac
   const occupant = (x: number, y: number) => s.pieces.find((p) => p.x === x && p.y === y && p.dugout === null);
   const d6 = () => 1 + Math.floor(rng() * 6);
   const d16 = () => 1 + Math.floor(rng() * 16);
-  const profileOf = (p: Piece) => (p.playerId ? ctx.profiles?.[p.playerId] : undefined);
+  const profileOf = (p: Piece) => (p.playerId ? ctx.profiles?.[profileKey(p)] : undefined);
   const dropBall = (p: Piece) => {
     if (s.carrier === p.id) { s.carrier = null; s.ball = p.x != null && p.y != null ? { x: p.x, y: p.y } : s.ball; }
   };
@@ -792,7 +792,7 @@ export function applyBoardAction(input: BoardState, action: BoardAction, ctx: Ac
       if (a.dugout || t.dugout || a.x == null || t.x == null || Math.max(Math.abs(a.x - t.x!), Math.abs(a.y! - t.y!)) !== 1) throw new BoardError('The two players must be next to each other on the pitch.');
       if (a.status !== 'standing') throw new BoardError('The blocking player must be standing.');
       if (t.status !== 'standing') throw new BoardError('You can only block a standing player.');
-      const profiles = Object.fromEntries(s.pieces.filter((x) => x.playerId).map((x) => [x.playerId!, profileOf(x)]));
+      const profiles = Object.fromEntries(s.pieces.filter((x) => x.playerId).map((x) => [profileKey(x), profileOf(x)]));
       const plan = planBlock(s.pieces, a, t, profiles, {
         attacker: Math.max(-3, Math.min(3, Math.trunc(action.extra?.attacker ?? 0))), defender: Math.max(-3, Math.min(3, Math.trunc(action.extra?.defender ?? 0))),
       });
@@ -835,6 +835,10 @@ export function pieceColors(home: { primary: string; secondary: string }, away: 
 }
 
 export type PitchRecord = ReturnType<typeof pitchTally>;
+const INJURY_WORDS: Record<InjuryCode, string> = {
+  none: 'no injury', bh: 'Badly Hurt', sh: 'Seriously Hurt', si: 'Serious Injury', 'li-AV': 'a Lasting Injury (AV)', 'li-MA': 'a Lasting Injury (MA)',
+  'li-PA': 'a Lasting Injury (PA)', 'li-AG': 'a Lasting Injury (AG)', 'li-ST': 'a Lasting Injury (ST)', dead: 'Dead',
+};
 const STAT_NAMES = { td: 'TD', cas: 'CAS', kills: 'kills', cmp: 'completions', int: 'interceptions', ttm: 'team-mate throws' } as const;
 
 /**
@@ -842,12 +846,13 @@ const STAT_NAMES = { td: 'TD', cas: 'CAS', kills: 'kills', cmp: 'completions', i
  * The report wins (it is what gets confirmed); this is for the coaches to check.
  */
 export function comparePitch(
-  report: Record<Side, { players: Record<string, Partial<Record<keyof typeof STAT_NAMES, number>>> }>,
+  report: Record<Side, { players: Record<string, Partial<Record<keyof typeof STAT_NAMES, number>> & { injury?: InjuryCode }> }>,
   pitch: PitchRecord, names: Record<Side, Record<string, string>>, teamNames: Record<Side, string>,
 ): string[] {
   const out: string[] = [];
   for (const side of ['home', 'away'] as const) {
-    const ids = new Set([...Object.keys(pitch.players[side]), ...Object.keys(report[side].players)]);
+    const injuries = pitch.injuries?.[side] ?? {};
+    const ids = new Set([...Object.keys(pitch.players[side]), ...Object.keys(report[side].players), ...Object.keys(injuries)]);
     let tds = 0;
     for (const id of ids) {
       const onPitch = pitch.players[side][id];
@@ -857,6 +862,8 @@ export function comparePitch(
         const a = onPitch?.[k] ?? 0, b = line[k] ?? 0;
         if (a !== b) out.push(`${names[side][id] ?? 'A player'} (${teamNames[side]}): ${b} ${STAT_NAMES[k]} in the report, ${a} on the pitch.`);
       }
+      const hurt = injuries[id] ?? 'none', reported = line.injury ?? 'none';
+      if (hurt !== reported) out.push(`${names[side][id] ?? 'A player'} (${teamNames[side]}): ${INJURY_WORDS[reported]} in the report, ${INJURY_WORDS[hurt]} on the pitch.`);
     }
     const scored = pitch.score[side === 'home' ? 0 : 1];
     if (tds !== scored) out.push(`${teamNames[side]}: ${tds} TD in the report, the pitch scoreboard shows ${scored}.`);

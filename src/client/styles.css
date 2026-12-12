@@ -816,9 +816,9 @@ label.btn { cursor: pointer; }
 .die { min-width: 2.6rem; padding: 0.45rem 0.5rem; border-radius: 7px; background: linear-gradient(180deg, #fbf6e6, #d9ceb0); color: #14110e; font: 700 1.5rem/1 var(--label); box-shadow: 0 3px 0 #000, inset 0 -2px 0 rgba(0, 0, 0, 0.2); text-align: center; animation: dice-in 0.35s ease-out; }
 .die.sum { background: none; color: var(--gold-light); box-shadow: none; }
 .die.block { font-size: 0.95rem; text-transform: uppercase; letter-spacing: 0.04em; padding: 0.55rem 0.55rem; }
-.die.block.b0 { background: linear-gradient(180deg, #e46a6a, #9c1f1f); color: #fff; }
-.die.block.b1 { background: linear-gradient(180deg, #e8a560, #a15a1a); color: #fff; }
-.die.block.b4, .die.block.b5 { background: linear-gradient(180deg, #8fd07f, #2f7a2a); color: #fff; }
+.die.block.b0 { background: linear-gradient(180deg, #c43c3c, #8c1a1a); color: #fff; }
+.die.block.b1 { background: linear-gradient(180deg, #a85a17, #7e410f); color: #fff; }
+.die.block.b4, .die.block.b5 { background: linear-gradient(180deg, #3d8634, #245f1f); color: #fff; }
 @keyframes dice-in { from { transform: rotate(-25deg) scale(0.6); opacity: 0; } to { transform: none; opacity: 1; } }
 .dice-buttons { display: grid; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); gap: 0.35rem; }
 .dice-buttons button { width: 100%; }
@@ -1204,3 +1204,24 @@ button.link.pname { padding-block: 0.2rem; }
   .cb-stage > .alert { grid-column: 1 / -1; }
   .cb-grid { grid-template-columns: repeat(auto-fill, minmax(4.6rem, 1fr)); }
 }
+
+/* rules-aware rolls on the pitch */
+.bh-apo { display: inline-flex; align-items: center; gap: 0.25rem; margin-left: 0.35rem; }
+.bh-apo > span { color: #e7c1b8; }
+.bh-weather { font: 600 0.82rem/1.2 var(--label); color: #cfe0f0; margin: -0.15rem 0 0.3rem; }
+@media (max-width: 480px) { .bh-apo button { display: none; } }
+.rolls { display: grid; gap: 0.4rem; margin-top: 0.7rem; padding-top: 0.6rem; border-top: 1px dashed var(--line); }
+.rolls > label { font: 600 0.82rem/1.2 var(--label); color: var(--muted); }
+.rolls button b { margin-left: 0.2rem; }
+.rolls-mod { display: flex; align-items: center; gap: 0.5rem; font-size: 0.85rem; color: var(--muted); }
+.rolls-mod select { width: auto; min-width: 5.5rem; }
+.rolls-armour .check { padding: 0; align-items: center; font-size: 0.88rem; }
+.rolls-help { margin: 0; font-size: 0.85rem; }
+.pi-injury { display: inline-block; margin-top: 0.4rem; }
+.game-rolls-now { margin-top: 0.6rem; padding-top: 0.5rem; border-top: 1px solid rgba(214, 168, 58, 0.25); font-size: 0.88rem; display: grid; gap: 0.3rem; }
+.game-rolls-now .gr-effect { font-size: 0.82rem; }
+.dice-tray .game-rolls-now .muted { color: #b9aa88; }
+.game-rolls { margin-top: 0.6rem; padding-top: 0.6rem; border-top: 1px solid rgba(214, 168, 58, 0.25); }
+.gr-kegs { font-size: 0.85rem; align-items: center; }
+.admin-apo { display: inline-flex; align-items: center; gap: 0.3rem; font-size: 0.88rem; }
+.admin-apo button { min-width: 1.65rem; min-height: 1.65rem; }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyBoardAction, newBoard, pitchTally, type ActContext, type BoardState, type Piece } from '../src/shared/board.ts';
+import { applyBoardAction, comparePitch, newBoard, pitchTally, type ActContext, type BoardState, type Piece } from '../src/shared/board.ts';
 import {
   armourCheck, casualtyResult, injuryResult, markers, planBlock, planTest, setupProblems, testOutcome, turnsPerHalf, type PitchProfile,
 } from '../src/shared/pitchRules.ts';
@@ -18,7 +18,7 @@ const roster = {
   away: Array.from({ length: 7 }, (_, i) => ({ id: `a${i}`, label: `#${i + 1} A${i}` })),
 };
 const profiles: Record<string, PitchProfile> = {};
-for (const r of [...roster.home, ...roster.away]) profiles[r.id] = prof();
+for (const side of ['home', 'away'] as const) for (const r of roster[side]) profiles[`${side}:${r.id}`] = prof();
 const ctx = (side: 'home' | 'away', rng: () => number, extra: Partial<ActContext> = {}): ActContext => ({ side, who: side === 'home' ? 'Ana' : 'Bob', roster, rng, now: 't', profiles, ...extra });
 
 /** A Sevens board with every circle assigned and two players placed side by side. */
@@ -115,16 +115,16 @@ describe('blocks and set-up', () => {
       { id: 'h3', side: 'home', playerId: 'h3', x: 7, y: 6, status: 'standing', dugout: null }, // marked by a2
       { id: 'a2', side: 'away', playerId: 'a2', x: 8, y: 7, status: 'standing', dugout: null },
     ];
-    const p = { h1: prof(), h2: prof(), h3: prof(), a1: prof(), a2: prof() };
+    const p = { 'home:h1': prof(), 'home:h2': prof(), 'home:h3': prof(), 'away:a1': prof(), 'away:a2': prof() };
     const plan = planBlock(pieces, pieces[0], pieces[1], p);
     expect(plan).toMatchObject({ attackerSt: 4, defenderSt: 3, dice: 2, chooser: 'attacker', offensive: ['h2'] });
-    const guarded = planBlock(pieces, pieces[0], pieces[1], { ...p, h3: prof({ skills: ['Guard'] }) });
+    const guarded = planBlock(pieces, pieces[0], pieces[1], { ...p, 'home:h3': prof({ skills: ['Guard'] }) });
     expect(guarded).toMatchObject({ attackerSt: 5, dice: 2 });
-    const big = planBlock(pieces, pieces[1], pieces[0], { ...p, a1: prof({ st: 7 }) });
+    const big = planBlock(pieces, pieces[1], pieces[0], { ...p, 'away:a1': prof({ st: 7 }) });
     expect(big).toMatchObject({ dice: 2, chooser: 'attacker' }); // 7 against 3 + 1 assist from h2
-    const huge = planBlock(pieces.slice(0, 2), pieces[1], pieces[0], { ...p, a1: prof({ st: 7 }) });
+    const huge = planBlock(pieces.slice(0, 2), pieces[1], pieces[0], { ...p, 'away:a1': prof({ st: 7 }) });
     expect(huge).toMatchObject({ attackerSt: 7, defenderSt: 3, dice: 3 });
-    const weak = planBlock(pieces.slice(0, 2), pieces[0], pieces[1], { ...p, a1: prof({ st: 5 }) });
+    const weak = planBlock(pieces.slice(0, 2), pieces[0], pieces[1], { ...p, 'away:a1': prof({ st: 5 }) });
     expect(weak).toMatchObject({ dice: 2, chooser: 'defender' });
   });
   it('warns about the Line of Scrimmage, wide zones and too many players', () => {
@@ -232,6 +232,18 @@ describe('rules-aware rolls on the pitch', () => {
     expect(pc(b, 'h1').dugout).toBe('cas');
   });
 
+  it('tells apart two players with the same id on different teams', () => {
+    let b = board();
+    put(b, 'h1', 5, 5).playerId = 'p1';
+    put(b, 'a1', 12, 5).playerId = 'p1';
+    const both = { ...profiles, 'home:p1': prof({ av: 8 }), 'away:p1': prof({ av: 10 }) };
+    // 4+4 = 8 breaks AV 8 but not AV 10
+    b = applyBoardAction(b, { type: 'armour', pieceId: 'a1' }, ctx('home', dice(face(4), face(4)).rng, { profiles: both }));
+    expect(pc(b, 'a1').dugout).toBeNull();
+    b = applyBoardAction(b, { type: 'armour', pieceId: 'h1' }, ctx('away', dice(face(4), face(4), face(1), face(1)).rng, { profiles: both }));
+    expect(lastLog(b)).toMatch(/broken|Injury roll/);
+  });
+
   it('rolls blocks with the dice count and who chooses', () => {
     let b = board();
     for (const p of b.pieces) { p.x = null; p.y = null; p.dugout = 'reserves'; }
@@ -256,5 +268,16 @@ describe('rules-aware rolls on the pitch', () => {
     b = applyBoardAction(b, { type: 'apothecaries', side: 'away', delta: 1 }, ctx('away', () => 0.5));
     expect(b.apothecaries.away).toBe(1);
     expect(() => applyBoardAction(b, { type: 'apothecaries', side: 'home', delta: 1 }, ctx('away', () => 0.5))).toThrow(/own team/);
+  });
+});
+
+describe('the match report and the pitch', () => {
+  it('points out a casualty from the pitch that the report leaves out', () => {
+    const pitch = { score: [0, 0] as [number, number], players: { home: {}, away: {} }, events: 0, injuries: { home: { h1: 'sh' as const }, away: {} } };
+    const names = { home: { h1: 'Ana' }, away: {} };
+    const teams = { home: 'Reds', away: 'Blues' };
+    expect(comparePitch({ home: { players: { h1: { injury: 'sh' } } }, away: { players: {} } }, pitch, names, teams)).toEqual([]);
+    expect(comparePitch({ home: { players: {} }, away: { players: {} } }, pitch, names, teams))
+      .toEqual(['Ana (Reds): no injury in the report, Seriously Hurt on the pitch.']);
   });
 });

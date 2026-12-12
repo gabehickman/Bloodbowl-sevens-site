@@ -3,7 +3,8 @@ import { Link, useParams } from 'react-router-dom';
 import { api } from '../api.ts';
 import { Loading, Modal } from '../util.tsx';
 import { getRoster } from '../../shared/rules.ts';
-import { activePlayers, playerProfile } from '../../shared/engine.ts';
+import { activePlayers, pitchProfile, playerProfile } from '../../shared/engine.ts';
+import { planBlock, planTest, profileKey, TEST_LABEL, turnsPerHalf, type PitchProfile, type TestKind } from '../../shared/pitchRules.ts';
 import {
   AWARDS, BLOCK_FACES, DICE_LABEL, PASS_BANDS, passRange, pieceColors, squaresUnder, tackleZones,
   type BoardAction, type BoardState, type DiceKind, type DugoutBox, type Piece, type Side, type Square,
@@ -26,10 +27,11 @@ interface BoardResp {
   homeTeam: Team; awayTeam: Team;
   sides: Side[];
   readOnly: boolean;
-  rules: { name: string; playersOnPitch: number; sppAwards: Record<string, number> };
+  rules: { name: string; playersOnPitch: number; sppAwards: Record<string, number>; injuries?: string };
 }
 type Sel = { kind: 'piece'; id: string } | { kind: 'ball' } | null;
 type Act = (a: BoardAction, as?: Side | null) => Promise<boolean>;
+type Profiles = Record<string, PitchProfile>;
 /** touch: opened by holding a finger on the player, which is still on the screen */
 type Menu = { pieceId: string; x: number; y: number; touch?: boolean } | null;
 
@@ -68,6 +70,8 @@ export const SHORTCUTS: { keys: string; what: string; group: string }[] = [
   { group: 'Dice', keys: '1 / 2 / 3', what: 'Roll 1, 2 or 3 block dice' },
   { group: 'Dice', keys: 'D / Shift+D', what: 'Roll a D6 / 2D6 (armour, injury)' },
   { group: 'Dice', keys: 'B', what: 'Bounce the loose ball' },
+  { group: 'Dice', keys: 'A', what: 'Armour roll against the selected player (then injury and casualty)' },
+  { group: 'Dice', keys: 'O', what: 'Dodge roll for the selected player' },
   { group: 'Dice', keys: 'R', what: 'Use one of your team re-rolls' },
   { group: 'Turn', keys: 'E', what: 'End your turn' },
   { group: 'Turn', keys: 'Ctrl+Z', what: 'Undo your last move' },
@@ -171,6 +175,12 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
     }
   };
 
+  const profiles = useMemo(() => {
+    const out: Profiles = {};
+    if (data) for (const [side, t] of [['home', data.homeTeam], ['away', data.awayTeam]] as const) for (const p of activePlayers(t)) out[profileKey({ side, playerId: p.id })] = pitchProfile(t, p);
+    return out;
+  }, [data?.homeTeam, data?.awayTeam]);
+
   if (!data) return <Loading error={error} />;
   const { state, homeTeam, awayTeam, match } = data;
   const teams: Record<Side, Team> = { home: homeTeam, away: awayTeam };
@@ -254,6 +264,8 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
     const onPitch = selected.dugout === null;
     const status = ({ u: 'standing', p: 'prone', s: 'stunned' } as const)[k as 'u' | 'p' | 's'];
     if (status && onPitch) return run(() => act({ type: 'status', pieceId: selected.id, status }, as));
+    if (k === 'a' && onPitch && selected.playerId) return run(() => act({ type: 'armour', pieceId: selected.id }, as ?? me));
+    if (k === 'o' && onPitch && own && selected.playerId) return run(() => act({ type: 'test', pieceId: selected.id, kind: 'dodge' }, as));
     if (k === 'k') return run(() => act({ type: 'dugout', pieceId: selected.id, box: 'ko' }, as));
     if (k === 'c') return run(() => act({ type: 'dugout', pieceId: selected.id, box: 'cas' }, as));
     if (k === 'g' && onPitch) return run(() => act({ type: 'carry', pieceId: selected.id }, as));
@@ -263,11 +275,14 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
 
   const lastRoll = [...state.log].reverse().find((l) => l.dice);
   const panels = {
-    dice: <DiceTray state={state} canAct={canAct} act={act} />,
+    dice: <DiceTray state={state} canAct={canAct} act={act} me={me} />,
     team: selected ? (
       <PiecePanel piece={selected} team={teams[selected.side]} state={state} mine={canAct && data.sides.includes(selected.side)}
         canAct={canAct} act={(a) => act(a, sideFor(selected))} onClose={() => setSel(null)} color={colors[selected.side].fill}
-        spp={data.rules.sppAwards} />
+        spp={data.rules.sppAwards}
+        rolls={<PlayerRolls piece={selected} state={state} profiles={profiles} canAct={canAct} me={me} mine={canAct && data.sides.includes(selected.side)}
+          act={act} labelOf={(p) => { const pl = playerOf(p); return pl ? `#${pl.number} ${pl.name}` : 'Unassigned'; }}
+          measure={() => { setRuler({ from: { x: selected.x!, y: selected.y! } }); }} />} />
     ) : canAct ? <LineUp side={me!} team={teams[me!]} state={state} act={act} select={(pid) => setSel({ kind: 'piece', id: pid })} /> : null,
     spp: <SppPanel state={state} teams={teams} sides={data.readOnly ? [] : data.sides} act={act} spp={data.rules.sppAwards} practice={!!data.practice} />,
     log: <BoardLog state={state} canAct={canAct} act={act} teams={teams} />,
@@ -347,6 +362,7 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
         const p = state.pieces.find((x) => x.id === menu.pieceId);
         return p ? <PieceMenu menu={menu} piece={p} player={playerOf(p)} team={teams[p.side]} state={state} canAct={canAct} as={sideFor(p)}
           own={!data.readOnly && data.sides.includes(p.side)} spp={data.rules.sppAwards} act={act} close={() => setMenu(null)}
+          profiles={profiles} me={me} playerOf={playerOf}
           measure={() => { setRuler({ from: { x: p.x!, y: p.y! } }); setSel(null); }} /> : null;
       })()}
       {help && <ShortcutHelp close={() => setHelp(false)} />}
@@ -412,7 +428,7 @@ function PhoneDock({ sheet, setSheet, canAct, me, state, act, lastRoll, selected
               <button className="small" onClick={() => act({ type: 'dugout', pieceId: selected.id, box: 'ko' }, as)}>KO'd</button>
               <button className="small" onClick={() => act({ type: 'dugout', pieceId: selected.id, box: 'cas' }, as)}>Casualty</button>
               {state.carrier !== selected.id && <button className="small" onClick={() => act({ type: 'carry', pieceId: selected.id }, as)}>Ball</button>}
-              <button className="small primary" onClick={() => setSheet('team')}>More</button>
+              <button className="small primary" onClick={() => setSheet('team')}>Rolls & more</button>
             </div>
           )}
           {(!as || selected.dugout !== null) && <div className="qb-actions"><button className="small primary" onClick={() => setSheet('team')}>Details</button></div>}
@@ -455,6 +471,17 @@ function BoardHeader({ data, colors, me, act, canAct, skew }: {
                 <button className="tiny ghost" aria-label={`Add a ${s} re-roll`} onClick={() => act({ type: 'reroll', side: s, delta: 1 })}>+</button>
               </>
             )}
+            {(state.apothecaries[s] > 0 || (canAct && data.sides.includes(s))) && (
+              <span className="bh-apo" title="Apothecaries left this game">
+                <span aria-hidden>✚</span> {state.apothecaries[s]}
+                {canAct && data.sides.includes(s) && (
+                  <>
+                    <button className="tiny ghost" aria-label={`Remove a ${s} Apothecary`} onClick={() => act({ type: 'apothecaries', side: s, delta: -1 }, s)}>−</button>
+                    <button className="tiny ghost" aria-label={`Add a ${s} Apothecary`} title="Add one (a Wandering Apothecary inducement)" onClick={() => act({ type: 'apothecaries', side: s, delta: 1 }, s)}>+</button>
+                  </>
+                )}
+              </span>
+            )}
             {t && <span className="muted">coach {t.coachName}</span>}
           </div>
         </div>
@@ -472,8 +499,9 @@ function BoardHeader({ data, colors, me, act, canAct, skew }: {
           {canAct && <button className="tiny ghost" aria-label="Away touchdown" title="Touchdown, away" onClick={() => act({ type: 'score', side: 'away', delta: 1 })}>+</button>}
         </div>
         <div className="bh-turn">
-          {state.half > 2 ? 'Overtime' : `Half ${state.half}`} · Turn {state.turns[state.active] + 1} · <b>{activeName}</b>
+          {state.half > 2 ? 'Overtime' : `Half ${state.half}`} · Turn {Math.min(state.turns[state.active] + 1, turnsPerHalf(state.length))} of {turnsPerHalf(state.length)} · <b>{activeName}</b>
         </div>
+        {state.weather && <div className="bh-weather" title={`Weather roll ${state.weather.roll}`}>{state.weather.name}</div>}
         <div className="bh-controls">
           <TurnClock state={state} canAct={canAct} act={act} skew={skew} />
           {canAct && (me === state.active
@@ -660,9 +688,9 @@ function PlayerInfo({ player, team, piece, compact = false }: { player: Player |
 
 // ---------------------------------------------------------------- side panels
 
-function PiecePanel({ piece, team, state, mine, canAct, act, onClose, color, spp }: {
+function PiecePanel({ piece, team, state, mine, canAct, act, onClose, color, spp, rolls }: {
   piece: Piece; team: Team; state: BoardResp['state']; mine: boolean; canAct: boolean; act: (a: BoardAction) => Promise<boolean>; onClose: () => void; color: string;
-  spp: Record<string, number>;
+  spp: Record<string, number>; rolls?: ReactNode;
 }) {
   const player = piece.playerId ? team.players.find((p) => p.id === piece.playerId) ?? null : null;
   const roster = getRoster(team.rosterId);
@@ -672,6 +700,8 @@ function PiecePanel({ piece, team, state, mine, canAct, act, onClose, color, spp
     <section className="panel piece-panel">
       <h2><span className="dot" style={{ background: color }} /> {mine ? 'Your player' : 'Opponent'}<button className="tiny ghost" style={{ marginLeft: 'auto' }} onClick={onClose} aria-label="Deselect">✕</button></h2>
       <PlayerInfo player={player} team={team} piece={piece} />
+      {piece.injury && <div className="badge red pi-injury">Casualty: {piece.injury.label}</div>}
+      {rolls}
       {mine && (
         <div className="stack" style={{ marginTop: '0.7rem' }}>
           <div className="field" style={{ margin: 0 }}>
@@ -768,6 +798,10 @@ function LineUp({ side, team, state, act, select }: { side: Side; team: Team; st
           <button className="small ghost" onClick={() => act({ type: 'set_active', side: 'away' })}>Away team's turn</button>
           <button className="small ghost" onClick={() => confirm('Start the next half? Turn counters go back to 0.') && act({ type: 'next_half' })}>Next half</button>
           <button className="small ghost" onClick={() => act({ type: 'score', side, delta: -1 })}>Remove one of your TDs</button>
+          <span className="admin-apo">Apothecaries: <b>{state.apothecaries[side]}</b>
+            <button className="tiny ghost" aria-label="One Apothecary fewer" onClick={() => act({ type: 'apothecaries', side, delta: -1 })}>−</button>
+            <button className="tiny ghost" aria-label="One more Apothecary" onClick={() => act({ type: 'apothecaries', side, delta: 1 })}>+</button>
+          </span>
         </div>
       </details>
     </section>
@@ -808,8 +842,10 @@ function Dugout({ side, team, state, colors, sel, setSel, playerOf }: {
   );
 }
 
-function DiceTray({ state, canAct, act }: { state: BoardResp['state']; canAct: boolean; act: (a: BoardAction) => Promise<boolean> }) {
+function DiceTray({ state, canAct, act, me }: { state: BoardResp['state']; canAct: boolean; act: Act; me: Side | null }) {
   const last = [...state.log].reverse().find((l) => l.dice);
+  const [kegs, setKegs] = useState(false);
+  const kod = state.pieces.filter((p) => p.dugout === 'ko').length;
   return (
     <section className="panel dark dice-tray">
       <h2><IconDice size={18} /> Dice</h2>
@@ -828,6 +864,22 @@ function DiceTray({ state, canAct, act }: { state: BoardResp['state']; canAct: b
           {DICE.map((d) => <button key={d.label} className="small" title={d.key ? `Shortcut: ${d.key}` : undefined} onClick={() => act({ type: 'roll', kind: d.kind, count: d.count })}>{d.label}{d.key && <> {kbd(d.key)}</>}</button>)}
         </div>
       ) : <p className="muted" style={{ margin: 0 }}>Coaches roll here; results appear for both of you.</p>}
+      {(state.weather || state.kickoff) && (
+        <div className="game-rolls-now">
+          {state.weather && <div><b>Weather:</b> {state.weather.name}</div>}
+          {state.kickoff && <div><b>Kick-off:</b> {state.kickoff.name} <span className="muted">({state.kickoff.roll})</span><div className="muted gr-effect">{state.kickoff.effect.replace(' (done for you below)', '')}</div></div>}
+        </div>
+      )}
+      {canAct && (
+        <div className="game-rolls">
+          <div className="dice-buttons game-buttons">
+            <button className="small" title="2D6 on the weather table (before the game)" onClick={() => act({ type: 'weather' })}>Weather</button>
+            <button className="small" title="Checks both set-ups, then rolls 2D6 on the kick-off table" onClick={() => act({ type: 'kickoff' })}>Kick-off</button>
+            <button className="small" disabled={!kod} title="After a touchdown or half-time: D6 for every player in a KO'd box, 4+ returns to Reserves" onClick={() => act({ type: 'ko_recovery', bonus: kegs && me ? { [me]: 1 } : undefined })}>KO recovery{kod ? ` (${kod})` : ''}</button>
+          </div>
+          {kod > 0 && <label className="check gr-kegs"><input type="checkbox" checked={kegs} onChange={(e) => setKegs(e.target.checked)} /> +1 for your team (Bloodweiser Kegs)</label>}
+        </div>
+      )}
     </section>
   );
 }
@@ -915,10 +967,11 @@ function SppPanel({ state, teams, sides, act, spp, practice }: {
 }
 
 /** Right-click menu on a player. */
-function PieceMenu({ menu, piece, player, team, state, canAct, as, own, spp, act, close, measure }: {
+function PieceMenu({ menu, piece, player, team, state, canAct, as, own, spp, act, close, measure, profiles, me, playerOf }: {
   menu: NonNullable<Menu>; piece: Piece; player: Player | null; team: Team; state: BoardResp['state']; canAct: boolean;
   /** The side to act as for this piece (null: hands off). */
   as: Side | null; own: boolean; spp: Record<string, number>; act: Act; close: () => void; measure: () => void;
+  profiles: Profiles; me: Side | null; playerOf: (p: Piece) => Player | null;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [at, setAt] = useState<CSSProperties>({ left: menu.x, top: menu.y });
@@ -977,6 +1030,31 @@ function PieceMenu({ menu, piece, player, team, state, canAct, as, own, spp, act
             {BOXES.map((b) => <button key={b.box} role="menuitem" onClick={() => run({ type: 'dugout', pieceId: piece.id, box: b.box })}>To {b.label}{b.box === 'ko' ? kbd('K') : b.box === 'cas' ? kbd('C') : null}</button>)}
           </>
         )}
+        {canAct && onPitch && player && (() => {
+          const prof = profiles[profileKey(piece)];
+          if (!prof) return null;
+          const tests = own ? testsFor(piece, prof, state) : [];
+          const blocks = blockOptions(piece, state, profiles, me);
+          const name = (p: Piece) => { const pl = playerOf(p); return pl ? `#${pl.number} ${pl.name}` : 'Unassigned'; };
+          return (
+            <>
+              <div className="pm-label">Rolls</div>
+              {tests.map((t) => (
+                <button key={t.kind} role="menuitem" title={t.plan.mods.join('; ') || undefined} onClick={() => run({ type: 'test', pieceId: piece.id, kind: t.kind })}>
+                  <span>{TEST_LABEL[t.kind]}{t.kind === 'dodge' && <> {kbd('O')}</>}</span><span className="pm-spp">{t.plan.need}+</span>
+                </button>
+              ))}
+              {blocks.map((b) => (
+                <button key={b.attacker.id + b.defender.id} role="menuitem" onClick={() => { close(); void act({ type: 'block', pieceId: b.attacker.id, targetId: b.defender.id }, me); }}>
+                  <span>{b.attacker.id === piece.id ? `Block ${name(b.defender)}` : `Block with ${name(b.attacker)}`}</span><span className="pm-spp">{b.plan.dice} {b.plan.dice > 1 ? 'dice' : 'die'}{b.plan.chooser === 'defender' ? ' (they pick)' : ''}</span>
+                </button>
+              ))}
+              <button role="menuitem" onClick={() => { close(); void act({ type: 'armour', pieceId: piece.id }, as ?? me); }}>
+                <span>Armour roll {kbd('A')}</span><span className="pm-spp">AV {prof.av}+</span>
+              </button>
+            </>
+          );
+        })()}
         {canAct && onPitch && (
           <>
             <div className="pm-label">Ball</div>
@@ -1062,6 +1140,115 @@ function PitchTools({ state, canAct, act, showZones, setShowZones, ruler, setRul
       {ruler && (
         <p className="tool-hint">{ruler.from ? 'Now click the target square. The ruler shows the range and who could interfere.' : 'Click the thrower, or the square to measure from.'}</p>
       )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- rules-aware rolls
+
+/** The tests a player on the pitch might take now, with their target numbers. */
+function testsFor(piece: Piece, prof: PitchProfile, state: BoardResp['state'], extra = 0): { kind: TestKind; plan: ReturnType<typeof planTest> }[] {
+  if (piece.x == null || piece.y == null) return [];
+  const at = { x: piece.x, y: piece.y };
+  const kinds: TestKind[] = piece.status === 'standing'
+    ? ['dodge', 'rush', 'pickup', 'catch', ...(state.carrier === piece.id ? ['secure' as const] : [])]
+    : prof.ma < 3 ? ['standup'] : [];
+  const out = kinds.map((kind) => ({ kind, plan: planTest(kind, prof, { pieces: state.pieces, side: piece.side, at, weather: state.weather?.name, extra }) }));
+  const r = state.ruler;
+  if (piece.status === 'standing' && r && r.from.x === piece.x && r.from.y === piece.y) {
+    const band = PASS_BANDS[passRange(r.from, r.to).band];
+    if (band.modifier != null) out.push({ kind: 'pass', plan: planTest('pass', prof, { pieces: state.pieces, side: piece.side, at, weather: state.weather?.name, extra, band: { label: band.label, modifier: band.modifier } }) });
+  }
+  return out;
+}
+
+/** Blocks this piece could be part of: blocking a neighbour (its own team's turn) or being blocked. */
+function blockOptions(piece: Piece, state: BoardResp['state'], profiles: Profiles, me: Side | null) {
+  if (!me || me !== state.active || piece.dugout !== null || piece.status !== 'standing' || piece.x == null) return [];
+  const next = state.pieces.filter((p) => p.side !== piece.side && p.dugout === null && p.status === 'standing' && p.x != null
+    && Math.max(Math.abs(p.x - piece.x!), Math.abs(p.y! - piece.y!)) === 1);
+  return next.map((other) => {
+    const [attacker, defender] = piece.side === me ? [piece, other] : [other, piece];
+    return { attacker, defender, plan: planBlock(state.pieces, attacker, defender, profiles) };
+  }).filter((b) => b.attacker.side === me);
+}
+
+function PlayerRolls({ piece, state, profiles, canAct, me, mine, act, labelOf, measure }: {
+  piece: Piece; state: BoardResp['state']; profiles: Profiles; canAct: boolean; me: Side | null; mine: boolean; act: Act;
+  labelOf: (p: Piece) => string; measure: () => void;
+}) {
+  const [extra, setExtra] = useState(0);
+  const [mighty, setMighty] = useState(false);
+  const [claws, setClaws] = useState(false);
+  if (!canAct) return null;
+  const prof = piece.playerId ? profiles[profileKey(piece)] : undefined;
+  const own: Side | null = mine ? piece.side : me;
+  if (piece.dugout === 'ko' || piece.dugout === 'cas') {
+    if (!mine) return null;
+    if (piece.apothecary) {
+      const { first, second } = piece.apothecary;
+      return (
+        <div className="rolls apo-pick" role="group" aria-label="Apothecary: choose a result">
+          <label>Apothecary: keep which result?</label>
+          <div className="btn-row">
+            <button className="small" onClick={() => act({ type: 'apothecary_pick', pieceId: piece.id, pick: 'first' }, own)}>{first.label}</button>
+            <button className="small" onClick={() => act({ type: 'apothecary_pick', pieceId: piece.id, pick: 'second' }, own)}>{second.label}</button>
+          </div>
+        </div>
+      );
+    }
+    const left = state.apothecaries[piece.side];
+    return (
+      <div className="rolls">
+        <button className="small" disabled={left < 1} onClick={() => act({ type: 'apothecary', pieceId: piece.id }, own)}>
+          Use the Apothecary <span className="muted">({left} left)</span>
+        </button>
+        {piece.dugout === 'ko' && <p className="muted rolls-help">A Knocked-out player comes back Stunned where they fell.</p>}
+      </div>
+    );
+  }
+  if (piece.dugout !== null || !prof) return null;
+  const tests = mine ? testsFor(piece, prof, state, extra) : [];
+  const blocks = blockOptions(piece, state, profiles, me);
+  const passReady = tests.some((t) => t.kind === 'pass');
+  return (
+    <div className="rolls">
+      <label>Rolls</label>
+      {tests.length > 0 && (
+        <>
+          <div className="btn-row">
+            {tests.map((t) => (
+              <button key={t.kind} className="small" title={[...t.plan.mods, t.plan.reroll ? `Skill re-roll: ${t.plan.reroll}` : ''].filter(Boolean).join('; ') || 'No modifiers'}
+                onClick={() => act({ type: 'test', pieceId: piece.id, kind: t.kind, extra }, own)}>
+                {TEST_LABEL[t.kind]} <b>{t.plan.need}+</b>
+              </button>
+            ))}
+            {!passReady && piece.status === 'standing' && <button className="small ghost" onClick={measure} title="Pick the target square to roll a pass">Measure a pass</button>}
+          </div>
+          <label className="rolls-mod">Other modifiers
+            <select value={extra} onChange={(e) => setExtra(Number(e.target.value))}>
+              {[-3, -2, -1, 0, 1, 2, 3].map((n) => <option key={n} value={n}>{n > 0 ? `+${n}` : n === 0 ? 'none' : `−${-n}`}</option>)}
+            </select>
+          </label>
+        </>
+      )}
+      {blocks.length > 0 && (
+        <div className="btn-row">
+          {blocks.map((b) => (
+            <button key={b.attacker.id + b.defender.id} className="small" title={`ST ${b.plan.attackerSt} against ${b.plan.defenderSt}, assists included`}
+              onClick={() => act({ type: 'block', pieceId: b.attacker.id, targetId: b.defender.id }, me)}>
+              {b.attacker.id === piece.id ? `Block ${labelOf(b.defender)}` : `Blocked by ${labelOf(b.attacker)}`}: <b>{b.plan.dice} {b.plan.dice > 1 ? 'dice' : 'die'}</b>{b.plan.dice > 1 && b.plan.chooser === 'defender' ? ', they pick' : ''}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="btn-row rolls-armour">
+        <button className="small" onClick={() => act({ type: 'armour', pieceId: piece.id, plusOne: mighty, claws }, own ?? me)} title="2D6 against Armour, then injury and casualty if it breaks">
+          Armour roll <b>AV {prof.av}+</b>
+        </button>
+        <label className="check"><input type="checkbox" checked={mighty} onChange={(e) => setMighty(e.target.checked)} /> Mighty Blow</label>
+        <label className="check"><input type="checkbox" checked={claws} onChange={(e) => setClaws(e.target.checked)} /> Claws</label>
+      </div>
     </div>
   );
 }

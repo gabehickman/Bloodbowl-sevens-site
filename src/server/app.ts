@@ -7,7 +7,7 @@ import {
 import type { Player, Team, TeamRoster } from '../shared/types.ts';
 import {
   RuleError, buildNewTeam, applyTeamAction, teamValue, pendingAdvancements, positionFor, compositionErrors, type TeamAction, type NewTeamRequest,
-  playerProfile,
+  pitchProfile,
 } from '../shared/engine.ts';
 import { DEFAULT_TIER_LISTS, cleanTierLists, entryRefusal, setTierLists, tierLists } from '../shared/tiers.ts';
 import { changeProblems, checkRuleset, competitionEntryProblems } from '../shared/rulesetCheck.ts';
@@ -28,7 +28,7 @@ import {
 import { getRoster, setCustomRosters } from '../shared/rules.ts';
 import { CUSTOM_PREFIX, cleanCustomRoster, customRosterErrors } from '../shared/customRoster.ts';
 import { GameNightError, applyGameNight, budgets, parseGameNight, type GameNightAction } from '../shared/gamenight.ts';
-import type { PitchProfile } from '../shared/pitchRules.ts';
+import { profileKey, type PitchProfile } from '../shared/pitchRules.ts';
 import { BoardError, applyBoardAction, expireTurn, newBoard, normalizeBoard, pitchTally, type BoardAction, type BoardState, type Side } from '../shared/board.ts';
 import { DEFAULT_DISCORD_EVENTS, DEFAULT_LEAGUE_SETTINGS, DISCORD_KINDS, EMAIL_KINDS, type DiscordKind, type EmailKind, type LeagueSettings } from '../shared/config.ts';
 import { BackupError, createBackup, isBackupName, listBackups, restoreBackup } from './backup.ts';
@@ -1841,8 +1841,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     for (const id of [first.homeId, first.awayId]) {
       const team = parseTeam(getTeamRow(id)!);
       for (const p of team.players.filter((x) => x.status === 'active')) {
-        const pr = playerProfile(team, p);
-        profiles[p.id] = { ma: pr.ma, st: pr.st, ag: pr.ag, pa: pr.pa, av: pr.av, skills: pr.skills.map((x) => x.name), niggles: p.injuries.filter((i) => i.kind === 'niggling').length };
+        profiles[profileKey({ side: id === first.homeId ? 'home' : 'away', playerId: p.id })] = pitchProfile(team, p);
       }
     }
     const result = tx(() => {

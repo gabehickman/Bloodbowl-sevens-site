@@ -71,6 +71,8 @@ function prefilled(data: MatchDetail): MatchReport {
     const base = emptySide(team);
     // Star Player Points credited on the virtual pitch
     for (const [pid, l] of Object.entries(data.pitch?.players[s] ?? {})) if (base.players[pid]) base.players[pid] = { ...base.players[pid], ...l, played: true };
+    // Casualties rolled on the virtual pitch (after any Apothecary)
+    for (const [pid, code] of Object.entries(data.pitch?.injuries?.[s] ?? {})) if (base.players[pid]) base.players[pid] = { ...base.players[pid], injury: code, played: true };
     return {
     ...base,
     fanFactor: gn[s].fanFactor,

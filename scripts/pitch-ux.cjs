@@ -320,7 +320,7 @@ async function inView(page, locator, what) {
       check(d.kind === kind && (!n || d.results.length === n), `${key} rolled ${d.kind} ×${d.results.length}, not ${kind}`);
     }
     await h.waitForSelector('.last-roll .die');
-    const buttons = h.locator('.dice-buttons button');
+    const buttons = h.locator('.dice-buttons:not(.game-buttons) button');
     const count = await buttons.count();
     check(count >= 10, `only ${count} dice buttons`);
     const before = await logLength('hana', M);
@@ -335,6 +335,77 @@ async function inView(page, locator, what) {
     await until(async () => (await board('hana', M)).state.rerolls.home === rr - 1, 'R uses a team re-roll');
     await h.click('button[aria-label="Add a home re-roll"]');
     await until(async () => (await board('hana', M)).state.rerolls.home === rr, 'the + button adds a re-roll');
+  });
+
+  await step('rules-aware rolls: weather, kick-off, tests, armour, Apothecary, block', async () => {
+    const lastText = async () => [...(await board('hana', M)).state.log].pop().text;
+    // weather and kick-off from the dice tray; both coaches see them
+    await h.locator('.game-buttons button', { hasText: 'Weather' }).click();
+    await until(async () => (await board('hana', M)).state.weather, 'the Weather button rolls the weather');
+    await a.waitForSelector('.bh-weather');
+    await h.locator('.game-buttons button', { hasText: 'Kick-off' }).click();
+    await until(async () => (await board('hana', M)).state.kickoff, 'the Kick-off button rolls the kick-off event');
+    await a.waitForSelector('.game-rolls-now >> text=Kick-off:');
+    check(/of 6/.test(await h.locator('.bh-turn').innerText()), 'the header does not say "Turn X of 6"');
+    // a Rush from the player panel, and O for a Dodge, each with its target number
+    let r = await board('hana', M);
+    const mine = r.state.pieces.find((p) => p.side === 'home' && p.dugout === null && p.status === 'standing' && p.playerId);
+    const num = numberOf(r, mine);
+    await pick(h, 'home', num);
+    const rolls = h.locator('.piece-panel .rolls');
+    await rolls.waitFor();
+    check(/Rush\s*2\+|Rush\s*3\+/.test(await rolls.innerText()), 'the Rush button does not show its target number');
+    await rolls.locator('button', { hasText: 'Rush' }).click();
+    await until(async () => /^Rush for .*needs \d\+/.test(await lastText()), 'the Rush button rolls a rush with its target');
+    await h.keyboard.press('o');
+    await until(async () => /^Dodge for .*needs \d\+/.test(await lastText()), 'O rolls a Dodge with its target');
+    await review(h, 'laptop: player rolls');
+    await snap(h, 'player-rolls');
+    // an Apothecary for this game (the + in the header), then armour rolls until the player is hurt
+    await h.click('button[aria-label="Add a home Apothecary"]');
+    await until(async () => (await board('hana', M)).state.apothecaries.home === 1, 'the + button adds an Apothecary');
+    await h.keyboard.press('a');
+    await until(async () => /Armour roll against/.test(await lastText()), 'A makes an Armour roll');
+    for (let i = 0; i < 60; i++) {
+      r = await board('hana', M);
+      if (r.state.pieces.find((p) => p.id === mine.id).dugout) break;
+      await API.hana.call('POST', `/boards/${M}/action`, { action: { type: 'armour', pieceId: mine.id }, as: 'home' });
+    }
+    r = await board('hana', M);
+    const hurt = r.state.pieces.find((p) => p.id === mine.id);
+    check(hurt.dugout === 'ko' || hurt.dugout === 'cas', 'sixty Armour rolls never hurt the player');
+    if (hurt.dugout) {
+      await h.waitForSelector(`.dugout .dbox.${hurt.dugout} .mini-piece`);
+      if (!(await h.locator('.piece-panel').count())) await h.locator(`.dugout .dbox.${hurt.dugout} .mini-piece`).first().click();
+      await h.locator('.piece-panel .rolls button', { hasText: 'Use the Apothecary' }).click();
+      await until(async () => (await board('hana', M)).state.apothecaries.home === 0, 'the Apothecary is used');
+      const after = (await board('hana', M)).state.pieces.find((p) => p.id === mine.id);
+      if (after.apothecary) {
+        await h.locator('.apo-pick button').first().click();
+        await until(async () => !(await board('hana', M)).state.pieces.find((p) => p.id === mine.id).apothecary, 'the coach keeps one Casualty result');
+      }
+      // put the player back on the pitch for the rest of the run
+      const now = await board('hana', M);
+      const p2 = now.state.pieces.find((p) => p.id === mine.id);
+      if (p2.dugout) { const spot = freeSquare(now, 3); await API.hana.call('POST', `/boards/${M}/action`, { action: { type: 'move', pieceId: mine.id, x: spot.x, y: spot.y }, as: 'home' }); }
+      await API.hana.call('POST', `/boards/${M}/action`, { action: { type: 'status', pieceId: mine.id, status: 'standing' }, as: 'home' });
+    }
+    await h.keyboard.press('Escape');
+    // a block from the player menu: the coach whose turn it is puts a player next to an opponent
+    r = await board('hana', M);
+    const turn = r.state.active;
+    const coach = turn === 'home' ? h : a;
+    const who = turn === 'home' ? 'hana' : 'ari';
+    const foe = r.state.pieces.find((p) => p.side !== turn && p.dugout === null && p.status === 'standing' && p.playerId && free(r, p.x + (turn === 'home' ? -1 : 1), p.y));
+    const att = r.state.pieces.find((p) => p.side === turn && p.dugout === null && p.playerId && !p.moved);
+    await API[who].call('POST', `/boards/${M}/action`, { action: { type: 'move', pieceId: att.id, x: foe.x + (turn === 'home' ? -1 : 1), y: foe.y }, as: turn });
+    await API[who].call('POST', `/boards/${M}/action`, { action: { type: 'status', pieceId: att.id, status: 'standing' }, as: turn });
+    await sleep(1800);
+    await pieceEl(coach, foe.side, numberOf(r, foe)).click({ button: 'right' });
+    const menu = coach.locator('.piece-menu');
+    await menu.waitFor();
+    await menu.locator('button', { hasText: 'Block with' }).first().click();
+    await until(async () => / blocks .*ST \d+.*against \d+/.test(await lastText()), 'the menu rolls a block with the right number of dice');
   });
 
   await step('right-click menu, dugout boxes, putting players back', async () => {
