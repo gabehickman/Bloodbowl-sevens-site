@@ -74,6 +74,8 @@ export interface TestPlan {
   band?: string;
   /** Sum of the modifiers (negative makes it harder). */
   mod: number;
+  /** The characteristic or fixed target before modifiers (`need` is it minus `mod`, kept within 2–6). */
+  base?: number;
   /** Things the pitch took into account or could not, e.g. "Stunty: marking ignored". */
   notes?: string[];
   /** Opponents marking the square left who may use Diving Tackle, Shadowing or Arm Bar. */
@@ -110,7 +112,8 @@ export function planTest(kind: TestKind, profile: PitchProfile, ctx: {
   const leavingWith = (skill: string) => leaving.filter((p) => has(theirs(p), skill));
   const names = (ps: PitchPiece[]) => ps.map((p) => p.id);
   // opponents within three squares with Disturbing Presence (passing and catching)
-  const disturbing = () => ctx.pieces.filter((p) => p.side !== ctx.side && hasZone(p)
+  // (a passive skill: it counts whatever the player's status, Prone, Stunned or Distracted included)
+  const disturbing = () => ctx.pieces.filter((p) => p.side !== ctx.side && p.x != null && p.y != null && !p.dugout
     && Math.max(Math.abs(p.x! - ctx.at.x), Math.abs(p.y! - ctx.at.y)) <= 3 && has(theirs(p), 'Disturbing Presence')).length;
   let base: number;
   let reroll = REROLL_SKILL[kind] && has(profile, REROLL_SKILL[kind]!) ? REROLL_SKILL[kind] : undefined;
@@ -147,6 +150,7 @@ export function planTest(kind: TestKind, profile: PitchProfile, ctx: {
       add(m, `${n} opponent${n === 1 ? '' : 's'} marking (the higher of the two squares)${tail ? ', Prehensile Tail' : ''}`);
       if (has(profile, 'Very Long Legs')) add(1, 'Very Long Legs');
       if (left.some((p) => has(theirs(p), 'Diving Tackle'))) divingTackle = names(left.filter((p) => has(theirs(p), 'Diving Tackle')));
+      if (left.some((p) => has(theirs(p), 'Arm Bar'))) armBar = names(left.filter((p) => has(theirs(p), 'Arm Bar')));
       break;
     }
     case 'intercept':
@@ -160,7 +164,11 @@ export function planTest(kind: TestKind, profile: PitchProfile, ctx: {
       if (has(profile, 'Stunty')) add(-1, 'Stunty');
       break;
     case 'rush': base = 2; if (ctx.weather === 'Blizzard') add(-1, 'Blizzard'); break;
-    case 'secure': base = 2; break;
+    case 'secure':
+      // the FAQ: Secure the Ball is a pick-up roll, so Pouring Rain's −1 applies (and Big Hand ignores it)
+      base = 2;
+      if (ctx.weather === 'Pouring Rain') { if (has(profile, 'Big Hand')) notes.push('Big Hand: negative modifiers ignored'); else add(-1, 'Pouring Rain'); }
+      break;
     case 'standup': base = 4; break;
     case 'pickup':
       base = profile.ag;
@@ -192,10 +200,10 @@ export function planTest(kind: TestKind, profile: PitchProfile, ctx: {
       break;
   }
   // Big Hand ignores all negative modifiers on a pick-up, the coach's included
-  if (ctx.extra && !(kind === 'pickup' && has(profile, 'Big Hand') && ctx.extra < 0)) add(ctx.extra, 'your modifier');
+  if (ctx.extra && !((kind === 'pickup' || kind === 'secure') && has(profile, 'Big Hand') && ctx.extra < 0)) add(ctx.extra, 'your modifier');
   const need = Math.min(6, Math.max(2, base - mod));
   return {
-    kind, need, mods, mod, chance: Math.round(((7 - need) / 6) * 100), reroll, band: ctx.band?.label,
+    kind, need, base, mods, mod, chance: Math.round(((7 - need) / 6) * 100), reroll, band: ctx.band?.label,
     notes, divingTackle, shadowing, armBar,
   };
 }
@@ -209,10 +217,11 @@ const plural = (n: number, what: string) => `${n} ${n === 1 ? what : what.replac
 export function testOutcome(plan: TestPlan, roll: number, profile?: PitchProfile, labelOf: (id: string) => string = (id) => id): { ok: boolean; text: string } {
   const who = (ids: string[]) => ids.map(labelOf).join(' or ');
   if (plan.kind === 'pass') {
-    if (profile?.pa == null) return { ok: false, text: `Fumbled: this player has no Passing Ability.${has(profile, 'Safe Pass') ? ' Safe Pass: they keep the ball, no Turnover.' : ' Turnover.'}` };
+    if (profile?.pa == null) return { ok: false, text: 'Fumbled: this player has no Passing Ability. Turnover.' };
     if (roll === 1) return { ok: false, text: `Fumbled: ${has(profile, 'Safe Pass') ? 'Safe Pass: they keep the ball, no Turnover.' : 'the ball bounces from the thrower. Turnover.'}` };
     if (roll === 6 || roll >= plan.need) return { ok: true, text: 'Accurate: the ball lands in the target square.' };
-    if (roll + plan.mod < 1) return { ok: false, text: `Fumbled (below 1 after modifiers): ${has(profile, 'Safe Pass') ? 'Safe Pass: they keep the ball, no Turnover.' : 'the ball bounces from the thrower. Turnover.'}` };
+    // Safe Pass only saves a natural 1
+    if (roll + plan.mod < 1) return { ok: false, text: 'Fumbled (below 1 after modifiers): the ball bounces from the thrower. Turnover.' };
     return { ok: false, text: `Inaccurate: the ball scatters three times from the target square.${plan.reroll ? ` (${plan.reroll} gives a re-roll)` : ''}` };
   }
   if (plan.kind === 'intercept') {
@@ -221,7 +230,11 @@ export function testOutcome(plan: TestPlan, roll: number, profile?: PitchProfile
   }
   const ok = roll !== 1 && (roll === 6 || roll >= plan.need);
   const extra: string[] = [];
-  if (ok && plan.divingTackle && roll !== 6 && roll - 2 < plan.need) extra.push(`${who(plan.divingTackle)} may use Diving Tackle (placed Prone): −2 makes it ${roll - 2}, a fail`);
+  // judged on the real total: the target shown is kept within 2–6, the modified roll is not
+  const fails = (by: number) => (plan.base != null ? roll + plan.mod - by < plan.base : roll - by < plan.need);
+  if (ok && plan.divingTackle && roll !== 6 && fails(2)) {
+    extra.push(`${who(plan.divingTackle)} may use Diving Tackle (placed Prone): −2 makes it ${plan.base != null ? `${roll + plan.mod - 2} against ${plan.base}` : roll - 2}, a fail`);
+  }
   if (ok && plan.shadowing) extra.push(`${who(plan.shadowing)} may use Shadowing: on a 4+ they move into the square left`);
   if (!ok && plan.armBar) extra.push(`Arm Bar (${who(plan.armBar)}): +1 to the Armour or Injury roll`);
   if (!ok && roll === 1 && (plan.kind === 'jump' || plan.kind === 'leap')) extra.push('a natural 1: they fall over in the square they jumped from');
@@ -280,19 +293,24 @@ export interface ArmourOptions {
 export function armourCheck(dice: [number, number], av: number, victim: PitchProfile | undefined, o: ArmourOptions): { broken: boolean; total: number; usedPlusOne: boolean; text: string } {
   const ihs = has(victim, 'Iron Hard Skin');
   const mod = ihs ? 0 : o.mod ?? 0;
-  const raw = dice[0] + dice[1] + mod;
-  const target = o.claws && !ihs ? Math.min(av, 8) : av;
+  const natural = dice[0] + dice[1];
+  const raw = natural + mod;
   const plus = o.plusOne && !ihs ? 1 : 0;
-  if (raw >= target) return { broken: true, total: raw, usedPlusOne: false, text: `${dice.join('+')}${mod ? (mod > 0 ? `+${mod}` : `${mod}`) : ''} = ${raw} against ${target}+: broken.` };
-  if (plus && raw + plus >= target) return { broken: true, total: raw + plus, usedPlusOne: true, text: `${dice.join('+')}${mod ? (mod > 0 ? `+${mod}` : `${mod}`) : ''}+1 = ${raw + 1} against ${target}+: broken (the +1 went on armour).` };
-  return { broken: false, total: raw, usedPlusOne: false, text: `${dice.join('+')}${mod ? (mod > 0 ? `+${mod}` : `${mod}`) : ''} = ${raw} against ${target}+: holds.${ihs && (o.plusOne || o.claws || o.mod) ? ' (Iron Hard Skin: no modifiers.)' : ''}` };
+  const expr = `${dice.join('+')}${mod ? (mod > 0 ? `+${mod}` : `${mod}`) : ''}`;
+  if (raw >= av) return { broken: true, total: raw, usedPlusOne: false, text: `${expr} = ${raw} against ${av}+: broken.` };
+  // Claws: a natural 8+ breaks armour whatever the Armour Value (modifiers do not count towards the 8)
+  if (o.claws && !ihs && natural >= 8) return { broken: true, total: raw, usedPlusOne: false, text: `${expr} = ${raw} against ${av}+: a natural ${natural}, Claws break the armour.` };
+  if (plus && raw + plus >= av) return { broken: true, total: raw + plus, usedPlusOne: true, text: `${expr}+1 = ${raw + 1} against ${av}+: broken (the +1 went on armour).` };
+  return { broken: false, total: raw, usedPlusOne: false, text: `${expr} = ${raw} against ${av}+: holds.${ihs && (o.plusOne || o.claws || o.mod) ? ' (Iron Hard Skin: no modifiers.)' : ''}` };
 }
 
 // ---------------------------------------------------------------- blocks and fouls
 
 export interface BlockPlan {
-  /** Strength after skills and modifiers, before assists (what Dauntless compares). */
+  /** Unmodified Strength (what Dauntless compares and raises). */
   attackerBase: number; defenderBase: number;
+  /** The blocker's Strength modifiers (Horns, the ST box), applied after Dauntless. */
+  attackerMods: number;
   attackerSt: number; defenderSt: number;
   offensive: string[]; defensive: string[];
   dice: 1 | 2 | 3;
@@ -313,12 +331,13 @@ export const blockDice = (a: number, d: number): { dice: 1 | 2 | 3; chooser: 'at
  * by any opponent other than `target` (Guard ignores that, unless an opponent with Defensive marks the
  * helper during the other team's turn: `defensiveApplies`).
  */
-function assistsFor(pieces: PitchPiece[], prof: (p: PitchPiece) => PitchProfile | undefined, helperSide: Side, target: PitchPiece, ignore: PitchPiece, defensiveApplies: boolean) {
+function assistsFor(pieces: PitchPiece[], prof: (p: PitchPiece) => PitchProfile | undefined, helperSide: Side, target: PitchPiece, ignore: PitchPiece, defensiveApplies: boolean, foul = false) {
   return pieces.filter((h) => {
     if (h.side !== helperSide || h.id === ignore.id || !hasZone(h) || !adjacent(h as Sq, target as Sq)) return false;
     const others = markers(pieces, helperSide, h as Sq, [target.id]);
     if (!others.length) return true;
-    if (!has(prof(h), 'Guard')) return false;
+    // Guard works for Block Actions only, not fouls
+    if (foul || !has(prof(h), 'Guard')) return false;
     return !(defensiveApplies && markers(pieces, helperSide, h as Sq).some((m) => has(prof(m), 'Defensive')));
   });
 }
@@ -331,22 +350,26 @@ export function planBlock(pieces: PitchPiece[], attacker: PitchPiece, defender: 
   extra: { attacker?: number; defender?: number; blitz?: boolean } = {}): BlockPlan {
   const prof = (p: PitchPiece) => (p.playerId ? profiles[profileKey(p)] : undefined);
   const notes: string[] = [];
-  let aBase = (prof(attacker)?.st ?? 3) + (extra.attacker ?? 0);
-  const dBase = (prof(defender)?.st ?? 3) + (extra.defender ?? 0);
+  // Dauntless compares and raises the unmodified Strength; modifiers then apply as normal
+  const aRaw = prof(attacker)?.st ?? 3;
+  const dRaw = prof(defender)?.st ?? 3;
+  let aMods = extra.attacker ?? 0;
+  const dBase = dRaw + (extra.defender ?? 0);
   if (extra.attacker) notes.push(`${extra.attacker > 0 ? '+' : ''}${extra.attacker} ST to the blocker`);
   if (extra.defender) notes.push(`${extra.defender > 0 ? '+' : ''}${extra.defender} ST to the target`);
-  if (extra.blitz && has(prof(attacker), 'Horns')) { aBase += 1; notes.push('Horns: +1 ST on a Blitz'); }
+  if (extra.blitz && has(prof(attacker), 'Horns')) { aMods += 1; notes.push('Horns: +1 ST on a Blitz'); }
+  const aBase = aRaw + aMods;
   const off = assistsFor(pieces, prof, attacker.side, defender, attacker, true);
   const def = assistsFor(pieces, prof, defender.side, attacker, defender, false);
   const a = aBase + off.length;
   const d = dBase + def.length;
-  const dauntless = has(prof(attacker), 'Dauntless') && aBase < dBase;
+  const dauntless = has(prof(attacker), 'Dauntless') && aRaw < dRaw;
   const foulAppearance = has(prof(defender), 'Foul Appearance');
-  if (dauntless) notes.push(`Dauntless: roll D6 + ${aBase}, more than ${dBase} makes the blocker ST ${dBase}`);
+  if (dauntless) notes.push(`Dauntless: roll D6 + ${aRaw}, more than ${dRaw} makes the blocker ST ${dRaw}${aMods ? ` (${dRaw + aMods} with modifiers)` : ''}`);
   if (extra.blitz && has(prof(attacker), 'Juggernaut')) notes.push('Juggernaut: Both Down counts as Push; the target cannot use Fend, Stand Firm or Wrestle');
   if (!extra.blitz && has(prof(attacker), 'Brawler')) notes.push('Brawler: may re-roll one Both Down');
   if (foulAppearance) notes.push('Foul Appearance: roll 2+ first or the block is wasted');
-  return { attackerBase: aBase, defenderBase: dBase, attackerSt: a, defenderSt: d, offensive: off.map((p) => p.id), defensive: def.map((p) => p.id), ...blockDice(a, d), dauntless, foulAppearance, notes };
+  return { attackerBase: aRaw, defenderBase: dRaw, attackerMods: aMods, attackerSt: a, defenderSt: d, offensive: off.map((p) => p.id), defensive: def.map((p) => p.id), ...blockDice(a, d), dauntless, foulAppearance, notes };
 }
 
 export interface FoulPlan { offensive: string[]; defensive: string[]; mod: number; dirtyPlayer: boolean; sneakyGit: boolean }
@@ -354,8 +377,8 @@ export interface FoulPlan { offensive: string[]; defensive: string[]; mod: numbe
 /** A foul: +1 to the Armour roll per offensive assist, −1 per defensive assist; Dirty Player adds +1 to armour or injury. */
 export function planFoul(pieces: PitchPiece[], fouler: PitchPiece, victim: PitchPiece, profiles: Record<string, PitchProfile | undefined>): FoulPlan {
   const prof = (p: PitchPiece) => (p.playerId ? profiles[profileKey(p)] : undefined);
-  const off = assistsFor(pieces, prof, fouler.side, victim, fouler, true);
-  const def = assistsFor(pieces, prof, victim.side, fouler, victim, false);
+  const off = assistsFor(pieces, prof, fouler.side, victim, fouler, true, true);
+  const def = assistsFor(pieces, prof, victim.side, fouler, victim, false, true);
   return { offensive: off.map((p) => p.id), defensive: def.map((p) => p.id), mod: off.length - def.length, dirtyPlayer: has(prof(fouler), 'Dirty Player'), sneakyGit: has(prof(fouler), 'Sneaky Git') };
 }
 
@@ -437,7 +460,7 @@ export const SKILLS_APPLIED: { skill: string; how: string }[] = [
   { skill: 'Break Tackle', how: '+1/+2/+3 to a dodge by Strength, when you tick it (once per turn)' },
   { skill: 'Breathe Fire / Projectile Vomit / Stab', how: 'special actions, rolled for you' },
   { skill: 'Chainsaw', how: 'Chainsaw Attack (kick-back on a 1), +3 on a foul when ticked, and +3 to armour whenever the chainsaw player goes down' },
-  { skill: 'Claws', how: 'armour breaks on 8+ (ticked for the player they just blocked)' },
+  { skill: 'Claws', how: 'a natural 8+ breaks armour (ticked for the player they just blocked, or knocked down on a Player Down or Both Down)' },
   { skill: 'Dauntless', how: 'rolled before a block against a stronger player' },
   { skill: 'Decay', how: '+1 to Casualty rolls against the player' },
   { skill: 'Defensive', how: 'stops Guard on the blockers it marks' },
@@ -448,7 +471,7 @@ export const SKILLS_APPLIED: { skill: string; how: string }[] = [
   { skill: 'Dodge / Sure Feet / Sure Hands / Catch / Pass', how: 'the re-roll button after a fail (Dodge and Sure Feet once per turn)' },
   { skill: 'Extra Arms', how: '+1 to pick-ups, catches and interceptions' },
   { skill: 'Foul Appearance', how: 'the blocker rolls 2+ first' },
-  { skill: 'Guard', how: 'assists while marked' },
+  { skill: 'Guard', how: 'assists on blocks while marked (not on fouls)' },
   { skill: 'Horns', how: '+1 ST on a block when you tick Blitz' },
   { skill: 'Hypnotic Gaze', how: '3+ makes an adjacent opponent Distracted' },
   { skill: 'Iron Hard Skin', how: 'no modifiers to Armour rolls (Mighty Blow can still go on injury)' },
@@ -460,7 +483,7 @@ export const SKILLS_APPLIED: { skill: string; how: string }[] = [
   { skill: 'Prehensile Tail', how: '−1 to dodges, jumps and leaps out of its tackle zone (only one counts)' },
   { skill: 'Pro', how: '3+ to re-roll one die (once per turn); no other re-roll after' },
   { skill: 'Regeneration', how: 'rolled before the Casualty roll: 4+ sends the player to Reserves' },
-  { skill: 'Safe Pass', how: 'a fumble keeps the ball' },
+  { skill: 'Safe Pass', how: 'a natural 1 keeps the ball' },
   { skill: 'Stunty', how: 'dodges ignore marking; −1 to interceptions; the Stunty injury table' },
   { skill: 'Tackle', how: 'no Dodge re-roll when leaving its tackle zone' },
   { skill: 'Thick Skull', how: 'the injury table' },

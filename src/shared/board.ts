@@ -43,6 +43,8 @@ export interface Piece {
   rooted?: boolean;
   /** Once-per-turn re-rolls used this turn (Dodge, Sure Feet, Pro). */
   used?: string[];
+  /** Stunned during their own team's turn: they stay Stunned until the end of that team's next turn. */
+  stunnedOwnTurn?: boolean;
 }
 
 /** Star Player Point actions a coach can credit on the pitch. A kill is a casualty that killed. */
@@ -337,8 +339,25 @@ export function expireTurn(state: BoardState, now: Date = new Date()): BoardStat
   s.log.push({ n: s.seq, at: now.toISOString(), side, who: 'Turn clock', text: `ran out: turn ${s.turns[side]} is over.` });
   if (s.log.length > LOG_LIMIT) s.log.splice(0, s.log.length - LOG_LIMIT);
   turnChanged(s, side === 'home' ? 'away' : 'home', now.toISOString());
-  for (const p of s.pieces) if (p.side === side && p.status === 'stunned') p.status = 'prone';
+  recoverStunned(s, side);
   return s;
+}
+
+/**
+ * The end of a team's turn: its players who began the turn Stunned roll over to Prone. One Stunned during
+ * this very turn (a failed dodge, a Both Down) stays Stunned through their team's next turn.
+ */
+function recoverStunned(s: BoardState, side: Side) {
+  for (const p of s.pieces) {
+    if (p.side !== side) continue;
+    if (p.status === 'stunned' && !p.stunnedOwnTurn) p.status = 'prone';
+    delete p.stunnedOwnTurn;
+  }
+}
+/** Marks a player Stunned, remembering whether it happened in their own team's turn. */
+function stun(s: BoardState, p: Piece) {
+  p.status = 'stunned';
+  if (p.side === s.active) p.stunnedOwnTurn = true; else delete p.stunnedOwnTurn;
 }
 
 /** A new turn: the clock restarts, "moved" markers and the ruler are cleared. */
@@ -440,7 +459,7 @@ export function applyBoardAction(input: BoardState, action: BoardAction, ctx: Ac
     if (p.status === 'standing' && !o.stays) { p.status = 'prone'; dropBall(p); }
     if (p.status !== 'standing') delete p.rooted;
     const dice: [number, number] = [d6(), d6()];
-    const saw = has(prof, 'Chainsaw') && !o.unmodified ? 3 : 0;
+    const saw = has(prof, 'Chainsaw') && !o.unmodified && !o.foul && !o.stays ? 3 : 0;
     const arm = o.unmodified
       ? armourCheck(dice, prof.av, undefined, {})
       : armourCheck(dice, prof.av, prof, { plusOne: o.plusOne, claws: o.claws, mod: (o.mod ?? 0) + saw });
@@ -453,7 +472,7 @@ export function applyBoardAction(input: BoardState, action: BoardAction, ctx: Ac
     const inj = injuryResult(i1 + i2 + injMod, ctx.injuries ?? 'core', prof);
     let text = `${armText} Injury roll ${i1}+${i2}${injMod ? '+1' : ''} = ${i1 + i2 + injMod}: ${inj.label}.`;
     results.push(`inj ${i1}+${i2}${injMod ? '+1' : ''}`);
-    if (inj.step === 'stunned') { p.status = 'stunned'; delete p.rooted; }
+    if (inj.step === 'stunned') { stun(s, p); delete p.rooted; dropBall(p); }
     else {
       dropBall(p);
       p.lastSquare = { x: p.x!, y: p.y! };
@@ -564,6 +583,8 @@ export function applyBoardAction(input: BoardState, action: BoardAction, ctx: Ac
       remember();
       dropBall(p);
       if (p.dugout === 'cas' && action.box !== 'cas') { p.injury = null; p.apothecary = null; }
+      // the square left is where an Apothecary would put a KO'd player back
+      if (p.x != null && p.y != null) p.lastSquare = { x: p.x, y: p.y }; else delete p.lastSquare;
       p.dugout = action.box; p.x = null; p.y = null; p.status = 'standing';
       delete p.distracted; delete p.rooted;
       const where = { reserves: 'Reserves', ko: "the KO'd box", cas: 'the Casualty box' }[action.box];
@@ -575,7 +596,7 @@ export function applyBoardAction(input: BoardState, action: BoardAction, ctx: Ac
       if (p.dugout) throw new BoardError('Put the piece on the pitch first.');
       remember();
       if (action.status !== 'standing') { dropBall(p); delete p.rooted; }
-      p.status = action.status;
+      if (action.status === 'stunned') stun(s, p); else { p.status = action.status; delete p.stunnedOwnTurn; }
       say(action.status === 'standing' ? `stood ${label(p)} up.` : `marked ${label(p)} as ${action.status === 'prone' ? 'Prone' : 'Stunned'}.`);
       return s;
     }
@@ -617,7 +638,7 @@ export function applyBoardAction(input: BoardState, action: BoardAction, ctx: Ac
       const over = s.half <= 2 && s.turns.home >= last && s.turns.away >= last;
       say(`ended turn ${s.turns[side]}${s.half <= 2 ? ` of ${last}` : ''}.${over ? (s.half === 1 ? ' That was the last turn of the first half: KO recovery, then start the second half.' : ' That was the last turn of the game.') : ''}`);
       turnChanged(s, side === 'home' ? 'away' : 'home', at);
-      for (const p of s.pieces) if (p.side === side && p.status === 'stunned') p.status = 'prone';
+      recoverStunned(s, side);
       return s;
     }
     case 'set_active': {
@@ -773,7 +794,8 @@ export function applyBoardAction(input: BoardState, action: BoardAction, ctx: Ac
       // Sevens: D6 + 2 squares instead of 2D6 (Spike! Journal 22)
       const dist = sevens ? a + 2 : a + b;
       const results = sevens ? [`${d6} ${arrow}`, String(a), `+2 = ${dist}`] : [`${d6} ${arrow}`, String(a), String(b), `= ${dist}`];
-      say(`rolled a throw-in: direction ${d6} ${arrow}, ${dist} squares${sevens ? ' (Sevens: D6+2)' : ''}. ${travel(Array.from({ length: dist }, () => dir))}`, { kind: 'scatter', results });
+      // the square under the template's logo (where the ball went out) counts as the first square
+      say(`rolled a throw-in: direction ${d6} ${arrow}, ${dist} squares counting the edge square${sevens ? ' (Sevens: D6+2)' : ''}. ${travel(Array.from({ length: dist - 1 }, () => dir))}`, { kind: 'scatter', results });
       return s;
     }
     case 'weather': {
@@ -994,6 +1016,14 @@ export function applyBoardAction(input: BoardState, action: BoardAction, ctx: Ac
       activated(a);
       a.moved = true; // a special action ends the activation
       const name = SPECIAL_LABEL[kind];
+      // Foul Appearance also covers a Special Action aimed at the player
+      if (has(tp, 'Foul Appearance')) {
+        const fa = d6();
+        if (fa === 1) {
+          say(`${label(a)}: ${name} on ${label(t)}: Foul Appearance roll 1, the action is wasted and ${label(a)}'s activation ends.`, { kind: 'd6', results: [`FA ${fa}`] });
+          return s;
+        }
+      }
       const r = kind === 'stab' ? 0 : d6();
       const dice = r ? [String(r)] : [];
       let text = `${label(a)}: ${name} on ${label(t)}`;
@@ -1038,7 +1068,8 @@ export function applyBoardAction(input: BoardState, action: BoardAction, ctx: Ac
         else { t.status = 'prone'; delete t.rooted; dropBall(t); text += `: ${label(t)} is Placed Prone${s.ball && !s.carrier && s.ball.x === t.x && s.ball.y === t.y ? ' and drops the ball' : ''}.`; }
         text += ` ${label(a)}'s activation ends.`;
       }
-      s.lastBlock = { attacker: a.id, defender: t.id };
+      // not a Block Action: a later Armour roll must not pick up this player's Mighty Blow or Claws
+      s.lastBlock = null;
       say(text, dice.length ? { kind: dice.length === 1 ? 'd6' : '2d6', results: dice } : undefined);
       return s;
     }
@@ -1070,10 +1101,11 @@ export function applyBoardAction(input: BoardState, action: BoardAction, ctx: Ac
       const prof = profileOf(p);
       if (!prof) throw new BoardError('Assign a roster player to this circle first: the pitch needs their Armour Value.');
       if (p.dugout) throw new BoardError('That player is already off the pitch.');
-      // unless the coach said otherwise, the target of this turn's last block takes the blocker's Mighty Blow and Claws
-      // (they only work on the player's own block, so not on the blocker after a Both Down)
+      // unless the coach said otherwise, the target of this turn's last block takes the blocker's Mighty Blow and Claws;
+      // a blocker knocked down by Player Down or Both Down takes the target's (BB2025: "as if the target player had
+      // performed a Block Action")
       const lb = s.lastBlock;
-      const hitterId = lb && lb.defender === p.id ? lb.attacker : null;
+      const hitterId = lb && lb.defender === p.id ? lb.attacker : lb && lb.attacker === p.id ? lb.defender : null;
       const hitter = hitterId ? s.pieces.find((x) => x.id === hitterId) : undefined;
       const hp = hitter ? profileOf(hitter) : undefined;
       const plusOne = action.plusOne ?? has(hp, 'Mighty Blow');
@@ -1124,7 +1156,7 @@ export function applyBoardAction(input: BoardState, action: BoardAction, ctx: Ac
       s.apothecaries[side]--;
       if (p.dugout === 'ko') {
         const back = p.lastSquare && inside(s, p.lastSquare.x, p.lastSquare.y) && !occupant(p.lastSquare.x, p.lastSquare.y) ? p.lastSquare : null;
-        if (back) { p.x = back.x; p.y = back.y; p.dugout = null; p.status = 'stunned'; say(`used the Apothecary: ${label(p)} is Stunned on ${sq(back)} instead of Knocked-out.`); }
+        if (back) { p.x = back.x; p.y = back.y; p.dugout = null; stun(s, p); say(`used the Apothecary: ${label(p)} is Stunned on ${sq(back)} instead of Knocked-out.`); }
         else { p.dugout = 'reserves'; say(`used the Apothecary: ${label(p)} goes to Reserves instead of Knocked-out.`); }
         return s;
       }
@@ -1198,7 +1230,8 @@ export function applyBoardAction(input: BoardState, action: BoardAction, ctx: Ac
         const r = d6();
         preDice.push(`FA ${r}`);
         if (r === 1) {
-          say(`${label(a)} tries to block ${label(t)}: Foul Appearance roll ${r}, the block is wasted.`, { kind: 'd6', results: preDice });
+          a.moved = true; // the activation ends
+          say(`${label(a)} tries to block ${label(t)}: Foul Appearance roll ${r}, the block is wasted and the activation ends.`, { kind: 'd6', results: preDice });
           return s;
         }
         pre.push(`Foul Appearance roll ${r}, fine`);
@@ -1208,8 +1241,8 @@ export function applyBoardAction(input: BoardState, action: BoardAction, ctx: Ac
         const r = d6();
         preDice.push(`Dauntless ${r}`);
         const works = r + plan.attackerBase > plan.defenderBase;
-        if (works) aSt = plan.defenderBase + plan.offensive.length;
-        pre.push(`Dauntless ${r}+${plan.attackerBase} = ${r + plan.attackerBase}${works ? `: ST ${plan.defenderBase}` : ': no change'}`);
+        if (works) aSt = plan.defenderBase + plan.attackerMods + plan.offensive.length;
+        pre.push(`Dauntless ${r}+${plan.attackerBase} = ${r + plan.attackerBase}${works ? `: ST ${plan.defenderBase}${plan.attackerMods ? `, ${plan.defenderBase + plan.attackerMods} with modifiers` : ''}` : ': no change'}`);
       }
       const { dice, chooser: who } = blockDice(aSt, plan.defenderSt);
       const results = rollDice('block', dice, rng);

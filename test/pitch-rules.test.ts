@@ -63,7 +63,8 @@ describe('target numbers', () => {
     expect(testOutcome(plan, 4, prof({ pa: 3 })).text).toMatch(/^Inaccurate/); // 4 − 3 = 1 after modifiers
     expect(testOutcome(plan, 5, prof({ pa: 3 })).text).toMatch(/^Inaccurate/);
     expect(testOutcome({ ...plan, mod: -3 }, 2, prof({ pa: 3 })).text).toMatch(/^Fumbled \(below 1/);
-    expect(testOutcome({ ...plan, mod: -3 }, 2, prof({ pa: 3, skills: ['Safe Pass'] })).text).toMatch(/Safe Pass/);
+    // Safe Pass only saves a natural 1, not a fumble made by modifiers
+    expect(testOutcome({ ...plan, mod: -3 }, 2, prof({ pa: 3, skills: ['Safe Pass'] })).text).toBe('Fumbled (below 1 after modifiers): the ball bounces from the thrower. Turnover.');
     expect(testOutcome(plan, 3, prof({ pa: null })).text).toMatch(/no Passing Ability/);
   });
   it('natural 1s fail and 6s pass', () => {
@@ -406,7 +407,7 @@ describe('skills on dodges, jumps, catches, passes and pick-ups', () => {
     expect(tail.reroll).toBeUndefined();
     expect(tail.notes).toContain('Tackle: no Dodge re-roll');
     expect(tail.divingTackle).toEqual(['a2']);
-    expect(testOutcome(tail, 5, undefined, (id) => `#${id}`).text).toMatch(/#a2 may use Diving Tackle.*makes it 3, a fail.*#a2 may use Shadowing/);
+    expect(testOutcome(tail, 5, undefined, (id) => `#${id}`).text).toMatch(/#a2 may use Diving Tackle.*makes it 1 against 3, a fail.*#a2 may use Shadowing/);
     expect(testOutcome(tail, 6).text).not.toMatch(/Diving Tackle/);
     expect(testOutcome(tail, 2).text).toMatch(/Arm Bar \(a2\): \+1/);
     // without a one-square step the pitch says so
@@ -442,7 +443,7 @@ describe('skills on dodges, jumps, catches, passes and pick-ups', () => {
     expect(planTest('pass', prof({ skills: ['Cannoneer'] }), { pieces, side: 'home', at: { x: 1, y: 9 }, band: { label: 'Long Pass', modifier: -2 } }).need).toBe(5);
     const plan = planTest('pass', prof({ skills: ['Safe Pass'] }), { pieces, side: 'home', at: { x: 1, y: 9 } });
     expect(testOutcome(plan, 1, prof({ skills: ['Safe Pass'] })).text).toMatch(/Safe Pass: they keep the ball/);
-    expect(testOutcome(plan, 3, prof({ pa: null, skills: ['Safe Pass'] })).text).toMatch(/Safe Pass/);
+    expect(testOutcome(plan, 3, prof({ pa: null, skills: ['Safe Pass'] })).text).toBe('Fumbled: this player has no Passing Ability. Turnover.');
   });
 });
 
@@ -458,7 +459,10 @@ describe('blocks and fouls with skills', () => {
     expect(plain.dauntless).toBe(true);
     expect(plain.foulAppearance).toBe(true);
     const blitz = planBlock(ps, ps[0], ps[1], pr, { blitz: true });
-    expect(blitz.attackerBase).toBe(4);
+    // Dauntless compares unmodified Strength; Horns is a modifier applied afterwards
+    expect(blitz.attackerBase).toBe(3);
+    expect(blitz.attackerMods).toBe(1);
+    expect(blitz.attackerSt).toBe(5);
     expect(blitz.notes.join(' ')).toMatch(/Horns/);
     // a2 has Defensive: during home's turn h2 cannot use Guard
     const def = planBlock(ps, ps[0], ps[1], { ...pr, 'away:a2': prof({ skills: ['Defensive'] }) });
@@ -511,7 +515,7 @@ describe('the pitch engine: fouls, blocks, armour, Regeneration and Decay', () =
     expect(lastLog(fail)).toMatch(/no change\): ST 3 against 5, 2 dice, the away coach chooses/);
     // the Armour roll on a1 uses h1's Claws and Mighty Blow: 4+4 = 8 breaks AV 10 with Claws; injury 3+3+1 = 7 stunned
     r = applyBoardAction(r, { type: 'armour', pieceId: 'a1' }, ctx('home', dice(face(4), face(4), face(3), face(3)).rng, { profiles: pr }));
-    expect(lastLog(r)).toMatch(/\(#\d H\d's Mighty Blow and Claws\): 4\+4 = 8 against 8\+: broken\. Injury roll 3\+3\+1 = 7: Stunned/);
+    expect(lastLog(r)).toMatch(/\(#\d H\d's Mighty Blow and Claws\): 4\+4 = 8 against 10\+: a natural 8, Claws break the armour\. Injury roll 3\+3\+1 = 7: Stunned/);
     // a coach can untick them
     const plain = applyBoardAction(fail, { type: 'armour', pieceId: 'a1', plusOne: false, claws: false }, ctx('home', dice(face(4), face(4)).rng, { profiles: pr }));
     expect(lastLog(plain)).toMatch(/= 8 against 10\+: holds/);
@@ -559,12 +563,16 @@ describe('the pitch engine: fouls, blocks, armour, Regeneration and Decay', () =
 });
 
 describe('Mighty Blow and Claws after a Both Down', () => {
-  it('are not used against the blocker', () => {
+  it('are used against the blocker, who was knocked down as if the target had blocked (BB2025)', () => {
     let b = board();
     put(b, 'h1', 5, 0); put(b, 'a1', 6, 0);
     const pr = { ...profiles, [profileKey(pc(b, 'a1'))]: prof({ skills: ['Mighty Blow', 'Claws'] }), [profileKey(pc(b, 'h1'))]: prof({ av: 10 }) };
     b = applyBoardAction(b, { type: 'block', pieceId: 'h1', targetId: 'a1' }, ctx('home', dice(face(2)).rng, { profiles: pr }));
-    b = applyBoardAction(b, { type: 'armour', pieceId: 'h1' }, ctx('home', dice(face(4), face(4)).rng, { profiles: pr }));
-    expect(lastLog(b)).toMatch(/against #\d H\d: 4\+4 = 8 against 10\+: holds/);
+    b = applyBoardAction(b, { type: 'armour', pieceId: 'h1' }, ctx('home', dice(face(4), face(4), face(1), face(1)).rng, { profiles: pr }));
+    expect(lastLog(b)).toMatch(/against #\d H\d \(#\d A\d's Mighty Blow and Claws\): 4\+4 = 8 against 10\+: a natural 8, Claws break the armour\. Injury roll 1\+1\+1 = 3/);
+    // a modified 8 is not enough for Claws: 3+3 with Mighty Blow is 7, and the armour holds
+    const held = applyBoardAction(b, { type: 'undo' }, ctx('home', () => 0.5));
+    const r = applyBoardAction(held, { type: 'armour', pieceId: 'h1' }, ctx('home', dice(face(4), face(3)).rng, { profiles: pr }));
+    expect(lastLog(r)).toMatch(/4\+3\+1 = 8 against 10\+: holds|4\+3 = 7 against 10\+: holds/);
   });
 });

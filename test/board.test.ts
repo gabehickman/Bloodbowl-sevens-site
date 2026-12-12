@@ -65,7 +65,15 @@ describe('virtual pitch', () => {
     b = applyBoardAction(b, { type: 'end_turn' }, H);
     expect(b.active).toBe('away');
     expect(b.turns.home).toBe(1);
+    // Stunned in their own turn: still Stunned through the opponent's turn and their own next turn
+    expect(b.pieces.find((p) => p.id === 'h2')!.status).toBe('stunned');
+    // h3 is Stunned during away's turn: it begins home's next turn Stunned and recovers at its end
+    b = applyBoardAction(b, { type: 'status', pieceId: 'h3', status: 'stunned' }, A);
+    b = applyBoardAction(b, { type: 'end_turn' }, A);
+    b = applyBoardAction(b, { type: 'end_turn' }, H);
     expect(b.pieces.find((p) => p.id === 'h2')!.status).toBe('prone');
+    expect(b.pieces.find((p) => p.id === 'h3')!.status).toBe('prone'); // began home's turn Stunned
+    b = applyBoardAction(b, { type: 'set_active', side: 'away' }, A);
     b = applyBoardAction(b, { type: 'reroll', side: 'away', delta: -1 }, A);
     b = applyBoardAction(b, { type: 'score', side: 'away', delta: 1 }, A);
     expect(b.score).toEqual([0, 1]);
@@ -192,7 +200,7 @@ describe('virtual pitch', () => {
     expect(out.active).toBe('away');
     expect(out.turns.home).toBe(1);
     expect(out.timer.startedAt).toBe('2026-12-10T20:02:00.000Z');
-    expect(at(out, 'h3').status).toBe('prone');
+    expect(at(out, 'h3').status).toBe('stunned'); // Stunned during this turn: stays down through the next
     expect(out.log.at(-1)).toMatchObject({ who: 'Turn clock', text: 'ran out: turn 1 is over.' });
     expect(b.active).toBe('home'); // the input is untouched
     // ending the turn by hand restarts the clock too
@@ -280,11 +288,11 @@ describe('virtual pitch', () => {
     expect(b.log.at(-1)!.text).toMatch(/out of bounds: throw it in from square 11-11/);
     // throw-in from the bottom edge, 11 a side: 3-4 straight back in (up), 2D6 squares
     const thrown = applyBoardAction(b, { type: 'throw_in' }, { ...H, playersOnPitch: 11, rng: d6(3, 2, 1) });
-    expect(thrown.ball).toEqual({ x: 10, y: 7 });
+    expect(thrown.ball).toEqual({ x: 10, y: 8 }); // 3 squares, the edge square counting as the first
     expect(thrown.log.at(-1)!.dice!.results).toEqual(['3 ↑', '2', '1', '= 3']);
     // Sevens: D6 + 2 squares
     b = applyBoardAction(b, { type: 'throw_in' }, { ...H, rng: d6(3, 1) });
-    expect(b.ball).toEqual({ x: 10, y: 7 });
+    expect(b.ball).toEqual({ x: 10, y: 8 });
     expect(b.log.at(-1)!.dice!.results).toEqual(['3 ↑', '1', '+2 = 3']);
     expect(b.log.at(-1)!.text).toMatch(/Sevens: D6\+2/);
     // a ball landing on a player says so
@@ -302,9 +310,10 @@ describe('virtual pitch', () => {
       e = applyBoardAction(e, { type: 'throw_in' }, { ...H, playersOnPitch: 11, rng: d6(...faces) });
       return e.ball;
     };
-    expect(edge(5, 0, [1, 1, 1])).toEqual({ x: 3, y: 2 });
-    expect(edge(0, 5, [6, 1, 1])).toEqual({ x: 2, y: 7 });
-    expect(edge(19, 5, [3, 1, 2])).toEqual({ x: 16, y: 5 });
+    // (the edge square counts as the first of the squares rolled)
+    expect(edge(5, 0, [1, 1, 1])).toEqual({ x: 4, y: 1 });
+    expect(edge(0, 5, [6, 1, 1])).toEqual({ x: 1, y: 6 });
+    expect(edge(19, 5, [3, 1, 2])).toEqual({ x: 17, y: 5 });
     // a throw-in that flies out again stops at the edge
     expect(edge(5, 0, [3, 6, 6])).toEqual({ x: 5, y: 10 });
   });

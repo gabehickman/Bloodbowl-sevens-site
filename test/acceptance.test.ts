@@ -1154,7 +1154,8 @@ describe('13. The virtual pitch', () => {
     s = await ok(home, { type: 'end_turn' });
     expect(s.state.active).toBe('away');
     expect(s.state.turns).toEqual({ home: 1, away: 0 });
-    expect(s.state.pieces.find((p: any) => p.id === homePiece.id).status).toBe('prone');
+    // Stunned during home's own turn: down until the end of home's next turn
+    expect(s.state.pieces.find((p: any) => p.id === homePiece.id).status).toBe('stunned');
     refused(await act(home, { type: 'end_turn' }), 400, "isn't your turn");
     s = await ok(away, { type: 'end_turn' });
     expect(s.state.turns).toEqual({ home: 1, away: 1 });
