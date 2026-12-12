@@ -23,6 +23,8 @@ interface CompDetail {
   stage: number; stages: StageView[]; withdrawn: number[]; champion: number | null; validation: string[];
   nextStage: { index: number; name: string; ready: boolean } | null;
 }
+/** A one-stage competition's stage is just its table, bracket or ladder. */
+const plainName = (cfg: StageConfig) => (cfg.type === 'ladder' ? 'Ladder' : isElimination(cfg.type) ? 'Bracket' : 'Table');
 const GROUP = (g: number) => `Group ${String.fromCharCode(65 + (g % 26))}${g >= 26 ? Math.floor(g / 26) : ''}`;
 
 export function CompetitionPage() {
@@ -151,7 +153,7 @@ export function CompetitionPage() {
       )}
 
       <div className="tabs">
-        <button className={tab === 'table' ? 'active' : ''} onClick={() => setTab('table')}>{data.stages.length ? 'Standings' : 'Teams & format'}</button>
+        <button className={tab === 'table' ? 'active' : ''} onClick={() => setTab('table')}>{!data.stages.length ? 'Teams & format' : cfgs.length === 1 ? plainName(cfgs[0]) : 'Standings'}</button>
         <button className={tab === 'fixtures' ? 'active' : ''} onClick={() => setTab('fixtures')}>Fixtures ({played}/{data.matches.filter((m) => m.status !== 'void').length})</button>
         <button className={tab === 'leaders' ? 'active' : ''} onClick={() => setTab('leaders')}>Leaderboards</button>
         <button className={tab === 'activity' ? 'active' : ''} onClick={() => setTab('activity')}>Activity</button>
@@ -400,7 +402,7 @@ function StagePanel({ sv, cfg, next, prevGroups, data, myId, onChallenge }: {
   return (
     <section className={`panel${isElimination(cfg.type) || cfg.type === 'ladder' ? '' : ' flush'}`}>
       <div className="stage-panel-head">
-        <h2>{sv.name}</h2>
+        <h2>{data.settings.stages.length === 1 && !cfg.name ? plainName(cfg) : sv.name}</h2>
         <span className={`badge ${sv.current && !sv.complete ? 'gold' : 'dark'}`}>{sv.current ? (sv.complete ? 'Complete' : 'In progress') : 'Finished'}</span>
       </div>
       <p className="muted stage-desc">{describeStage(cfg, sv.index, prevGroups)}{qualify ? ` The top ${qualify}${sv.groups.length > 1 ? ' of each group' : ''} go through.` : ''}</p>

@@ -812,6 +812,57 @@ let browser;
     await a.waitForURL((u) => !/\/matches\//.test(u.pathname));
   });
 
+  await step('competition designer: templates, stages, checks, walkover', async () => {
+    await a.goto(B + '/competitions');
+    await a.click('button:has-text("New competition")');
+    await a.fill('.modal input >> nth=0', 'Pods and Bracket');
+    await pick(a.locator('.modal'), /^Sevens \+ BB2025 progression/);
+    await a.click('.modal .template .title:text-is("Groups + knockout")');
+    if ((await a.locator('.modal .stage-card').count()) !== 2) errors.push('Groups + knockout should fill in two stages');
+    await a.fill('.modal input[aria-label="Teams to check with"]', '6');
+    await a.waitForSelector('.modal .alert.error:has-text("cannot fill 4 groups")');
+    await a.locator('.modal .stage-card').first().locator('.field', { hasText: 'Groups' }).first().locator('input').fill('2');
+    await a.waitForSelector('.modal .alert.ok:has-text("Works with 6 teams")');
+    await a.click('.modal button:has-text("+ Add a stage")');
+    if ((await a.locator('.modal .stage-card').count()) !== 3) errors.push('Adding a stage did not add one');
+    await a.locator('.modal .stage-card').nth(2).locator('select[aria-label="Stage 3 type"]').selectOption('double_elim');
+    await a.locator('.modal .stage-card').nth(2).locator('button:has-text("Remove")').click();
+    await pick(a.locator('.modal'), /NAF tournaments/);
+    await a.locator('.modal select[aria-label="Add a tie-breaker"]').selectOption('h2h');
+    await a.click('.modal summary:has-text("Bonus points")');
+    await a.locator('.modal .field', { hasText: 'Touchdowns needed' }).locator('input').fill('3');
+    await a.locator('.modal .field', { hasText: /^Points for them/ }).first().locator('input').fill('1');
+    await snap(a, 'comp-designer');
+    await a.click('.modal button:has-text("Create competition")');
+    await a.waitForURL(/\/competitions\/\d+$/);
+    const id = Number(a.url().split('/').pop());
+    await a.waitForSelector('.stage-summary li');
+    await join(a, id, /Reikland/);
+    await join(b, id, /Gouged/);
+    await a.goto(`${B}/competitions/${id}`);
+    await a.waitForSelector('.alert.warn:has-text("Not ready to start with 2 teams")');
+    if (!(await a.locator('button:has-text("Start & generate fixtures")').isDisabled())) errors.push('Start should be disabled while the design does not fit the teams');
+    await snap(a, 'comp-not-ready');
+    // switch to a knockout, which two teams can play
+    await a.click('.page-head button:text-is("Edit")');
+    await a.click('.modal summary:has-text("ready-made format")');
+    await a.click('.modal .template .title:text-is("Knockout cup")');
+    await a.click('.modal button:has-text("Save")');
+    await a.waitForTimeout(800);
+    await a.click('button:has-text("Start & generate fixtures")');
+    await a.waitForSelector('.bracket .tie-card');
+    await snap(a, 'comp-bracket');
+    await a.click('.tabs button:has-text("Fixtures")');
+    await a.click('a.fixture >> nth=0');
+    await a.waitForURL(/\/matches\/\d+$/);
+    await a.waitForSelector('.alert:has-text("one game")');
+    await a.locator('button:has-text("Walkover to")').first().click();
+    await a.waitForSelector('text=Walkover recorded');
+    await snap(a, 'match-walkover');
+    await a.goto(`${B}/competitions/${id}`);
+    await a.waitForSelector('.champion-banner');
+  });
+
   await step('knockout: the final crowns the champion by itself', async () => {
     await a.goto(`${B}/competitions/${compOff}`);
     await a.waitForSelector('.bracket');
