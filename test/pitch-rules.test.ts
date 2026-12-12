@@ -281,3 +281,109 @@ describe('the match report and the pitch', () => {
       .toEqual(['Ana (Reds): no injury in the report, Seriously Hurt on the pitch.']);
   });
 });
+
+describe('target numbers and tables: the less common cases', () => {
+  const pieces: Piece[] = [
+    { id: 'h1', side: 'home', playerId: 'h1', x: 5, y: 5, status: 'standing', dugout: null },
+    { id: 'a1', side: 'away', playerId: 'a1', x: 6, y: 5, status: 'standing', dugout: null },
+    { id: 'a2', side: 'away', playerId: 'a2', x: 4, y: 3, status: 'standing', dugout: null },
+  ];
+  const at = { x: 5, y: 5 };
+
+  it('jumps use the more heavily marked square, and weather changes rushes, pick-ups, catches and passes', () => {
+    // from (5,5): a1 marks it; landing at (3,2): a2 marks it too, so the higher count is 1 either way
+    const jump = planTest('jump', prof(), { pieces, side: 'home', at: { x: 3, y: 2 }, from: at });
+    expect(jump.need).toBe(4);
+    expect(jump.mods[0]).toMatch(/1 opponent marking/);
+    // two opponents next to the landing square
+    const two = planTest('jump', prof(), { pieces, side: 'home', at: { x: 5, y: 4 } });
+    expect(two.mods[0]).toMatch(/2 opponents marking/);
+    expect(planTest('rush', prof(), { pieces, side: 'home', at, weather: 'Blizzard' }).need).toBe(3);
+    expect(planTest('secure', prof(), { pieces, side: 'home', at }).need).toBe(2);
+    expect(planTest('standup', prof(), { pieces, side: 'home', at }).need).toBe(4);
+    expect(planTest('pickup', prof(), { pieces, side: 'home', at: { x: 1, y: 1 }, weather: 'Pouring Rain' }).need).toBe(4);
+    expect(planTest('catch', prof(), { pieces, side: 'home', at, weather: 'Pouring Rain' }).need).toBe(5);
+    expect(planTest('pass', prof(), { pieces, side: 'home', at: { x: 1, y: 1 }, weather: 'Very Sunny' }).need).toBe(5);
+    // no PA reads as 7+, capped at 6
+    expect(planTest('pass', prof({ pa: null }), { pieces, side: 'home', at: { x: 1, y: 1 } }).need).toBe(6);
+  });
+
+  it('Nerves of Steel ignores markers on catches and passes; Accurate helps short passes only; your own modifier counts', () => {
+    const nos = prof({ skills: ['Nerves of Steel', 'Accurate'] });
+    expect(planTest('catch', nos, { pieces, side: 'home', at }).need).toBe(3);
+    expect(planTest('pass', nos, { pieces, side: 'home', at, band: { label: 'Short pass', modifier: -1 } }).need).toBe(4);
+    expect(planTest('pass', nos, { pieces, side: 'home', at, band: { label: 'Long bomb', modifier: -3 } }).need).toBe(6);
+    const extra = planTest('dodge', prof(), { pieces, side: 'home', at: { x: 1, y: 1 }, extra: 1 });
+    expect(extra.need).toBe(2);
+    expect(extra.mods).toEqual(['+1: your modifier']);
+    expect(planTest('dodge', prof(), { pieces, side: 'home', at: { x: 1, y: 1 }, extra: -2 }).mods).toEqual(['−2: your modifier']);
+  });
+
+  it('reads pass results, fumbles and failures with a re-roll skill', () => {
+    const plan = planTest('pass', prof(), { pieces, side: 'home', at: { x: 1, y: 1 } });
+    expect(testOutcome(plan, 3, prof({ pa: null })).text).toMatch(/no Passing Ability/);
+    expect(testOutcome(plan, 1, prof()).text).toMatch(/Fumbled/);
+    expect(testOutcome(plan, 6, prof()).ok).toBe(true);
+    expect(testOutcome(plan, 3, prof()).text).toMatch(/^Inaccurate/);
+    const dodge = planTest('dodge', prof({ skills: ['Dodge'] }), { pieces, side: 'home', at });
+    expect(testOutcome(dodge, 2).text).toBe('failed (Dodge gives a re-roll).');
+    expect(testOutcome(dodge, 6).text).toBe('success.');
+  });
+
+  it('applies Stunty and Thick Skull on both injury tables', () => {
+    const stunty = prof({ skills: ['Stunty'] });
+    const thick = prof({ skills: ['Thick Skull'] });
+    const both = prof({ skills: ['Stunty', 'Thick Skull'] });
+    expect(injuryResult(7, 'sevens', stunty).step).toBe('ko');
+    expect(injuryResult(7, 'sevens', both).label).toMatch(/Thick Skull/);
+    expect(injuryResult(8, 'sevens', thick).label).toMatch(/Thick Skull/);
+    expect(injuryResult(9, 'sevens', stunty).sevens).toBe('bh');
+    expect(injuryResult(11, 'sevens', undefined).sevens).toBe('sh');
+    expect(injuryResult(12, 'sevens', undefined).sevens).toBe('dead');
+    expect(injuryResult(8, 'core', thick).step).toBe('stunned');
+    expect(injuryResult(9, 'core', stunty).step).toBe('bh');
+    expect(injuryResult(9, 'core', undefined).step).toBe('ko');
+    expect(injuryResult(10, 'core', undefined).step).toBe('cas');
+  });
+
+  it('names every Lasting Injury', () => {
+    expect([1, 3, 4, 5, 6].map((d) => casualtyResult(13, d).code)).toEqual(['li-AV', 'li-MA', 'li-PA', 'li-AG', 'li-ST']);
+    expect(casualtyResult(14).code).toBe('li-AV');
+    expect(casualtyResult(16).code).toBe('dead');
+  });
+
+  it('breaks armour with Claws and modifiers, and Iron Hard Skin ignores them all', () => {
+    expect(armourCheck([4, 4], 10, undefined, { claws: true }).broken).toBe(true);
+    const fouled = armourCheck([4, 4], 10, undefined, { mod: 2 });
+    expect(fouled.broken).toBe(true);
+    expect(fouled.text).toMatch(/4\+4\+2 = 10/);
+    expect(armourCheck([3, 3], 10, undefined, { mod: -1 }).text).toMatch(/3\+3-1 = 5 against 10\+: holds/);
+    expect(armourCheck([4, 5], 10, undefined, { plusOne: true, mod: 0 }).usedPlusOne).toBe(true);
+    const ihs = armourCheck([4, 4], 10, prof({ skills: ['Iron Hard Skin'] }), { claws: true, plusOne: true, mod: 1 });
+    expect(ihs.broken).toBe(false);
+    expect(ihs.text).toMatch(/Iron Hard Skin/);
+  });
+
+  it('counts block assists with extra strength, and three dice when one side is more than twice as strong', () => {
+    const p = { 'home:h1': prof({ st: 3 }), 'away:a1': prof({ st: 3 }) };
+    const plan = planBlock(pieces, pieces[0], pieces[1], p, { attacker: 4 });
+    expect(plan.attackerSt).toBe(7);
+    expect(plan.dice).toBe(3);
+    const weak = planBlock(pieces, pieces[0], pieces[1], p, { defender: 1 });
+    expect(weak.chooser).toBe('defender');
+    expect(weak.dice).toBe(2);
+    // without profiles both are ST 3
+    expect(planBlock(pieces, pieces[0], pieces[1], {}).dice).toBe(1);
+  });
+
+  it('warns about too many players, the wrong half and crowded wide zones', () => {
+    const pitch = { length: 20, width: 11, wide: 2 };
+    const many: Piece[] = Array.from({ length: 9 }, (_, i) => ({ id: `x${i}`, side: 'away', playerId: `x${i}`, x: 12, y: i < 2 ? i : 10, status: 'standing', dugout: null }));
+    const out = setupProblems(many, 'away', pitch, 7);
+    expect(out.join(' ')).toMatch(/9 players on the pitch/);
+    expect(out.join(' ')).toMatch(/only 0 on the Line of Scrimmage/);
+    expect(out.join(' ')).toMatch(/in the top wide zone|in the bottom wide zone/);
+    const wrong = setupProblems([{ id: 'h', side: 'home', playerId: 'h', x: 15, y: 5, status: 'standing', dugout: null }], 'home', pitch, 7);
+    expect(wrong.join(' ')).toMatch(/opponent's half/);
+  });
+});

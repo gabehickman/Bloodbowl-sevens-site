@@ -574,7 +574,8 @@ let browser;
     await a.click('button[aria-label="Add a home re-roll"]');
     await a.click('button[aria-label="Use a home re-roll"]');
     await a.click('button[aria-label="Away touchdown"]');
-    for (const d of await a.locator('.dice-buttons button').all()) await d.click();
+    for (const d of await a.locator('.dice-buttons:not(.game-buttons) button').all()) await d.click();
+    await a.click('.game-buttons button:text-is("Weather")'); // the other game rolls are in the pitch suite
     // turn and half controls
     await a.click('summary:has-text("Turn & half controls")');
     await a.click('button:has-text("Away team\'s turn")');
@@ -590,6 +591,32 @@ let browser;
     await b.goto(ownBoard);
     await b.waitForSelector('text=You are watching');
     if (await b.locator('.dice-buttons').count()) errors.push('A spectator can roll dice');
+  });
+
+  await step('lending a team: one coach\'s two teams meet, one is lent, handed back and taken back', async () => {
+    await a.goto(`${B}/teams/${gRats}`);
+    await a.click('button:has-text("Friendly")');
+    await pick(a.locator('.modal'), /Grudgebearers/);
+    await a.click('.modal button:has-text("Create match")');
+    await a.waitForURL(/\/matches\/\d+$/);
+    const lentUrl = a.url();
+    await a.waitForSelector('.loan-panel:has-text("You coach both teams")');
+    await a.locator('.loan-panel select').nth(1).selectOption({ label: 'Sam' });
+    await a.locator('.loan-panel button:text-is("Lend")').nth(1).click();
+    await a.waitForSelector('.sb-coach:has-text("played by Sam (lent)")');
+    await snap(a, 'match-team-lent', false);
+    // Sam sees it on the dashboard and on the match, and hands it back
+    await b.goto(`${B}/`);
+    await b.waitForSelector('.fixture:has-text("Sam (lent)"), :text("Sam (lent)")');
+    await b.goto(lentUrl);
+    await b.click('.loan-panel button:has-text("Hand it back")');
+    await b.waitForSelector('.loan-panel', { state: 'detached' });
+    // lend again and take it back
+    await a.goto(lentUrl);
+    await a.locator('.loan-panel select').first().selectOption({ label: 'Sam' });
+    await a.locator('.loan-panel button:text-is("Lend")').first().click();
+    await a.click('.loan-panel button:has-text("Take it back")');
+    await a.waitForSelector('.loan-panel:has-text("You coach both teams")');
   });
 
   await step('board tools: star player points, moved, clock, zones, ruler, ball, report prefill', async () => {

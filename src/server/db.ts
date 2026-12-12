@@ -121,6 +121,8 @@ function migrate(db: DB) {
   addColumn(db, 'matches', 'gamenight', 'TEXT');
   addColumn(db, 'competitions', 'state', 'TEXT');
   addColumn(db, 'matches', 'stage', 'INTEGER');
+  // a coach may lend one of their teams to another coach for a single match: { home?: coachId, away?: coachId }
+  addColumn(db, 'matches', 'loans', 'TEXT');
   addColumn(db, 'matches', 'grp', 'INTEGER NOT NULL DEFAULT 0');
   addColumn(db, 'matches', 'tie', 'TEXT');
   addColumn(db, 'matches', 'game', 'INTEGER NOT NULL DEFAULT 1');

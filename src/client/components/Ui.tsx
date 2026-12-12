@@ -106,6 +106,8 @@ export interface MatchSummary {
   stage?: number | null; grp?: number; tie?: string | null; game?: number;
   /** Not played: a walkover, or a loss for both teams. */
   walkover?: boolean; bothLose?: boolean;
+  /** Teams lent to another coach for this match: that coach plays the side. */
+  loans?: Partial<Record<'home' | 'away', { coachId: number; coachName: string }>>;
 }
 
 /** Today as YYYY-MM-DD in the viewer's own time zone. */
@@ -116,16 +118,19 @@ export const fmtDay = (s: string) => new Date(`${s}T12:00:00`).toLocaleDateStrin
 const STATUS_LABEL: Record<string, string> = { scheduled: '', submitted: 'awaiting confirmation', confirmed: 'full time', void: 'void', forfeit: 'walkover' };
 
 export function Fixture({ m, showComp = false, label }: { m: MatchSummary; showComp?: boolean; label?: string }) {
-  const side = (s: MatchSide | null, away = false) => (
+  const side = (s: MatchSide | null, away = false) => {
+    const loan = m.loans?.[away ? 'away' : 'home'];
+    return (
     <div className={`side${away ? ' away' : ''}`}>
       {!away && s && <TeamCrest rosterId={s.rosterId} colors={s.colors} image={s.image} crest={s.crest} size={30} />}
       <div style={{ minWidth: 0 }}>
         <div className="tname">{s?.name ?? '—'}</div>
-        <div className="coach">{s?.coachName}</div>
+        <div className="coach" title={loan ? `Lent by ${s?.coachName} for this match` : undefined}>{loan ? `${loan.coachName} (lent)` : s?.coachName}</div>
       </div>
       {away && s && <TeamCrest rosterId={s.rosterId} colors={s.colors} image={s.image} crest={s.crest} size={30} />}
     </div>
-  );
+    );
+  };
   return (
     <Link to={`/matches/${m.id}`} className="fixture">
       {side(m.home)}

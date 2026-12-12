@@ -59,6 +59,8 @@ interface MatchRow {
   id: number; competition_id: number | null; round: number | null; home_team_id: number; away_team_id: number; status: string;
   report: string | null; outcome: string | null; gamenight?: string | null; submitted_by: number | null; confirmed_by: number | null; played_at: string | null; created_at: string;
   stage: number | null; grp: number; tie: string | null; game: number; decided_at: string | null;
+  /** Teams lent to another coach for this match: side -> coach id. */
+  loans?: string | null;
 }
 interface CompRow { id: number; name: string; format: CompetitionFormat; status: string; settings: string; state: string | null; ruleset_id: number | null; created_by: number; created_at: string }
 /** Where a competition is: the stage being played, each started stage's teams and draws, and teams that withdrew. */
@@ -158,6 +160,16 @@ export function createApp(db: DB, opts: AppOptions = {}) {
   };
   const canEditTeam = (req: Request, row: TeamRow) => req.coach!.is_admin === 1 || row.coach_id === req.coach!.id;
   const getMatch = (id: number) => db.prepare('SELECT * FROM matches WHERE id = ?').get(id) as MatchRow | undefined;
+  /** Teams lent for a match: the coach who plays that side instead of its owner. */
+  const loansOf = (m: Pick<MatchRow, 'loans'>): Partial<Record<Side, number>> => {
+    try { const l = m.loans ? JSON.parse(m.loans) : {}; return { ...(Number.isInteger(l.home) ? { home: l.home } : {}), ...(Number.isInteger(l.away) ? { away: l.away } : {}) }; } catch { return {}; }
+  };
+  /** The coach who plays a side of a match: the borrower if the team is lent, otherwise its owner. */
+  const playerOfSide = (m: MatchRow, side: Side) => loansOf(m)[side] ?? getTeamRow(side === 'home' ? m.home_team_id : m.away_team_id)!.coach_id;
+  /** May the caller play (enter results, use game night and the pitch) for this side of the match? A lent team is played by the borrower. */
+  const canPlay = (req: Request, m: MatchRow, side: Side) => req.coach!.is_admin === 1 || playerOfSide(m, side) === req.coach!.id;
+  const coachName = (id: number) => (db.prepare('SELECT name FROM coaches WHERE id = ?').get(id) as { name: string } | undefined)?.name ?? 'a coach';
+
   const matchSummary = (m: MatchRow) => {
     const home = getTeamRow(m.home_team_id);
     const away = getTeamRow(m.away_team_id);
@@ -171,6 +183,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
       score: outcome ? outcome.score : null, cas: outcome ? outcome.cas : null, winnerId: outcome ? outcome.winner : null, playedAt: m.played_at, submittedBy: m.submitted_by,
       stage: m.stage ?? null, grp: m.grp ?? 0, tie: m.tie ?? null, game: m.game ?? 1,
       walkover: !!outcome?.walkover, bothLose: !!outcome?.bothLose,
+      loans: Object.fromEntries(Object.entries(loansOf(m)).map(([s, id]) => [s, { coachId: id, coachName: coachName(id!) }])) as Partial<Record<Side, { coachId: number; coachName: string }>>,
     };
   };
   const compResults = (compId: number): ResultRow[] =>
@@ -623,6 +636,10 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     const mine = ids.length
       ? (db.prepare(`SELECT * FROM matches WHERE status IN ('scheduled','submitted') AND (home_team_id IN (${ids.join(',')}) OR away_team_id IN (${ids.join(',')})) ORDER BY round, id`).all() as unknown as MatchRow[]).map(matchSummary)
       : [];
+    // games this coach plays with a team lent to them
+    const lent = (db.prepare(`SELECT * FROM matches WHERE status IN ('scheduled','submitted') AND (json_extract(loans, '$.home') = ? OR json_extract(loans, '$.away') = ?) ORDER BY round, id`)
+      .all(req.coach!.id, req.coach!.id) as unknown as MatchRow[]).filter((m) => !mine.some((x) => x.id === m.id)).map(matchSummary);
+    mine.push(...lent);
     const recent = (db.prepare(`SELECT * FROM matches WHERE status = 'confirmed' ORDER BY played_at DESC, id DESC LIMIT 10`).all() as unknown as MatchRow[]).map(matchSummary);
     const competitions = (db.prepare(`SELECT c.id, c.name, c.format, c.status, c.ruleset_id AS rulesetId, r.name AS rulesetName,
       (SELECT COUNT(*) FROM competition_teams ct WHERE ct.competition_id = c.id) AS teams
@@ -1353,7 +1370,11 @@ export function createApp(db: DB, opts: AppOptions = {}) {
       ...matchSummary(m),
       report: m.report ? JSON.parse(m.report) : null,
       gameNight, gameBudgets: budgets(gameNight, ctx),
-      mySides: { home: canEditTeam(req, home), away: canEditTeam(req, away) },
+      mySides: { home: canPlay(req, m, 'home'), away: canPlay(req, m, 'away') },
+      // who may lend a side for this match (its owner or the commissioner), and to whom
+      canLoan: m.status === 'scheduled' ? { home: canEditTeam(req, home), away: canEditTeam(req, away) } : { home: false, away: false },
+      loanCandidates: m.status === 'scheduled' && (canEditTeam(req, home) || canEditTeam(req, away))
+        ? db.prepare('SELECT id, name FROM coaches ORDER BY name COLLATE NOCASE').all() : [],
       outcome: outcome ? { ...outcome, before: undefined, after: undefined } : null,
       homeTeam: parseTeam(home), awayTeam: parseTeam(away), rules: matchRules(m),
       homeValue: teamValue(parseTeam(home), rulesFor(home)), awayValue: teamValue(parseTeam(away), rulesFor(away)),
@@ -1362,10 +1383,10 @@ export function createApp(db: DB, opts: AppOptions = {}) {
       knockout: ruleOf(m),
       playoff: comp && m.stage != null && compSettings(comp.settings).stages[m.stage]?.playoff ? { winnings: compSettings(comp.settings).playoffWinnings } : null,
       canWalkover: !!m.competition_id && req.coach!.is_admin === 1 && (m.status === 'scheduled' || m.status === 'submitted'),
-      canDecline: m.status === 'scheduled' && !!comp && m.stage != null && isFreePlay(compSettings(comp.settings).stages[m.stage]?.type ?? 'round_robin') && canEditTeam(req, away)
+      canDecline: m.status === 'scheduled' && !!comp && m.stage != null && isFreePlay(compSettings(comp.settings).stages[m.stage]?.type ?? 'round_robin') && canPlay(req, m, 'away')
         ? { isLoss: compSettings(comp.settings).stages[m.stage].declineIsLoss } : null,
-      canSubmit: canEditTeam(req, home) || canEditTeam(req, away),
-      canConfirm: m.status === 'submitted' && (req.coach!.is_admin === 1 || ((canEditTeam(req, home) || canEditTeam(req, away)) && m.submitted_by !== req.coach!.id)),
+      canSubmit: canPlay(req, m, 'home') || canPlay(req, m, 'away'),
+      canConfirm: m.status === 'submitted' && (req.coach!.is_admin === 1 || ((canPlay(req, m, 'home') || canPlay(req, m, 'away')) && m.submitted_by !== req.coach!.id)),
       canRevert: (m.status === 'confirmed' || m.status === 'forfeit') && req.coach!.is_admin === 1,
       pitch: pitchRecord(m.id),
     });
@@ -1420,7 +1441,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     if (m.status !== 'scheduled') return res.status(400).json({ error: 'The pre-game tools are only used before the result is entered.' });
     const home = getTeamRow(m.home_team_id)!;
     const away = getTeamRow(m.away_team_id)!;
-    const may = { home: canEditTeam(req, home), away: canEditTeam(req, away) };
+    const may = { home: canPlay(req, m, 'home'), away: canPlay(req, m, 'away') };
     if (!may.home && !may.away) return res.status(403).json({ error: 'Only the two coaches (or the commissioner) can use the pre-game tools.' });
     const ctx = { home: parseTeam(home), away: parseTeam(away), rules: matchRules(m) };
     try {
@@ -1441,7 +1462,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     }
     const homeRow = getTeamRow(m.home_team_id)!;
     const awayRow = getTeamRow(m.away_team_id)!;
-    if (!canEditTeam(req, homeRow) && !canEditTeam(req, awayRow)) return res.status(403).json({ error: 'Only the two coaches (or the commissioner) can enter results.' });
+    if (!canPlay(req, m, 'home') && !canPlay(req, m, 'away')) return res.status(403).json({ error: 'Only the two coaches (or the commissioner) can enter results.' });
     const report = req.body.report as MatchReport;
     const errors = validateReport(parseTeam(homeRow), parseTeam(awayRow), report, matchRules(m));
     if (errors.length) return res.status(400).json({ error: 'The match report has problems.', details: errors });
@@ -1456,7 +1477,8 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     }
     const comp = m.competition_id ? getComp(m.competition_id) : null;
     const needConfirm = comp ? (JSON.parse(comp.settings) as CompetitionSettings).requireConfirmation : true;
-    const bothMine = homeRow.coach_id === req.coach!.id && awayRow.coach_id === req.coach!.id;
+    // one coach playing both sides (no team lent): nobody else could confirm it
+    const bothMine = playerOfSide(m, 'home') === req.coach!.id && playerOfSide(m, 'away') === req.coach!.id;
     tx(() => {
       db.prepare(`UPDATE matches SET report = ?, status = 'submitted', submitted_by = ?, played_at = datetime('now') WHERE id = ?`).run(JSON.stringify(report), req.coach!.id, m.id);
       if (!needConfirm || bothMine || req.body.applyNow === true && req.coach!.is_admin) {
@@ -1477,7 +1499,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     if (!m || m.status !== 'submitted') return res.status(400).json({ error: 'Nothing to confirm.' });
     const homeRow = getTeamRow(m.home_team_id)!;
     const awayRow = getTeamRow(m.away_team_id)!;
-    const involved = canEditTeam(req, homeRow) || canEditTeam(req, awayRow);
+    const involved = canPlay(req, m, 'home') || canPlay(req, m, 'away');
     if (!req.coach!.is_admin && (!involved || m.submitted_by === req.coach!.id)) return res.status(403).json({ error: 'The opposing coach (or the commissioner) must confirm.' });
     const report = JSON.parse(m.report!) as MatchReport;
     const errors = validateReport(parseTeam(homeRow), parseTeam(awayRow), report, matchRules(m));
@@ -1488,12 +1510,50 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     res.json({ ok: true });
   }));
 
+  // Lend a team to another coach for this match only, e.g. when one coach's two teams meet in a competition.
+  // The borrower then plays that side: game night, the pitch, entering and confirming the result.
+  api.post('/matches/:id/loan', wrap((req, res) => {
+    const m = getMatch(Number(req.params.id));
+    if (!m) return res.status(404).json({ error: 'Match not found.' });
+    const side = req.body.side as Side;
+    if (side !== 'home' && side !== 'away') return res.status(400).json({ error: 'Pick a side.' });
+    if (m.status !== 'scheduled') return res.status(400).json({ error: 'A team can only be lent before the result is entered.' });
+    const team = getTeamRow(side === 'home' ? m.home_team_id : m.away_team_id)!;
+    const loans = loansOf(m);
+    const current = loans[side];
+    const raw = req.body.coachId;
+    const to = raw == null || raw === '' ? null : Number(raw);
+    // the owner (or the commissioner) lends and takes back; a borrower may hand the team back
+    const handBack = to === null && current === req.coach!.id;
+    if (!canEditTeam(req, team) && !handBack) return res.status(403).json({ error: `Only the coach of ${team.name} can lend it.` });
+    if (to !== null) {
+      const coach = db.prepare('SELECT id, name FROM coaches WHERE id = ?').get(to) as { id: number; name: string } | undefined;
+      if (!coach) return res.status(404).json({ error: 'Coach not found.' });
+      if (coach.id === team.coach_id) return res.status(400).json({ error: `${coach.name} already coaches ${team.name}: take the loan back instead.` });
+      const other: Side = side === 'home' ? 'away' : 'home';
+      if (playerOfSide(m, other) === coach.id) return res.status(400).json({ error: `${coach.name} plays the other side of this match.` });
+      loans[side] = coach.id;
+    } else {
+      if (current == null) return res.status(400).json({ error: `${team.name} is not lent for this match.` });
+      delete loans[side];
+    }
+    const text = to !== null
+      ? `Match #${m.id}: ${team.name} is lent to ${coachName(to)} for this match.`
+      : `Match #${m.id}: ${team.name} is back with ${coachName(team.coach_id)} for this match${handBack ? ` (handed back by ${req.coach!.name})` : ''}.`;
+    tx(() => {
+      db.prepare('UPDATE matches SET loans = ? WHERE id = ?').run(Object.keys(loans).length ? JSON.stringify(loans) : null, m.id);
+      log(m.home_team_id, req.coach!.id, 'loan', text);
+      log(m.away_team_id, req.coach!.id, 'loan', text);
+    });
+    res.json({ ok: true, loans: matchSummary(getMatch(m.id)!).loans });
+  }));
+
   api.post('/matches/:id/reject', wrap((req, res) => {
     const m = getMatch(Number(req.params.id));
     if (!m || m.status !== 'submitted') return res.status(400).json({ error: 'Nothing to reject.' });
     const homeRow = getTeamRow(m.home_team_id)!;
     const awayRow = getTeamRow(m.away_team_id)!;
-    if (!canEditTeam(req, homeRow) && !canEditTeam(req, awayRow)) return res.status(403).json({ error: 'Not your match.' });
+    if (!canPlay(req, m, 'home') && !canPlay(req, m, 'away')) return res.status(403).json({ error: 'Not your match.' });
     db.prepare(`UPDATE matches SET status = 'scheduled', submitted_by = NULL WHERE id = ?`).run(m.id);
     quietly(() => notify.resultRejected(m.id, req.coach!.id, m.submitted_by));
     res.json({ ok: true });
@@ -1588,7 +1648,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     if (!c || !cfg || !isFreePlay(cfg.type)) return res.status(400).json({ error: 'Only an arranged game in open play or on a ladder can be declined.' });
     if (m.status !== 'scheduled') return res.status(400).json({ error: `Match is ${m.status}.` });
     const away = getTeamRow(m.away_team_id)!;
-    if (!canEditTeam(req, away)) return res.status(403).json({ error: `Only the coach of ${away.name}, the team challenged, can decline.` });
+    if (!canPlay(req, m, 'away')) return res.status(403).json({ error: `Only the coach of ${away.name}, the team challenged, can decline.` });
     tx(() => {
       if (cfg.declineIsLoss) giveWalkover(m, m.home_team_id, req.coach!.id);
       else {
@@ -1761,8 +1821,8 @@ export function createApp(db: DB, opts: AppOptions = {}) {
   type PracticeRow = { id: number; coach_id: number; home_team_id: number; away_team_id: number; state: string; version: number; updated_at: string };
   const boardSides = (req: Request, m: MatchRow): Side[] => {
     const sides: Side[] = [];
-    if (canEditTeam(req, getTeamRow(m.home_team_id)!)) sides.push('home');
-    if (canEditTeam(req, getTeamRow(m.away_team_id)!)) sides.push('away');
+    if (canPlay(req, m, 'home')) sides.push('home');
+    if (canPlay(req, m, 'away')) sides.push('away');
     return sides;
   };
   const teamApothecaries = (homeId: number, awayId: number) => ({ home: parseTeam(getTeamRow(homeId)!).apothecary ? 1 : 0, away: parseTeam(getTeamRow(awayId)!).apothecary ? 1 : 0 });

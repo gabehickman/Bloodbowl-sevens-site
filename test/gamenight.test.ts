@@ -287,3 +287,32 @@ describe('game night through the site', () => {
     expect(t.log[0].text).toMatch(/Spent 50k from the Treasury on inducements/);
   });
 });
+
+describe('every inducement against every team type', () => {
+  const rules = (id: string) => getRoster(id)?.specialRules ?? [];
+  const hasRule = (id: string, prefix: string) => rules(id).some((r) => r.startsWith(prefix));
+  it('prices, allows and notes each inducement by the team\'s special rules', () => {
+    const seen = new Set<string>();
+    for (const list of [SEVENS_INDUCEMENTS, CORE_INDUCEMENTS]) {
+      for (const r of ROSTERS) {
+        for (const i of list) {
+          const cost = i.cost(r.id);
+          const blocked = i.blocked(r.id);
+          const note = i.note?.(r.id) ?? null;
+          expect(cost).toBeGreaterThan(0);
+          if (i.id === 'apothecary') expect(blocked === null).toBe(!!r.apothecary);
+          if (i.id === 'mortuary') expect(blocked === null).toBe(hasRule(r.id, 'Masters of Undeath'));
+          if (i.id === 'rookies') expect(blocked === null).toBe(hasRule(r.id, 'Low Cost Linemen'));
+          if (i.id === 'plague') expect(blocked === null).toBe(hasRule(r.id, 'Favoured of Nurgle') || hasRule(r.id, 'Favoured of... (choose'));
+          if (i.id === 'chef') expect(cost).toBe(r.id === 'halfling' ? 100_000 : 300_000);
+          if (i.id === 'bribes' || i.id === 'referee') expect(note !== null).toBe(hasRule(r.id, 'Bribery and Corruption'));
+          if (blocked === null) seen.add(`${i.id}:ok`); else seen.add(`${i.id}:blocked`);
+          if (note) seen.add(`${i.id}:note`);
+        }
+      }
+    }
+    // the league's team types reach both answers for the restricted ones
+    for (const id of ['apothecary', 'mortuary', 'plague']) expect([...seen]).toEqual(expect.arrayContaining([`${id}:ok`, `${id}:blocked`]));
+    expect([...seen]).toEqual(expect.arrayContaining(['chef:note', 'bribes:note', 'plague:note']));
+  });
+});

@@ -482,7 +482,7 @@ function BoardHeader({ data, colors, me, act, canAct, skew }: {
                 )}
               </span>
             )}
-            {t && <span className="muted">coach {t.coachName}</span>}
+            {t && <span className="muted">coach {match?.loans?.[s] ? `${match.loans[s]!.coachName} (lent)` : t.coachName}</span>}
           </div>
         </div>
       </div>

@@ -32,6 +32,9 @@ interface MatchDetail extends MatchSummary {
   gameNight: GameNightData['gameNight']; gameBudgets: GameNightData['gameBudgets']; mySides: Record<'home' | 'away', boolean>;
   /** Score and Star Player Points recorded on the virtual pitch, if it was used. */
   pitch: PitchRecord | null;
+  /** Sides the viewer may lend to another coach for this match, and the coaches to choose from. */
+  canLoan: Record<'home' | 'away', boolean>;
+  loanCandidates: { id: number; name: string }[];
 }
 
 /** How the report differs from the virtual pitch, if the pitch was used. */
@@ -136,6 +139,8 @@ export function MatchPage() {
           {!data.knockout && <button className="small ghost" onClick={() => confirm('Record a loss for both teams?') && run(() => api.post(`/matches/${id}/walkover`, { winner: null }), 'Recorded as a loss for both teams.')}>Loss for both</button>}
         </div>
       )}
+
+      <LoanPanel data={data} meId={me?.id ?? null} run={(fn, ok) => run(fn, ok)} />
 
       {data.status !== 'void' && (
         <div className="pitch-cta">
@@ -568,14 +573,14 @@ function PostGameSide({ s, team, report, setSide, rules, result }: {
   );
 }
 
-function ScoreSide({ side, value, away }: { side: MatchSide | null; value: number; away?: boolean }) {
+function ScoreSide({ side, value, away, borrower }: { side: MatchSide | null; value: number; away?: boolean; borrower?: string }) {
   if (!side) return <div className="sb-side" />;
   return (
     <Link to={`/teams/${side.id}`} className={`sb-side${away ? ' away' : ''}`}>
       <TeamCrest rosterId={side.rosterId} colors={side.colors} image={side.image} crest={side.crest} size={64} />
       <div style={{ minWidth: 0 }}>
         <div className="sb-name">{side.name}</div>
-        <div className="sb-coach">coach {side.coachName} · CTV {gp(value)}</div>
+        <div className="sb-coach">{borrower ? <span title={`Lent by ${side.coachName} for this match`}>played by {borrower} (lent)</span> : <>coach {side.coachName}</>} · CTV {gp(value)}</div>
       </div>
     </Link>
   );
@@ -592,13 +597,13 @@ function Scoreboard({ data }: { data: MatchDetail }) {
         {data.round ? ` · Round ${data.round}` : ''} · {data.rules.name}{data.playedAt ? ` · ${fmtDate(data.playedAt)}` : ''}
       </div>
       <div className="sb-row">
-        <ScoreSide side={data.home} value={data.homeValue.ctv} />
+        <ScoreSide side={data.home} value={data.homeValue.ctv} borrower={data.loans?.home?.coachName} />
         <div className="sb-score">
           {data.score && data.status !== 'scheduled' ? <span>{data.score[0]}<i>–</i>{data.score[1]}</span> : <span className="vs">VS</span>}
           <small>{status}</small>
           {data.cas && data.status === 'confirmed' && <small className="cas">CAS {data.cas[0]} – {data.cas[1]}</small>}
         </div>
-        <ScoreSide side={data.away} value={data.awayValue.ctv} away />
+        <ScoreSide side={data.away} value={data.awayValue.ctv} away borrower={data.loans?.away?.coachName} />
       </div>
     </div>
   );
@@ -620,4 +625,59 @@ function tieText(k: NonNullable<KnockoutInfo>) {
     return `${what}: leg ${k.game} of ${k.games}, won on aggregate touchdowns.${agg}`;
   }
   return `${what}: game ${k.game}${k.game > k.games ? ' (replay)' : ''}, best of ${k.games}. A drawn game counts for neither team and is replayed.`;
+}
+
+/**
+ * Lending a team for one match: when a coach's two teams meet (or a coach can't make it), another
+ * coach plays one of them: game night, the pitch, and entering or confirming the result.
+ */
+function LoanPanel({ data, meId, run }: { data: MatchDetail; meId: number | null; run: (fn: () => Promise<unknown>, ok: string) => void }) {
+  const [pick, setPick] = useState<Record<'home' | 'away', string>>({ home: '', away: '' });
+  const sides = (['home', 'away'] as const);
+  const loans = data.loans ?? {};
+  const anyLoan = sides.some((s) => loans[s]);
+  const lendable = data.status === 'scheduled' && sides.some((s) => data.canLoan?.[s]);
+  if (!anyLoan && !lendable) return null;
+  const sameCoach = data.home && data.away && data.home.coachId === data.away.coachId && !anyLoan;
+  const team = (s: 'home' | 'away') => (s === 'home' ? data.home : data.away)!;
+  const other = (s: 'home' | 'away') => (s === 'home' ? 'away' : 'home');
+  return (
+    <div className="card loan-panel" style={{ marginBottom: '1rem' }}>
+      <div className="title">Who plays which team</div>
+      {sameCoach && lendable && <p className="loan-hint">You coach both teams. Lend one to another coach so they play it and confirm the result.</p>}
+      {sides.map((s) => {
+        const t = team(s);
+        const loan = loans[s];
+        if (loan) {
+          return (
+            <div key={s} className="row loan-row">
+              <span><b>{t.name}</b> is played by <b>{loan.coachName}</b> in this match (lent by {t.coachName}).</span>
+              {data.status === 'scheduled' && (data.canLoan?.[s] || loan.coachId === meId) && (
+                <button className="small ghost" onClick={() => run(() => api.post(`/matches/${data.id}/loan`, { side: s, coachId: null }), `${t.name} is back with ${t.coachName}.`)}>
+                  {loan.coachId === meId && !data.canLoan?.[s] ? 'Hand it back' : 'Take it back'}
+                </button>
+              )}
+            </div>
+          );
+        }
+        if (data.status !== 'scheduled' || !data.canLoan?.[s]) return null;
+        const otherPlayer = loans[other(s)]?.coachId ?? team(other(s)).coachId;
+        const options = data.loanCandidates.filter((c) => c.id !== t.coachId && c.id !== otherPlayer);
+        return (
+          <div key={s} className="row loan-row">
+            <span>Lend <b>{t.name}</b> to</span>
+            <span className="loan-pick">
+              <select value={pick[s]} onChange={(e) => setPick({ ...pick, [s]: e.target.value })} aria-label={`Coach to lend ${t.name} to`}>
+                <option value="">— choose a coach —</option>
+                {options.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </select>
+              <button className="small" disabled={!pick[s]}
+                onClick={() => run(() => api.post(`/matches/${data.id}/loan`, { side: s, coachId: Number(pick[s]) }), `${t.name} is lent to ${options.find((c) => String(c.id) === pick[s])?.name ?? 'them'} for this match.`)}>Lend</button>
+            </span>
+          </div>
+        );
+      })}
+      {lendable && <small className="muted">The coach you lend to plays this side for this match only: game night, the online pitch, and entering or confirming the result. The team stays yours, and you can take it back until the result is entered.</small>}
+    </div>
+  );
 }

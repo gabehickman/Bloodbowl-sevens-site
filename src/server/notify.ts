@@ -9,7 +9,7 @@ import { DEFAULT_EMAIL_PREFS, type DiscordKind, type EmailKind } from '../shared
 
 interface CoachMail { id: number; name: string; email: string | null; email_prefs: string | null; is_admin: number; discord_id?: string | null }
 interface TeamInfo { id: number; name: string; coach_id: number }
-interface MatchInfo { id: number; competition_id: number | null; round: number | null; home_team_id: number; away_team_id: number; status: string; submitted_by: number | null; outcome: string | null }
+interface MatchInfo { id: number; competition_id: number | null; round: number | null; home_team_id: number; away_team_id: number; status: string; submitted_by: number | null; outcome: string | null; loans?: string | null }
 
 export interface NotifierDeps {
   db: DB;
@@ -88,7 +88,12 @@ export function createNotifier(d: NotifierDeps) {
     const c = comp(m.competition_id);
     return c ? `${c.name}${m.round ? `, round ${m.round}` : ''}` : 'match';
   };
-  const coachesOf = (m: MatchInfo) => [...new Set([team(m.home_team_id)!.coach_id, team(m.away_team_id)!.coach_id])];
+  /** The coaches who play the match: a team lent for it is played by the borrower. */
+  const coachesOf = (m: MatchInfo) => {
+    let loans: { home?: number; away?: number } = {};
+    try { loans = m.loans ? JSON.parse(m.loans) : {}; } catch { /* none */ }
+    return [...new Set([loans.home ?? team(m.home_team_id)!.coach_id, loans.away ?? team(m.away_team_id)!.coach_id])];
+  };
 
   return {
     status: () => ({ enabled: !!d.mailer, describe: d.mailer?.describe ?? null, sent, lastError }),
