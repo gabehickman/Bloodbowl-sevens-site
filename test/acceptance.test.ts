@@ -951,21 +951,20 @@ describe('11. Knockout and open competitions', () => {
     expect(c.matches).toHaveLength(1); // 3 teams: one match and one bye
     const m = c.matches[0];
     refused(await ana.post(`/competitions/${cup}/next-round`), 400, 'Finish all matches');
-    // a 0–0 draw, applied at once by the commissioner
-    await ana.ok('POST', `/matches/${m.id}/report`, { report: report({}), applyNow: true });
-    refused(await ana.post(`/competitions/${cup}/next-round`), 400, 'draw');
-    await ana.ok('POST', `/matches/${m.id}/revert`);
+    // a 0–0 draw needs the team that won the shoot-out
+    refused(await ana.post(`/matches/${m.id}/report`, { report: report({}), applyNow: true }), 400, 'cannot end level');
     await ana.ok('POST', `/matches/${m.id}/report`, { report: report({}, { knockoutWinner: 'home' }), applyNow: true });
     expect((await ana.ok('GET', `/matches/${m.id}`)).winnerId).toBe(m.home.id);
-    await ana.ok('POST', `/competitions/${cup}/next-round`);
+    // the next round is drawn as soon as the last result is in
     c = await ana.ok('GET', `/competitions/${cup}`);
     const final = c.matches.find((x: any) => x.round === 2);
     expect([final.home.id, final.away.id]).toContain(m.home.id);
     const finalHome = (await ana.ok('GET', `/matches/${final.id}`)).homeTeam as Team;
     await ana.ok('POST', `/matches/${final.id}/report`, { report: report({ home: { players: { [finalHome.players.find((p) => p.status === 'active' && !p.missNextGame)!.id]: { td: 1 } } } }), applyNow: true });
-    const done = await ana.ok('POST', `/competitions/${cup}/next-round`);
+    const done = await ana.ok('GET', `/competitions/${cup}`);
     expect(done.champion).toBe(final.home.id);
-    expect((await ana.ok('GET', `/competitions/${cup}`)).status).toBe('finished');
+    expect(done.status).toBe('finished');
+    expect((await ana.ok('POST', `/competitions/${cup}/next-round`)).champion).toBe(final.home.id);
   });
 
   it('lets open competitions add games between members at any time', async () => {

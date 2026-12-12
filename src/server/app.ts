@@ -11,8 +11,15 @@ import {
 import { applyMatch, finalScore, sppFor, teamAwards, validateReport, type MatchReport } from '../shared/postgame.ts';
 import { DEFAULT_RULESET, PRESETS, PRESET_IDS, sanitizeRuleset, type PresetId, type Ruleset, type RulesetData } from '../shared/ruleset.ts';
 import {
-  DEFAULT_SETTINGS, knockoutFirstRound, teamsPerCoachLimit, cleanSettings, roundRobin, standings, type CompetitionFormat, type CompetitionSettings, type ResultRow,
+  DEFAULT_SETTINGS, teamsPerCoachLimit, cleanSettings, standings, type CompetitionFormat, type CompetitionSettings, type ResultRow,
 } from '../shared/competition.ts';
+import {
+  cleanStages, formatOf, isElimination, isFreePlay, legacyStages, stageName, usesGroups, validateStages, type StageConfig,
+} from '../shared/stages.ts';
+import {
+  emptyMemo, knockoutRule, ladderOrder, makeGroups, qualifiers, seedTeams, stageProgress,
+  type StageMatch, type StageMemo, type StageProgress,
+} from '../shared/progress.ts';
 import { getRoster } from '../shared/rules.ts';
 import { GameNightError, applyGameNight, budgets, parseGameNight, type GameNightAction } from '../shared/gamenight.ts';
 import { BoardError, applyBoardAction, expireTurn, newBoard, normalizeBoard, pitchTally, type BoardAction, type BoardState, type Side } from '../shared/board.ts';
@@ -44,8 +51,11 @@ interface RulesetRow { id: number; name: string; data: string; archived: number;
 interface MatchRow {
   id: number; competition_id: number | null; round: number | null; home_team_id: number; away_team_id: number; status: string;
   report: string | null; outcome: string | null; gamenight?: string | null; submitted_by: number | null; confirmed_by: number | null; played_at: string | null; created_at: string;
+  stage: number | null; grp: number; tie: string | null; game: number; decided_at: string | null;
 }
-interface CompRow { id: number; name: string; format: CompetitionFormat; status: string; settings: string; ruleset_id: number | null; created_by: number; created_at: string }
+interface CompRow { id: number; name: string; format: CompetitionFormat; status: string; settings: string; state: string | null; ruleset_id: number | null; created_by: number; created_at: string }
+/** Where a competition is: the stage being played, each started stage's teams and draws, and teams that withdrew. */
+interface CompState { stage: number; stages: { firstRound: number; groups: number[][]; memo: StageMemo }[]; withdrawn: number[] }
 
 const HEX = /^#[0-9a-fA-F]{6}$/;
 const cleanColors = (c: unknown): Team['colors'] => {
@@ -132,29 +142,154 @@ export function createApp(db: DB, opts: AppOptions = {}) {
       home: home ? { id: home.id, name: home.name, coachId: home.coach_id, coachName: home.coach_name, rosterId: home.roster_id, colors: parseTeam(home).colors ?? null, image: teamImageUrl(home) } : null,
       away: away ? { id: away.id, name: away.name, coachId: away.coach_id, coachName: away.coach_name, rosterId: away.roster_id, colors: parseTeam(away).colors ?? null, image: teamImageUrl(away) } : null,
       score: outcome ? outcome.score : null, cas: outcome ? outcome.cas : null, winnerId: outcome ? outcome.winner : null, playedAt: m.played_at, submittedBy: m.submitted_by,
+      stage: m.stage ?? null, grp: m.grp ?? 0, tie: m.tie ?? null, game: m.game ?? 1,
+      walkover: !!outcome?.walkover, bothLose: !!outcome?.bothLose,
     };
   };
   const compResults = (compId: number): ResultRow[] =>
-    (db.prepare(`SELECT * FROM matches WHERE competition_id = ? AND status = 'confirmed'`).all(compId) as unknown as MatchRow[]).map((m) => {
+    (db.prepare(`SELECT * FROM matches WHERE competition_id = ? AND status IN ('confirmed','forfeit')`).all(compId) as unknown as MatchRow[]).map((m) => {
       const o = JSON.parse(m.outcome!);
-      return { home: m.home_team_id, away: m.away_team_id, homeScore: o.score[0], awayScore: o.score[1], homeCas: o.cas[0], awayCas: o.cas[1], concededBy: o.concededBy ?? null };
+      return {
+        home: m.home_team_id, away: m.away_team_id, homeScore: o.score[0], awayScore: o.score[1], homeCas: o.cas[0], awayCas: o.cas[1],
+        concededBy: o.concededBy ?? null, walkover: !!o.walkover, bothLose: !!o.bothLose,
+      };
     });
 
-  /** Who won a competition (team id): the knockout final's winner, or the top of the league table. */
+  // ---------- competition stages ----------
+  const compState = (c: CompRow): CompState => {
+    const v = c.state ? JSON.parse(c.state) as Partial<CompState> : {};
+    return { stage: v.stage ?? -1, stages: v.stages ?? [], withdrawn: v.withdrawn ?? [] };
+  };
+  const saveState = (id: number, st: CompState) => db.prepare('UPDATE competitions SET state = ? WHERE id = ?').run(JSON.stringify(st), id);
+  const compTeamIds = (compId: number) =>
+    (db.prepare('SELECT team_id FROM competition_teams WHERE competition_id = ? ORDER BY joined_at, team_id').all(compId) as { team_id: number }[]).map((r) => r.team_id);
+  const toStageMatch = (m: MatchRow, firstRound: number): StageMatch => {
+    const o = m.outcome ? JSON.parse(m.outcome) : null;
+    return {
+      id: m.id, round: m.round == null ? null : m.round - firstRound + 1, grp: m.grp ?? 0, tie: m.tie ?? '', game: m.game ?? 1,
+      home: m.home_team_id, away: m.away_team_id, status: m.status as StageMatch['status'], decidedAt: m.decided_at ?? m.played_at,
+      result: o ? {
+        homeScore: o.score[0], awayScore: o.score[1], homeCas: o.cas[0], awayCas: o.cas[1], winner: o.winner ?? null,
+        concededBy: o.concededBy ?? null, decider: o.decider ?? null, walkover: !!o.walkover, bothLose: !!o.bothLose,
+      } : null,
+    };
+  };
+  const stageRows = (compId: number, i: number) =>
+    db.prepare('SELECT * FROM matches WHERE competition_id = ? AND stage = ? ORDER BY id').all(compId, i) as unknown as MatchRow[];
+  /** Where stage i of a competition stands (it must have started). */
+  const progressOf = (c: CompRow, settings: CompetitionSettings, st: CompState, i: number): StageProgress => {
+    const s = st.stages[i];
+    const cfg = settings.stages[i];
+    const adjust: Record<number, number> = {};
+    for (const a of settings.adjustments) if (a.stage === i) adjust[a.teamId] = (adjust[a.teamId] ?? 0) + a.points;
+    const coachOf: Record<number, number> = {};
+    for (const id of s.groups.flat()) { const row = getTeamRow(id); if (row) coachOf[id] = row.coach_id; }
+    return stageProgress({
+      cfg, groups: s.groups, memo: s.memo, withdrawn: st.withdrawn, coachOf,
+      matches: stageRows(c.id, i).map((m) => toStageMatch(m, s.firstRound)),
+      scoring: { points: settings.points, bonus: settings.bonus, tiebreakers: settings.tiebreakers, bonusInPoints: settings.bonusInPoints, adjust },
+    });
+  };
+  /**
+   * Puts stage i's teams in place: everyone who signed up for the first stage, the qualifiers of
+   * the stage before for the others, seeded and split into groups. Returns an error, or null.
+   */
+  const startStage = (c: CompRow, i: number, st: CompState, signupOrder = false): string | null => {
+    const settings = compSettings(c.settings);
+    const cfg = settings.stages[i];
+    const out = new Set(st.withdrawn);
+    let ids: number[];
+    if (i === 0) ids = compTeamIds(c.id).filter((t) => !out.has(t));
+    else ids = qualifiers(progressOf(c, settings, st, i - 1).groups, cfg.qualifyPerGroup, cfg.qualifyExtra, st.withdrawn);
+    const label = stageName(cfg, i);
+    if (ids.length < 2 && !isFreePlay(cfg.type)) return i === 0 ? 'Need at least 2 teams.' : `${label} needs at least 2 teams.`;
+    if (cfg.type === 'page' && ids.length !== 4) return `${label}: a Page playoff needs exactly 4 teams (there are ${ids.length}).`;
+    if (cfg.type === 'stepladder' && ids.length < 3) return `${label}: a stepladder needs at least 3 teams.`;
+    const mode = signupOrder || (i === 0 && cfg.seeding === 'rank') ? 'signup' : cfg.seeding;
+    const tv: Record<number, number> = {};
+    if (mode === 'tv') for (const id of ids) { const row = getTeamRow(id); if (row) tv[id] = teamValue(parseTeam(row), rulesFor(row)).tv; }
+    const seeded = seedTeams(ids, mode, { tv });
+    const groups = usesGroups(cfg.type) && cfg.groups > 1 ? makeGroups(seeded, cfg.groups, cfg.groupFill) : [seeded];
+    if (groups.some((g) => g.length < 2) && !isFreePlay(cfg.type)) return `${label}: ${ids.length} teams cannot fill ${cfg.groups} groups with at least 2 each.`;
+    const last = (db.prepare('SELECT MAX(round) AS r FROM matches WHERE competition_id = ?').get(c.id) as { r: number | null }).r ?? 0;
+    st.stages[i] = { firstRound: last + 1, groups, memo: emptyMemo() };
+    st.stage = i;
+    saveState(c.id, st);
+    return null;
+  };
+  const finishComp = (compId: number) => {
+    db.prepare(`UPDATE competitions SET status = 'finished', finished_at = datetime('now') WHERE id = ?`).run(compId);
+    db.prepare(`UPDATE matches SET status = 'void' WHERE competition_id = ? AND status = 'scheduled'`).run(compId);
+  };
+  /**
+   * Moves a competition on after a result: creates the games its current stage needs next, then,
+   * once an elimination stage is decided, starts the next stage or finishes the competition. A
+   * stage played to a table waits for the commissioner (there may be points to adjust first).
+   */
+  const advance = (compId: number) => {
+    const made: { ids: number[]; heading: string }[] = [];
+    let finished = false;
+    tx(() => {
+      for (let guard = 0; guard < 2 * 6 + 2; guard++) {
+        const c = getComp(compId);
+        if (!c || c.status !== 'active') return;
+        const settings = compSettings(c.settings);
+        const st = compState(c);
+        const i = st.stage;
+        if (i < 0 || !st.stages[i]) return;
+        const cfg = settings.stages[i];
+        const p = progressOf(c, settings, st, i);
+        st.stages[i].memo = p.memo;
+        saveState(c.id, st);
+        if (p.create.length) {
+          const first = !(db.prepare('SELECT 1 AS x FROM matches WHERE competition_id = ? AND stage = ? LIMIT 1').get(c.id, i));
+          const ins = db.prepare('INSERT INTO matches (competition_id, round, home_team_id, away_team_id, stage, grp, tie, game) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+          const ids = p.create.map((f) => Number(ins.run(c.id, f.round == null ? null : st.stages[i].firstRound + f.round - 1, f.home, f.away, i, f.grp, f.tie, f.game).lastInsertRowid));
+          const rounds = [...new Set(p.create.map((f) => f.round))];
+          const heading = first ? (i === 0 ? 'The fixtures are out' : `${stageName(cfg, i)}: the fixtures are out`)
+            : rounds.length === 1 && rounds[0] != null ? `Round ${st.stages[i].firstRound + rounds[0] - 1} is drawn` : 'New fixtures';
+          made.push({ ids, heading });
+          return;
+        }
+        if (!p.complete || !isElimination(cfg.type)) return;
+        if (i === settings.stages.length - 1) { finishComp(c.id); finished = true; return; }
+        if (startStage(c, i + 1, st)) return; // the commissioner sees why on the competition page
+      }
+    });
+    for (const m of made) quietly(() => notify.fixtures(compId, m.ids, m.heading));
+    if (finished) quietly(() => notify.competitionFinished(compId, championOf(compId)));
+  };
+  /** The knockout rule for a match (null outside elimination stages). */
+  const ruleOf = (m: MatchRow) => {
+    if (!m.competition_id || m.stage == null) return null;
+    const c = getComp(m.competition_id);
+    if (!c) return null;
+    const st = compState(c);
+    const s = st.stages[m.stage];
+    const cfg = compSettings(c.settings).stages[m.stage];
+    if (!s || !cfg) return null;
+    const ms = stageRows(c.id, m.stage).map((r) => toStageMatch(r, s.firstRound));
+    const me = ms.find((x) => x.id === m.id)!;
+    return knockoutRule(cfg, s.memo, me, ms.filter((x) => x.grp === me.grp && x.tie === me.tie));
+  };
+
+  /**
+   * Who won a competition (team id): the winner of its last stage once that is decided, or for a
+   * last stage played to a table, whoever tops it.
+   */
   const championIdOf = (compId: number): number | null => {
     const c = getComp(compId);
     if (!c) return null;
-    if (c.format === 'knockout') {
-      const fin = db.prepare(`SELECT outcome FROM matches WHERE competition_id = ? AND status = 'confirmed' ORDER BY round DESC, id DESC LIMIT 1`).get(compId) as { outcome: string } | undefined;
-      const open = (db.prepare(`SELECT COUNT(*) AS n FROM matches WHERE competition_id = ? AND status IN ('scheduled','submitted')`).get(compId) as { n: number }).n;
-      const rounds = db.prepare(`SELECT round, COUNT(*) AS n FROM matches WHERE competition_id = ? AND status = 'confirmed' GROUP BY round ORDER BY round DESC LIMIT 1`).get(compId) as { round: number; n: number } | undefined;
-      if (!fin || open || rounds?.n !== 1) return null;
-      return (JSON.parse(fin.outcome).winner as number | null) ?? null;
-    }
-    const ids = (db.prepare('SELECT team_id FROM competition_teams WHERE competition_id = ?').all(compId) as { team_id: number }[]).map((r) => r.team_id);
-    const results = compResults(compId);
-    if (!results.length) return null;
-    return standings(ids, results, compSettings(c.settings).points)[0]?.teamId ?? null;
+    const settings = compSettings(c.settings);
+    const st = compState(c);
+    const last = settings.stages.length - 1;
+    if (st.stage !== last || !st.stages[last]) return null;
+    const p = progressOf(c, settings, st, last);
+    if (p.groups.length !== 1) return null;
+    const g = p.groups[0];
+    if (isElimination(settings.stages[last].type)) return p.complete ? g.champion : null;
+    const played = stageRows(c.id, last).some((m) => m.status === 'confirmed' || m.status === 'forfeit');
+    return played ? g.ranking[0] ?? null : null;
   };
   const championOf = (compId: number): string | null => { const id = championIdOf(compId); return id ? getTeamRow(id)?.name ?? null : null; };
 
@@ -614,14 +749,22 @@ export function createApp(db: DB, opts: AppOptions = {}) {
 
   api.post('/competitions', requireAdmin, wrap((req, res) => {
     const name = String(req.body.name ?? '').trim();
-    const format = req.body.format as CompetitionFormat;
     if (!name) return res.status(400).json({ error: 'Name required.' });
-    if (!['league', 'knockout', 'open'].includes(format)) return res.status(400).json({ error: 'Unknown format.' });
+    const raw = { ...(req.body.settings ?? {}) };
+    if (req.body.stages) raw.stages = req.body.stages;
+    if (!cleanStages(raw.stages)) {
+      const format = req.body.format as string;
+      if (!['league', 'knockout', 'open'].includes(format)) return res.status(400).json({ error: 'Unknown format.' });
+      raw.stages = legacyStages(format, raw.rounds === 2 ? 2 : 1);
+    }
     const rules = getRuleset(Number(req.body.rulesetId));
     if (!rules) return res.status(400).json({ error: 'Choose the ruleset for this competition.' });
     if (rules.archived) return res.status(400).json({ error: `"${rules.name}" is archived.` });
-    const settings = compSettings(req.body.settings);
-    const r = db.prepare('INSERT INTO competitions (name, format, settings, created_by, ruleset_id) VALUES (?, ?, ?, ?, ?)').run(name, format, JSON.stringify(settings), req.coach!.id, rules.id);
+    const settings = compSettings(raw);
+    const problems = validateStages(settings.stages);
+    if (problems.length) return res.status(400).json({ error: problems[0], details: problems });
+    const r = db.prepare('INSERT INTO competitions (name, format, settings, created_by, ruleset_id, state) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(name, formatOf(settings.stages), JSON.stringify(settings), req.coach!.id, rules.id, JSON.stringify({ stage: -1, stages: [], withdrawn: [] }));
     res.json({ id: Number(r.lastInsertRowid) });
   }));
 
@@ -631,12 +774,31 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     const c = getComp(Number(req.params.id));
     if (!c) return res.status(404).json({ error: 'Competition not found.' });
     const settings = compSettings(c.settings);
+    const st = compState(c);
     const teamRows = db.prepare(`SELECT t.*, cc.name AS coach_name FROM competition_teams ct JOIN teams t ON t.id = ct.team_id JOIN coaches cc ON cc.id = t.coach_id WHERE ct.competition_id = ? ORDER BY ct.joined_at`).all(c.id) as unknown as TeamRow[];
     const teams = teamRows.map(teamSummary);
     const matches = (db.prepare('SELECT * FROM matches WHERE competition_id = ? ORDER BY round, id').all(c.id) as unknown as MatchRow[]).map(matchSummary);
-    const table = standings(teams.map((t) => t.id), compResults(c.id), settings.points);
+    const table = standings(teams.map((t) => t.id), compResults(c.id), settings.points, { bonus: settings.bonus, tiebreakers: settings.tiebreakers, bonusInPoints: settings.bonusInPoints, withdrawn: st.withdrawn });
     const rules = rulesFor(c);
-    res.json({ id: c.id, name: c.name, format: c.format, status: c.status, settings, rulesetId: c.ruleset_id, rules, teams, matches, standings: table, leaders: leaders(c.id, rules) });
+    const stages = st.stages.map((s, i) => {
+      const cfg = settings.stages[i];
+      const p = progressOf(c, settings, st, i);
+      return {
+        index: i, name: stageName(cfg, i), type: cfg.type, firstRound: s.firstRound, complete: p.complete, current: i === st.stage,
+        groups: p.groups, draws: s.memo.draws, byes: s.memo.byes, ties: s.memo.ties,
+        ladder: cfg.type === 'ladder' ? p.groups[0]?.ranking ?? [] : null,
+      };
+    });
+    const cur = stages[st.stage];
+    const nextIndex = st.stage + 1;
+    const nextStage = c.status === 'active' && nextIndex < settings.stages.length && cur
+      ? { index: nextIndex, name: stageName(settings.stages[nextIndex], nextIndex), ready: cur.complete || isFreePlay(settings.stages[st.stage].type) }
+      : null;
+    res.json({
+      id: c.id, name: c.name, format: c.format, status: c.status, settings, rulesetId: c.ruleset_id, rules, teams, matches, standings: table, leaders: leaders(c.id, rules),
+      stage: st.stage, stages, withdrawn: st.withdrawn, nextStage, champion: championIdOf(c.id),
+      validation: c.status === 'signup' ? validateStages(settings.stages, teams.length) : [],
+    });
   }));
 
   /**
@@ -663,7 +825,19 @@ export function createApp(db: DB, opts: AppOptions = {}) {
   api.put('/competitions/:id', requireAdmin, wrap((req, res) => {
     const c = getComp(Number(req.params.id));
     if (!c) return res.status(404).json({ error: 'Competition not found.' });
-    const settings = compSettings({ ...compSettings(c.settings), ...(req.body.settings ?? {}) });
+    const old = compSettings(c.settings);
+    const body = { ...(req.body.settings ?? {}) };
+    if (req.body.stages) body.stages = req.body.stages;
+    // the old form changed a league's legs through "rounds"
+    if (body.rounds && !body.stages && old.stages.length === 1 && old.stages[0].type === 'round_robin' && c.status === 'signup') {
+      body.stages = [{ ...old.stages[0], legs: body.rounds === 2 ? 2 : 1 }];
+    }
+    const settings = compSettings({ ...old, ...body });
+    if (JSON.stringify(settings.stages) !== JSON.stringify(old.stages)) {
+      if (c.status !== 'signup') return res.status(400).json({ error: 'The competition has started; its stages can no longer change.' });
+      const problems = validateStages(settings.stages);
+      if (problems.length) return res.status(400).json({ error: problems[0], details: problems });
+    }
     const name = String(req.body.name ?? c.name).trim() || c.name;
     let rulesetId = c.ruleset_id;
     if (req.body.rulesetId != null && Number(req.body.rulesetId) !== c.ruleset_id) {
@@ -673,14 +847,15 @@ export function createApp(db: DB, opts: AppOptions = {}) {
       if (!rules) return res.status(400).json({ error: 'Ruleset not found.' });
       rulesetId = rules.id;
     }
-    db.prepare('UPDATE competitions SET name = ?, settings = ?, ruleset_id = ? WHERE id = ?').run(name, JSON.stringify(settings), rulesetId, c.id);
+    db.prepare('UPDATE competitions SET name = ?, settings = ?, ruleset_id = ?, format = ? WHERE id = ?').run(name, JSON.stringify(settings), rulesetId, formatOf(settings.stages), c.id);
+    if (c.status === 'active') advance(c.id); // points adjustments can complete nothing, but keep the draw current
     res.json({ ok: true });
   }));
 
   api.delete('/competitions/:id', requireAdmin, wrap((req, res) => {
     const c = getComp(Number(req.params.id));
     if (!c) return res.status(404).json({ error: 'Competition not found.' });
-    const played = db.prepare(`SELECT COUNT(*) AS n FROM matches WHERE competition_id = ? AND status = 'confirmed'`).get(c.id) as { n: number };
+    const played = db.prepare(`SELECT COUNT(*) AS n FROM matches WHERE competition_id = ? AND status IN ('confirmed','forfeit')`).get(c.id) as { n: number };
     if (played.n > 0) return res.status(400).json({ error: 'Matches have been played; finish the competition instead.' });
     db.prepare('DELETE FROM competitions WHERE id = ?').run(c.id);
     res.json({ ok: true });
@@ -694,8 +869,11 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     if (!row) return res.status(404).json({ error: 'Team not found.' });
     if (!canEditTeam(req, row)) return res.status(403).json({ error: 'Not your team.' });
     if (row.status !== 'active') return res.status(400).json({ error: 'Only active teams can join.' });
-    if (c.status !== 'signup' && c.format !== 'open') return res.status(400).json({ error: 'Sign-ups are closed.' });
-    if (c.status === 'finished') return res.status(400).json({ error: 'Competition is finished.' });
+    const st = compState(c);
+    const freeEntry = settings.stages.length === 1 && isFreePlay(settings.stages[0].type);
+    if (c.status === 'finished' && freeEntry) return res.status(400).json({ error: 'Competition is finished.' });
+    const lateEntry = c.status === 'active' && st.stage === 0 && isFreePlay(settings.stages[0].type);
+    if (c.status !== 'signup' && !lateEntry) return res.status(400).json({ error: 'Sign-ups are closed.' });
     const current = db.prepare('SELECT t.coach_id, t.id FROM competition_teams ct JOIN teams t ON t.id = ct.team_id WHERE ct.competition_id = ?').all(c.id) as { coach_id: number; id: number }[];
     if (current.some((t) => t.id === row.id)) return res.status(400).json({ error: 'Already joined.' });
     if (c.ruleset_id !== row.ruleset_id) {
@@ -710,6 +888,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     const v = teamValue(parseTeam(row), rulesFor(row));
     if (settings.maxTeamValue && v.tv > settings.maxTeamValue) return res.status(400).json({ error: `Team Value ${v.tv / 1000}k exceeds the cap of ${settings.maxTeamValue / 1000}k.` });
     db.prepare('INSERT INTO competition_teams (competition_id, team_id) VALUES (?, ?)').run(c.id, row.id);
+    if (lateEntry) { st.stages[0].groups[0].push(row.id); saveState(c.id, st); } // a ladder's newcomers start at the bottom
     log(row.id, req.coach!.id, 'join', `Joined competition "${c.name}".`);
     res.json({ ok: true });
   }));
@@ -720,8 +899,59 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     if (!c || !row) return res.status(404).json({ error: 'Not found.' });
     if (!canEditTeam(req, row)) return res.status(403).json({ error: 'Not your team.' });
     if (c.status !== 'signup' && !req.coach!.is_admin) return res.status(400).json({ error: 'The competition has started; ask the commissioner.' });
+    if (c.status === 'active') {
+      const err = withdraw(c, row.id, req.coach!.id);
+      if (err) return res.status(400).json({ error: err });
+      return res.json({ ok: true, withdrawn: true });
+    }
     db.prepare('DELETE FROM competition_teams WHERE competition_id = ? AND team_id = ?').run(c.id, row.id);
     db.prepare(`DELETE FROM matches WHERE competition_id = ? AND status = 'scheduled' AND (home_team_id = ? OR away_team_id = ?)`).run(c.id, row.id, row.id);
+    res.json({ ok: true });
+  }));
+
+  /** Result of a game that was not played: a walkover for `winner`, or a loss for both (winner null). */
+  const forfeitOutcome = (m: MatchRow, winner: number | null, score: number) => ({
+    score: winner == null ? [0, 0] : winner === m.home_team_id ? [score, 0] : [0, score], cas: [0, 0], winner,
+    concededBy: winner == null ? null : winner === m.home_team_id ? m.away_team_id : m.home_team_id,
+    walkover: true, bothLose: winner == null, summary: { home: [], away: [] },
+  });
+  const giveWalkover = (m: MatchRow, winner: number | null, coachId: number) => {
+    const c = getComp(m.competition_id!)!;
+    const o = forfeitOutcome(m, winner, compSettings(c.settings).walkoverScore);
+    db.prepare(`UPDATE matches SET status = 'forfeit', outcome = ?, confirmed_by = ?, played_at = datetime('now'), decided_at = datetime('now') WHERE id = ?`).run(JSON.stringify(o), coachId, m.id);
+    const home = getTeamRow(m.home_team_id)!, away = getTeamRow(m.away_team_id)!;
+    const text = winner == null ? `Match #${m.id} (${home.name} v ${away.name}) was not played: a loss for both teams.`
+      : `Match #${m.id}: walkover to ${winner === home.id ? home.name : away.name} (${o.score[0]} – ${o.score[1]}).`;
+    log(home.id, coachId, 'match', text);
+    log(away.id, coachId, 'match', text);
+  };
+
+  /** Takes a team out of a running competition: its remaining games are walkovers, and it goes no further. */
+  const withdraw = (c: CompRow, teamId: number, coachId: number): string | null => {
+    const st = compState(c);
+    if (!compTeamIds(c.id).includes(teamId)) return 'That team is not in this competition.';
+    if (st.withdrawn.includes(teamId)) return 'That team has already withdrawn.';
+    tx(() => {
+      st.withdrawn.push(teamId);
+      saveState(c.id, st);
+      const rows = db.prepare(`SELECT * FROM matches WHERE competition_id = ? AND status = 'scheduled' AND (home_team_id = ? OR away_team_id = ?)`).all(c.id, teamId, teamId) as unknown as MatchRow[];
+      for (const m of rows) {
+        const free = m.stage != null && isFreePlay(compSettings(c.settings).stages[m.stage]?.type ?? 'open');
+        if (free) db.prepare(`UPDATE matches SET status = 'void' WHERE id = ?`).run(m.id);
+        else giveWalkover(m, m.home_team_id === teamId ? m.away_team_id : m.home_team_id, coachId);
+      }
+      log(teamId, coachId, 'leave', `Withdrew from competition "${c.name}".`);
+    });
+    advance(c.id);
+    return null;
+  };
+
+  api.post('/competitions/:id/withdraw', requireAdmin, wrap((req, res) => {
+    const c = getComp(Number(req.params.id));
+    if (!c) return res.status(404).json({ error: 'Competition not found.' });
+    if (c.status !== 'active') return res.status(400).json({ error: 'Only a running competition has teams to withdraw.' });
+    const err = withdraw(c, Number(req.body.teamId), req.coach!.id);
+    if (err) return res.status(400).json({ error: err });
     res.json({ ok: true });
   }));
 
@@ -730,57 +960,62 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     if (!c) return res.status(404).json({ error: 'Competition not found.' });
     if (c.status !== 'signup') return res.status(400).json({ error: 'Already started.' });
     const settings = compSettings(c.settings);
-    let ids = (db.prepare('SELECT team_id FROM competition_teams WHERE competition_id = ? ORDER BY joined_at').all(c.id) as { team_id: number }[]).map((r) => r.team_id);
-    if (c.format !== 'open' && ids.length < 2) return res.status(400).json({ error: 'Need at least 2 teams.' });
-    if (req.body.shuffle !== false) ids = ids.map((v) => [Math.random(), v] as const).sort((a, b) => a[0] - b[0]).map((x) => x[1]);
-    tx(() => {
-      const ins = db.prepare('INSERT INTO matches (competition_id, round, home_team_id, away_team_id) VALUES (?, ?, ?, ?)');
-      if (c.format === 'league') for (const f of roundRobin(ids, settings.rounds)) ins.run(c.id, f.round, f.home, f.away);
-      if (c.format === 'knockout') for (const f of knockoutFirstRound(ids).fixtures) ins.run(c.id, 1, f.home, f.away);
-      db.prepare(`UPDATE competitions SET status = 'active' WHERE id = ?`).run(c.id);
-    });
-    const ms = (db.prepare('SELECT id FROM matches WHERE competition_id = ?').all(c.id) as { id: number }[]).map((r) => r.id);
-    quietly(() => notify.fixtures(c.id, ms, 'The fixtures are out'));
+    const n = compTeamIds(c.id).length;
+    if (n < 2 && !isFreePlay(settings.stages[0].type)) return res.status(400).json({ error: 'Need at least 2 teams.' });
+    const problems = validateStages(settings.stages, n);
+    if (problems.length) return res.status(400).json({ error: problems[0], details: problems });
+    const st: CompState = { stage: -1, stages: [], withdrawn: [] };
+    const err = startStage(c, 0, st, req.body.shuffle === false);
+    if (err) return res.status(400).json({ error: err });
+    db.prepare(`UPDATE competitions SET status = 'active' WHERE id = ?`).run(c.id);
+    advance(c.id);
     res.json({ ok: true });
   }));
 
+  /** Starts the next stage with the qualifiers of this one (stages played to a table wait for this). */
+  api.post('/competitions/:id/next-stage', requireAdmin, wrap((req, res) => {
+    const c = getComp(Number(req.params.id));
+    if (!c) return res.status(404).json({ error: 'Competition not found.' });
+    if (c.status !== 'active') return res.status(400).json({ error: 'The competition is not running.' });
+    const settings = compSettings(c.settings);
+    const st = compState(c);
+    const i = st.stage;
+    if (i + 1 >= settings.stages.length) return res.status(400).json({ error: 'This is the last stage; finish the competition instead.' });
+    const cfg = settings.stages[i];
+    const rows = stageRows(c.id, i);
+    if (rows.some((m) => m.status === 'submitted')) return res.status(400).json({ error: 'Results are waiting to be confirmed in this stage.' });
+    if (!isFreePlay(cfg.type) && !progressOf(c, settings, st, i).complete) return res.status(400).json({ error: 'Finish every game of this stage first (or give walkovers).' });
+    try {
+      tx(() => {
+        db.prepare(`UPDATE matches SET status = 'void' WHERE competition_id = ? AND stage = ? AND status = 'scheduled'`).run(c.id, i);
+        const e = startStage(c, i + 1, st);
+        if (e) throw new RuleError(e);
+      });
+    } catch (e) {
+      if (e instanceof RuleError) return res.status(400).json({ error: e.message });
+      throw e;
+    }
+    advance(c.id);
+    res.json({ ok: true });
+  }));
+
+  /** Kept for the old knockout page: rounds are now drawn as soon as the last result is in. */
   api.post('/competitions/:id/next-round', requireAdmin, wrap((req, res) => {
     const c = getComp(Number(req.params.id));
-    if (!c || c.format !== 'knockout') return res.status(400).json({ error: 'Knockout competitions only.' });
-    const all = db.prepare(`SELECT * FROM matches WHERE competition_id = ? AND status != 'void' ORDER BY round, id`).all(c.id) as unknown as MatchRow[];
-    const last = Math.max(0, ...all.map((m) => m.round ?? 0));
-    const current = all.filter((m) => m.round === last);
-    if (current.some((m) => m.status !== 'confirmed')) return res.status(400).json({ error: 'Finish all matches of this round first.' });
-    const winners: number[] = [];
-    if (last === 1) {
-      const ids = (db.prepare('SELECT team_id FROM competition_teams WHERE competition_id = ?').all(c.id) as { team_id: number }[]).map((r) => r.team_id);
-      const inRound = new Set(current.flatMap((m) => [m.home_team_id, m.away_team_id]));
-      winners.push(...ids.filter((id) => !inRound.has(id))); // byes
-    }
-    for (const m of current) {
-      const o = JSON.parse(m.outcome!);
-      const w = o.winner as number | null;
-      if (!w) return res.status(400).json({ error: `Match #${m.id} was a draw — the commissioner must set the winner (e.g. after a penalty shoot-out) before advancing.` });
-      winners.push(w);
-    }
-    if (winners.length < 2) {
-      db.prepare(`UPDATE competitions SET status = 'finished', finished_at = datetime('now') WHERE id = ?`).run(c.id);
-      quietly(() => notify.competitionFinished(c.id, winners[0] ? getTeamRow(winners[0])?.name ?? null : null));
-      return res.json({ ok: true, champion: winners[0] ?? null });
-    }
-    const ins = db.prepare('INSERT INTO matches (competition_id, round, home_team_id, away_team_id) VALUES (?, ?, ?, ?)');
-    const added: number[] = [];
-    tx(() => { for (let i = 0; i + 1 < winners.length; i += 2) added.push(Number(ins.run(c.id, last + 1, winners[i], winners[i + 1]).lastInsertRowid)); });
-    quietly(() => notify.fixtures(c.id, added, `Round ${last + 1} is drawn`));
-    res.json({ ok: true });
+    const st = c ? compState(c) : null;
+    const cfg = c && st ? compSettings(c.settings).stages[st.stage] : null;
+    if (!c || !cfg || !isElimination(cfg.type)) return res.status(400).json({ error: 'Knockout competitions only.' });
+    if (stageRows(c.id, st!.stage).some((m) => m.status === 'scheduled' || m.status === 'submitted')) return res.status(400).json({ error: 'Finish all matches of this round first.' });
+    advance(c.id);
+    res.json({ ok: true, champion: getComp(c.id)!.status === 'finished' ? championIdOf(c.id) : null });
   }));
 
   api.post('/competitions/:id/finish', requireAdmin, wrap((req, res) => {
     const c = getComp(Number(req.params.id));
     if (!c) return res.status(404).json({ error: 'Competition not found.' });
     const wasFinished = c.status === 'finished';
-    if (!wasFinished) db.prepare(`UPDATE competitions SET status = 'finished', finished_at = datetime('now') WHERE id = ?`).run(c.id);
-    db.prepare(`UPDATE matches SET status = 'void' WHERE competition_id = ? AND status = 'scheduled'`).run(c.id);
+    if (!wasFinished) finishComp(c.id);
+    else db.prepare(`UPDATE matches SET status = 'void' WHERE competition_id = ? AND status = 'scheduled'`).run(c.id);
     if (!wasFinished) quietly(() => notify.competitionFinished(c.id, championOf(c.id)));
     res.json({ ok: true });
   }));
@@ -796,16 +1031,47 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     if (home.status !== 'active' || away.status !== 'active') return res.status(400).json({ error: 'Both teams must be active.' });
     if (home.ruleset_id !== away.ruleset_id) return res.status(400).json({ error: `Both teams must use the same ruleset (${home.name}: "${rulesFor(home).name}", ${away.name}: "${rulesFor(away).name}").` });
     let compId: number | null = null;
+    let stageIndex: number | null = null;
+    let tie: string | null = null;
     if (req.body.competitionId) {
       const c = getComp(Number(req.body.competitionId));
       if (!c) return res.status(404).json({ error: 'Competition not found.' });
-      if (c.format !== 'open' || c.status === 'finished') return res.status(400).json({ error: 'Matches can only be added to open competitions that are running.' });
-      const members = new Set((db.prepare('SELECT team_id FROM competition_teams WHERE competition_id = ?').all(c.id) as { team_id: number }[]).map((r) => r.team_id));
+      const settings = compSettings(c.settings);
+      const st = compState(c);
+      const i = Math.max(0, st.stage);
+      const cfg = settings.stages[i];
+      if (!isFreePlay(cfg.type) || c.status === 'finished') return res.status(400).json({ error: 'Matches can only be added to open competitions that are running.' });
+      const members = new Set(c.status === 'signup' ? compTeamIds(c.id) : st.stages[i].groups.flat());
+      for (const t of st.withdrawn) members.delete(t);
       if (!members.has(home.id) || !members.has(away.id)) return res.status(400).json({ error: 'Both teams must be in the competition.' });
-      if (c.status === 'signup') db.prepare(`UPDATE competitions SET status = 'active' WHERE id = ?`).run(c.id);
+      if (c.status === 'signup') {
+        const err = startStage(c, 0, st);
+        if (err) return res.status(400).json({ error: err });
+        db.prepare(`UPDATE competitions SET status = 'active' WHERE id = ?`).run(c.id);
+      }
+      const rows = stageRows(c.id, i).filter((m) => m.status !== 'void');
+      const involves = (m: MatchRow, t: number) => m.home_team_id === t || m.away_team_id === t;
+      if (cfg.maxGamesPerPair && rows.filter((m) => involves(m, home.id) && involves(m, away.id)).length >= cfg.maxGamesPerPair) {
+        return res.status(400).json({ error: `These teams have already played each other ${cfg.maxGamesPerPair === 1 ? 'once' : `${cfg.maxGamesPerPair} times`}, the most this competition allows.` });
+      }
+      for (const t of [home, away]) {
+        if (cfg.maxGamesPerTeam && rows.filter((m) => involves(m, t.id)).length >= cfg.maxGamesPerTeam) return res.status(400).json({ error: `${t.name} has played its ${cfg.maxGamesPerTeam} games.` });
+      }
+      if (cfg.type === 'ladder') {
+        const fresh = getComp(c.id)!;
+        const fst = compState(fresh);
+        const order = ladderOrder({ cfg, groups: fst.stages[i].groups, withdrawn: fst.withdrawn, matches: stageRows(c.id, i).map((m) => toStageMatch(m, fst.stages[i].firstRound)) });
+        const gap = Math.abs(order.indexOf(home.id) - order.indexOf(away.id));
+        if (gap > cfg.challengeRange) return res.status(400).json({ error: `On the ladder a team may challenge at most ${cfg.challengeRange} ${cfg.challengeRange === 1 ? 'place' : 'places'} above itself.` });
+        for (const t of [home, away]) {
+          if (rows.some((m) => involves(m, t.id) && (m.status === 'scheduled' || m.status === 'submitted'))) return res.status(400).json({ error: `${t.name} already has a challenge to play.` });
+        }
+      }
       compId = c.id;
+      stageIndex = i;
+      tie = cfg.type;
     }
-    const r = db.prepare('INSERT INTO matches (competition_id, home_team_id, away_team_id) VALUES (?, ?, ?)').run(compId, home.id, away.id);
+    const r = db.prepare('INSERT INTO matches (competition_id, home_team_id, away_team_id, stage, tie) VALUES (?, ?, ?, ?, ?)').run(compId, home.id, away.id, stageIndex, tie);
     const id = Number(r.lastInsertRowid);
     quietly(() => notify.matchArranged(id, req.coach!.id));
     res.json({ id });
@@ -830,9 +1096,11 @@ export function createApp(db: DB, opts: AppOptions = {}) {
       homeValue: teamValue(parseTeam(home), rulesFor(home)), awayValue: teamValue(parseTeam(away), rulesFor(away)),
       requireConfirmation: comp ? (JSON.parse(comp.settings) as CompetitionSettings).requireConfirmation : true,
       competitionFormat: comp?.format ?? null,
+      knockout: ruleOf(m),
+      canWalkover: !!m.competition_id && req.coach!.is_admin === 1 && (m.status === 'scheduled' || m.status === 'submitted'),
       canSubmit: canEditTeam(req, home) || canEditTeam(req, away),
       canConfirm: m.status === 'submitted' && (req.coach!.is_admin === 1 || ((canEditTeam(req, home) || canEditTeam(req, away)) && m.submitted_by !== req.coach!.id)),
-      canRevert: m.status === 'confirmed' && req.coach!.is_admin === 1,
+      canRevert: (m.status === 'confirmed' || m.status === 'forfeit') && req.coach!.is_admin === 1,
       pitch: pitchRecord(m.id),
     });
   }));
@@ -857,14 +1125,20 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     delete result.home.rulesetId;
     delete result.away.rulesetId;
     const after = { home: JSON.stringify(result.home), away: JSON.stringify(result.away) };
-    const winner = result.winner === 'home' ? homeRow.id : result.winner === 'away' ? awayRow.id : (report.knockoutWinner === 'home' ? homeRow.id : report.knockoutWinner === 'away' ? awayRow.id : null);
+    const named = report.knockoutWinner === 'home' ? homeRow.id : report.knockoutWinner === 'away' ? awayRow.id : null;
+    // a level knockout game is won by the team named after extra time or a shoot-out; so is a tie level on aggregate
+    const rule = ruleOf(m);
+    const level = result.score[0] === result.score[1];
+    const aggLevel = !!rule?.aggregateBefore && rule.aggregateBefore[0] + result.score[0] === rule.aggregateBefore[1] + result.score[1];
+    const decider = (rule?.winnerOnDraw && level) || aggLevel ? named : null;
+    const winner = result.winner === 'home' ? homeRow.id : result.winner === 'away' ? awayRow.id : rule?.winnerOnDraw || (!m.competition_id || m.stage == null) ? named : null;
     const outcome = {
-      score: result.score, cas: result.cas, winner, concededBy: report.conceded === 'home' ? homeRow.id : report.conceded === 'away' ? awayRow.id : null,
+      score: result.score, cas: result.cas, winner, decider, concededBy: report.conceded === 'home' ? homeRow.id : report.conceded === 'away' ? awayRow.id : null,
       summary: { home: result.homeLog, away: result.awayLog }, before, after,
     };
     db.prepare(`UPDATE teams SET data = ?, updated_at = datetime('now') WHERE id = ?`).run(after.home, homeRow.id);
     db.prepare(`UPDATE teams SET data = ?, updated_at = datetime('now') WHERE id = ?`).run(after.away, awayRow.id);
-    db.prepare(`UPDATE matches SET status = 'confirmed', outcome = ?, confirmed_by = ?, played_at = COALESCE(played_at, datetime('now')) WHERE id = ?`).run(JSON.stringify(outcome), coachId, m.id);
+    db.prepare(`UPDATE matches SET status = 'confirmed', outcome = ?, confirmed_by = ?, played_at = COALESCE(played_at, datetime('now')), decided_at = datetime('now') WHERE id = ?`).run(JSON.stringify(outcome), coachId, m.id);
     const line = `${homeRow.name} ${result.score[0]} – ${result.score[1]} ${awayRow.name}`;
     log(homeRow.id, coachId, 'match', `Match #${m.id}: ${line}. ${result.homeLog.join(' ')}`);
     log(awayRow.id, coachId, 'match', `Match #${m.id}: ${line}. ${result.awayLog.join(' ')}`);
@@ -902,6 +1176,15 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     const report = req.body.report as MatchReport;
     const errors = validateReport(parseTeam(homeRow), parseTeam(awayRow), report, matchRules(m));
     if (errors.length) return res.status(400).json({ error: 'The match report has problems.', details: errors });
+    const rule = ruleOf(m);
+    if (rule) {
+      const sc = finalScore(report);
+      const named = report.knockoutWinner === 'home' || report.knockoutWinner === 'away';
+      if (rule.winnerOnDraw && sc[0] === sc[1] && !named) return res.status(400).json({ error: 'A knockout game cannot end level: name the team that won it (extra time or a shoot-out).' });
+      if (rule.aggregateBefore && rule.aggregateBefore[0] + sc[0] === rule.aggregateBefore[1] + sc[1] && !named) {
+        return res.status(400).json({ error: `The tie is level on aggregate (${rule.aggregateBefore[0] + sc[0]} – ${rule.aggregateBefore[1] + sc[1]}): name the team that won it (extra time or a shoot-out).` });
+      }
+    }
     const comp = m.competition_id ? getComp(m.competition_id) : null;
     const needConfirm = comp ? (JSON.parse(comp.settings) as CompetitionSettings).requireConfirmation : true;
     const bothMine = homeRow.coach_id === req.coach!.id && awayRow.coach_id === req.coach!.id;
@@ -916,6 +1199,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
       if (status === 'confirmed') notify.resultConfirmed(m.id, req.coach!.id);
       else notify.resultSubmitted(m.id, req.coach!.id, finalScore(report));
     });
+    if (status === 'confirmed' && m.competition_id) advance(m.competition_id);
     res.json({ ok: true, status });
   }));
 
@@ -931,6 +1215,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     if (errors.length) return res.status(400).json({ error: 'The report no longer matches the rosters.', details: errors });
     tx(() => applyConfirmed(m, report, req.coach!.id));
     quietly(() => notify.resultConfirmed(m.id, req.coach!.id));
+    if (m.competition_id) advance(m.competition_id);
     res.json({ ok: true });
   }));
 
@@ -945,8 +1230,48 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     res.json({ ok: true });
   }));
 
+  /**
+   * Before a competition result is undone: refuses if a later stage has started or later games of
+   * a drawn stage have results, and otherwise removes the games that were drawn from it.
+   */
+  const unwindFor = (m: MatchRow): string | null => {
+    if (!m.competition_id || m.stage == null) return null;
+    const c = getComp(m.competition_id)!;
+    const settings = compSettings(c.settings);
+    const st = compState(c);
+    if (st.stage > m.stage) return 'A later stage has already started from these results.';
+    const cfg = settings.stages[m.stage];
+    const s = st.stages[m.stage];
+    if (!cfg || !s || cfg.type === 'round_robin' || isFreePlay(cfg.type)) return null;
+    const after = stageRows(c.id, m.stage).filter((x) => x.id !== m.id && x.status !== 'void' && x.grp === m.grp
+      && ((x.round ?? 0) > (m.round ?? 0) || (x.tie === m.tie && x.game > m.game)));
+    if (after.some((x) => x.status !== 'scheduled')) return 'Later games were drawn from this result and have been played; undo those first.';
+    const local = (m.round ?? s.firstRound) - s.firstRound + 1;
+    for (const x of after) db.prepare('DELETE FROM matches WHERE id = ?').run(x.id);
+    const memo = s.memo;
+    let redrawn = false;
+    for (const k of Object.keys(memo.draws)) {
+      const [g, r] = k.split(':');
+      if (Number(g) === m.grp && /^\d+$/.test(r) && Number(r) > local) { delete memo.draws[k]; redrawn = true; }
+    }
+    if (redrawn) delete memo.draws[`${m.grp}:3rd`];
+    const gf = memo.draws[`${m.grp}:gf`];
+    if (gf) memo.draws[`${m.grp}:gf`] = gf.filter((r) => r != null && r <= local);
+    memo.byes = memo.byes.filter((b) => b.round <= local);
+    const left = new Set(stageRows(c.id, m.stage).map((x) => `${x.grp}:${x.tie}`));
+    for (const k of Object.keys(memo.ties)) if (!left.has(k)) delete memo.ties[k];
+    saveState(c.id, st);
+    return null;
+  };
+
   api.post('/matches/:id/revert', requireAdmin, wrap((req, res) => {
     const m = getMatch(Number(req.params.id));
+    if (m?.status === 'forfeit') {
+      const err = tx(() => { const e = unwindFor(m); if (!e) db.prepare(`UPDATE matches SET status = 'scheduled', outcome = NULL, confirmed_by = NULL, played_at = NULL, decided_at = NULL WHERE id = ?`).run(m.id); return e; });
+      if (err) return res.status(409).json({ error: err });
+      for (const t of [m.home_team_id, m.away_team_id]) log(t, req.coach!.id, 'revert', `Walkover in match #${m.id} undone by the commissioner.`);
+      return res.json({ ok: true });
+    }
     if (!m || m.status !== 'confirmed') return res.status(400).json({ error: 'Only confirmed matches can be reverted.' });
     const o = JSON.parse(m.outcome!);
     const homeRow = getTeamRow(m.home_team_id)!;
@@ -954,27 +1279,55 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     if (homeRow.data !== o.after.home || awayRow.data !== o.after.away) {
       return res.status(409).json({ error: 'One of the teams has changed since this result was applied (advancements, hires or later matches). Undo those first, or adjust the team manually.' });
     }
-    tx(() => {
+    const err = tx(() => {
+      const e = unwindFor(m);
+      if (e) return e;
       db.prepare('UPDATE teams SET data = ? WHERE id = ?').run(o.before.home, homeRow.id);
       db.prepare('UPDATE teams SET data = ? WHERE id = ?').run(o.before.away, awayRow.id);
-      db.prepare(`UPDATE matches SET status = 'submitted', outcome = NULL, confirmed_by = NULL WHERE id = ?`).run(m.id);
+      db.prepare(`UPDATE matches SET status = 'submitted', outcome = NULL, confirmed_by = NULL, decided_at = NULL WHERE id = ?`).run(m.id);
       log(homeRow.id, req.coach!.id, 'revert', `Result of match #${m.id} reverted by the commissioner.`);
       log(awayRow.id, req.coach!.id, 'revert', `Result of match #${m.id} reverted by the commissioner.`);
+      return null;
     });
+    if (err) return res.status(409).json({ error: err });
     quietly(() => notify.resultReverted(m.id, req.coach!.id));
+    res.json({ ok: true });
+  }));
+
+  /** A game that will not be played: a walkover for one team, or (with no winner) a loss for both. */
+  api.post('/matches/:id/walkover', requireAdmin, wrap((req, res) => {
+    const m = getMatch(Number(req.params.id));
+    if (!m) return res.status(404).json({ error: 'Match not found.' });
+    if (!m.competition_id || m.stage == null) return res.status(400).json({ error: 'Walkovers are for competition games; just remove a friendly.' });
+    if (m.status !== 'scheduled' && m.status !== 'submitted') return res.status(400).json({ error: `Match is ${m.status}.` });
+    const winner = req.body.winner == null ? null : Number(req.body.winner);
+    if (winner != null && winner !== m.home_team_id && winner !== m.away_team_id) return res.status(400).json({ error: 'The winner must be one of the two teams.' });
+    const c = getComp(m.competition_id)!;
+    const cfg = compSettings(c.settings).stages[m.stage];
+    if (winner == null && cfg && isElimination(cfg.type)) return res.status(400).json({ error: 'A knockout game needs a winner: give the walkover to one team, or withdraw a team.' });
+    tx(() => giveWalkover(m, winner, req.coach!.id));
+    advance(c.id);
     res.json({ ok: true });
   }));
 
   api.delete('/matches/:id', wrap((req, res) => {
     const m = getMatch(Number(req.params.id));
     if (!m) return res.status(404).json({ error: 'Match not found.' });
-    if (m.status === 'confirmed') return res.status(400).json({ error: 'Revert the result first.' });
+    if (m.status === 'confirmed' || m.status === 'forfeit') return res.status(400).json({ error: 'Revert the result first.' });
     const homeRow = getTeamRow(m.home_team_id)!;
     const awayRow = getTeamRow(m.away_team_id)!;
     const mine = canEditTeam(req, homeRow) || canEditTeam(req, awayRow);
     if (!req.coach!.is_admin && !(mine && !m.competition_id)) return res.status(403).json({ error: 'Only the commissioner can remove competition fixtures.' });
+    if (m.competition_id && m.stage != null) {
+      const c = getComp(m.competition_id)!;
+      const cfg = compSettings(c.settings).stages[m.stage];
+      if (cfg && (isElimination(cfg.type) || cfg.type === 'swiss') && m.status !== 'void') {
+        return res.status(400).json({ error: 'The draw depends on every game of this stage: give a walkover instead.' });
+      }
+    }
     if (m.competition_id && m.round != null) db.prepare(`UPDATE matches SET status = 'void' WHERE id = ?`).run(m.id);
     else db.prepare('DELETE FROM matches WHERE id = ?').run(m.id);
+    if (m.competition_id) advance(m.competition_id);
     res.json({ ok: true });
   }));
 

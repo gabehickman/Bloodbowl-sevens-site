@@ -219,7 +219,6 @@ export async function seedDemo(base: string, log: (s: string) => void = () => {}
   for (const id of Object.values(cup)) await teamCoach.get(id)!.ok('POST', `/competitions/${c}/join`, { teamId: id });
   await morgan.ok('POST', `/competitions/${c}/start`);
   for (const m of await compMatches(c)) await play(m, { noDraw: true });
-  await morgan.ok('POST', `/competitions/${c}/next-round`);
   competitions.push({ id: c, name: 'Official Sevens Cup', state: 'semi-finals played, final to play; every team has a Sevens advancement to spend' });
   log('Official Sevens Cup: semi-finals played');
 

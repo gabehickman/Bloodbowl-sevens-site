@@ -226,9 +226,10 @@ describe('emails through a season', () => {
     const [m] = (await ana.ok('GET', `/competitions/${cup}`)).matches;
     const anaPlayer = (await ana.team(team.Ana)).team.players[0].id;
     await ana.ok('POST', `/matches/${m.id}/report`, { report: report({ home: { players: { [anaPlayer]: { td: 1 } } } }) });
-    expect((await inbox('Bob')).at(-1)!.subject).toMatch(/^Result confirmed: Ana Orcs 1–0 Bob Orcs/);
-    await ana.ok('POST', `/competitions/${cup}/next-round`);
-    expect((await inbox('Bob')).at(-1)!.subject).toBe('Cup is over: Ana Orcs are the champions');
+    // the final's result finishes the cup straight away
+    const mail = await inbox('Bob');
+    expect(mail.at(-2)!.subject).toMatch(/^Result confirmed: Ana Orcs 1–0 Bob Orcs/);
+    expect(mail.at(-1)!.subject).toBe('Cup is over: Ana Orcs are the champions');
   });
 
   it('emails the commissioner a copy of the league once a week', async () => {

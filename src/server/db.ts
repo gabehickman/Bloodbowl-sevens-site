@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PRESETS, PRESET_IDS, type PresetId, type RulesetData } from '../shared/ruleset.ts';
+import { legacyStages } from '../shared/stages.ts';
 
 const DB_PATH = process.env.DB_PATH ?? path.resolve('data/league.db');
 
@@ -118,6 +119,12 @@ function migrate(db: DB) {
   addColumn(db, 'coaches', 'email_prefs', 'TEXT');
   addColumn(db, 'coaches', 'discord_id', 'TEXT');
   addColumn(db, 'matches', 'gamenight', 'TEXT');
+  addColumn(db, 'competitions', 'state', 'TEXT');
+  addColumn(db, 'matches', 'stage', 'INTEGER');
+  addColumn(db, 'matches', 'grp', 'INTEGER NOT NULL DEFAULT 0');
+  addColumn(db, 'matches', 'tie', 'TEXT');
+  addColumn(db, 'matches', 'game', 'INTEGER NOT NULL DEFAULT 1');
+  addColumn(db, 'matches', 'decided_at', 'TEXT');
   db.exec(`
     CREATE TABLE IF NOT EXISTS pin_resets (
       token_hash TEXT PRIMARY KEY,
@@ -128,6 +135,56 @@ function migrate(db: DB) {
   `);
   seedRulesets(db);
   applyRulesErrata(db);
+  migrateStages(db);
+}
+
+/**
+ * Competitions from before stages existed become one-stage competitions: a league is a round
+ * robin, a knockout a single-elimination bracket paired in order (as it always was), open play
+ * an open stage. Their fixtures, byes and results carry over unchanged.
+ */
+function migrateStages(db: DB) {
+  const comps = db.prepare('SELECT id, format, status, settings FROM competitions WHERE state IS NULL').all() as { id: number; format: string; status: string; settings: string }[];
+  for (const c of comps) {
+    const settings = JSON.parse(c.settings || '{}') as Record<string, unknown>;
+    if (!Array.isArray(settings.stages) || !settings.stages.length) settings.stages = legacyStages(c.format, settings.rounds === 2 ? 2 : 1);
+    const teams = (db.prepare('SELECT team_id FROM competition_teams WHERE competition_id = ? ORDER BY joined_at, rowid').all(c.id) as { team_id: number }[]).map((r) => r.team_id);
+    const matches = db.prepare('SELECT id, round, home_team_id AS home, away_team_id AS away, status, played_at FROM matches WHERE competition_id = ? ORDER BY round, id').all(c.id) as { id: number; round: number | null; home: number; away: number; status: string; played_at: string | null }[];
+    const started = c.status !== 'signup' || matches.length > 0;
+    const draws: Record<string, (number | null)[]> = {};
+    const upd = db.prepare('UPDATE matches SET stage = 0, grp = 0, tie = ?, game = 1, decided_at = ? WHERE id = ?');
+    const byRound = new Map<number, typeof matches>();
+    for (const m of matches) byRound.set(m.round ?? 0, [...(byRound.get(m.round ?? 0) ?? []), m]);
+    for (const m of matches) {
+      let tie = c.format === 'open' ? 'open' : 'rr';
+      if (c.format === 'knockout') {
+        const list = (byRound.get(m.round ?? 0) ?? []).filter((x) => x.status !== 'void');
+        tie = `r${m.round ?? 1}-${Math.max(0, list.indexOf(m))}`;
+      }
+      upd.run(tie, m.status === 'confirmed' ? m.played_at : null, m.id);
+    }
+    if (c.format === 'knockout' && started) {
+      for (const [round, list] of byRound) {
+        const live = list.filter((x) => x.status !== 'void');
+        const slots: (number | null)[] = [];
+        if (round === 1) {
+          const playing = new Set(live.flatMap((m) => [m.home, m.away]));
+          for (const t of teams.filter((t) => !playing.has(t))) slots.push(t, null);
+        }
+        for (const m of live) slots.push(m.home, m.away);
+        // round-1 byes come first, so the matches' tie numbers shift by the number of byes
+        if (round === 1) {
+          const byes = slots.filter((x) => x === null).length;
+          live.forEach((m, i) => db.prepare('UPDATE matches SET tie = ? WHERE id = ?').run(`r1-${i + byes}`, m.id));
+        }
+        draws[`0:${round}`] = slots;
+      }
+    }
+    const state = started
+      ? { stage: 0, stages: [{ firstRound: 1, groups: [teams], memo: { byes: [], draws, ties: {} } }], withdrawn: [] }
+      : { stage: -1, stages: [], withdrawn: [] };
+    db.prepare('UPDATE competitions SET settings = ?, state = ? WHERE id = ?').run(JSON.stringify(settings), JSON.stringify(state), c.id);
+  }
 }
 
 /**

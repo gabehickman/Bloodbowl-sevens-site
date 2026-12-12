@@ -186,7 +186,6 @@ describe('competitions: editing, leaving, fixtures', () => {
     let c = await ana.ok('GET', `/competitions/${ko}`);
     expect(c.matches).toHaveLength(2);
     for (const m of c.matches) await ana.ok('POST', `/matches/${m.id}/report`, { report: report({}, { knockoutWinner: 'away' }), applyNow: true });
-    await ana.ok('POST', `/competitions/${ko}/next-round`);
     c = await ana.ok('GET', `/competitions/${ko}`);
     const final = c.matches.find((m: any) => m.round === 2);
     expect([final.home.id, final.away.id].sort()).toEqual(c.matches.filter((m: any) => m.round === 1).map((m: any) => m.away.id).sort());
