@@ -565,8 +565,8 @@ function PostGameSide({ s, team, report, setSide, rules, result }: {
             onChange={(e) => setSide({ ...side, inducementSpend: e.target.value === '' ? undefined : Math.max(0, Math.round(+e.target.value)) * 1000 })} />
         </label>
         <label className="row" style={{ margin: 0 }}>Override winnings (k)
-          <input className="num" type="number" min={0} value={side.winningsOverride != null ? side.winningsOverride / 1000 : ''} placeholder="auto"
-            onChange={(e) => setSide({ ...side, winningsOverride: e.target.value === '' ? null : +e.target.value * 1000 })} />
+          <input className="num" type="number" min={0} max={500} value={side.winningsOverride != null ? side.winningsOverride / 1000 : ''} placeholder="auto"
+            onChange={(e) => setSide({ ...side, winningsOverride: e.target.value === '' ? null : Math.round(+e.target.value * 1000) })} />
         </label>
       </div>
     </div>

@@ -43,7 +43,10 @@ function parseCookies(header: string | undefined): Record<string, string> {
   const out: Record<string, string> = {};
   for (const part of (header ?? '').split(';')) {
     const i = part.indexOf('=');
-    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+    if (i <= 0) continue;
+    const raw = part.slice(i + 1).trim();
+    // a malformed cookie from some other site on the same host must not break every request
+    try { out[part.slice(0, i).trim()] = decodeURIComponent(raw); } catch { out[part.slice(0, i).trim()] = raw; }
   }
   return out;
 }
@@ -85,22 +88,51 @@ export function requireAdmin(req: Request, res: Response, next: NextFunction) {
   next();
 }
 
-/** Simple brute-force protection for 4-digit PINs: lock a name after repeated failures. */
-const failures = new Map<string, { count: number; until: number }>();
-export function loginLocked(name: string): number {
-  const f = failures.get(name.toLowerCase());
-  if (f && f.until > Date.now()) return Math.ceil((f.until - Date.now()) / 1000);
+/**
+ * Brute-force protection for short PINs. Wrong PINs are counted per name *and* address, so a
+ * stranger cannot lock a coach out from elsewhere, and per address across all names, so one
+ * address cannot work through every coach. Counters expire, and only names of real coaches are
+ * counted, so the maps stay small.
+ */
+const failures = new Map<string, { count: number; until: number; last: number }>();
+const byAddress = new Map<string, { count: number; since: number }>();
+const ADDRESS_WINDOW = 15 * 60_000;
+const ADDRESS_LIMIT = 20;
+const FORGET_AFTER = 24 * 3600_000;
+const keyOf = (name: string, ip: string) => `${name.toLowerCase()}\n${ip}`;
+function sweep(now: number) {
+  if (failures.size + byAddress.size < 1000) return;
+  for (const [k, f] of failures) if (now - f.last > FORGET_AFTER) failures.delete(k);
+  for (const [k, a] of byAddress) if (now - a.since > ADDRESS_WINDOW) byAddress.delete(k);
+}
+/** Seconds until this name may try again from this address (0 = now). */
+export function loginLocked(name: string, ip = ''): number {
+  const now = Date.now();
+  const a = byAddress.get(ip);
+  if (a && now - a.since < ADDRESS_WINDOW && a.count >= ADDRESS_LIMIT) return Math.ceil((a.since + ADDRESS_WINDOW - now) / 1000);
+  const f = failures.get(keyOf(name, ip));
+  if (f && f.until > now) return Math.ceil((f.until - now) / 1000);
   return 0;
 }
-export function recordFailure(name: string) {
-  const key = name.toLowerCase();
-  const f = failures.get(key) ?? { count: 0, until: 0 };
+/** Counts a wrong PIN. `known` is false for a name no coach has: it counts against the address only. */
+export function recordFailure(name: string, ip = '', known = true) {
+  const now = Date.now();
+  sweep(now);
+  const a = byAddress.get(ip);
+  if (!a || now - a.since >= ADDRESS_WINDOW) byAddress.set(ip, { count: 1, since: now });
+  else a.count++;
+  if (!known) return;
+  const key = keyOf(name, ip);
+  const f = failures.get(key) ?? { count: 0, until: 0, last: now };
+  if (now - f.last > FORGET_AFTER) { f.count = 0; f.until = 0; }
   f.count++;
-  if (f.count >= 5) {
-    f.until = Date.now() + 5 * 60_000 * Math.min(6, f.count - 4);
-  }
+  f.last = now;
+  if (f.count >= 5) f.until = now + 5 * 60_000 * Math.min(6, f.count - 4);
   failures.set(key, f);
 }
-export function clearFailures(name: string) {
-  failures.delete(name.toLowerCase());
+/** Clears a name's lock everywhere (a successful log-in, or the commissioner resetting the PIN). */
+export function clearFailures(name: string, ip?: string) {
+  if (ip != null) { failures.delete(keyOf(name, ip)); return; }
+  const prefix = `${name.toLowerCase()}\n`;
+  for (const k of failures.keys()) if (k.startsWith(prefix)) failures.delete(k);
 }

@@ -102,7 +102,8 @@ It never touches your league database: each browser step runs its own server on 
 | `SMTP_URL` | unset | Email server, e.g. `smtps://you%40gmail.com:APP-PASSWORD@smtp.gmail.com:465`. Without it the site sends no email. (Or use `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_SECURE`.) |
 | `MAIL_FROM` | the SMTP user | Sender shown on emails, e.g. `Sevens League <you@gmail.com>`. |
 | `DISCORD_WEBHOOK_URL` | unset | Optional: fixes the league's Discord channel on the server. Normally the commissioner pastes the webhook on the Commissioner page instead. |
-| `SITE_URL` | unset | The site's address, used for links in emails, e.g. `https://my-league.fly.dev`. |
+| `SITE_URL` | unset | The site's address, used for links in emails, e.g. `https://my-league.fly.dev`. Needed for "Forgot your PIN?" emails: the reset link is only ever built from this address. |
+| `TRUST_PROXY` | unset | Set to `1` when the site runs behind a hosting proxy (Fly.io, Render), so wrong-PIN limits count each visitor's own address. `fly.toml` sets it. Leave it unset when visitors reach the server directly. |
 
 **Discord (optional, instead of or as well as email):** in Discord, open the league channel's settings → **Integrations** → **Webhooks** → **New Webhook**, then **Copy Webhook URL**. Paste it under **Discord channel** on the Commissioner page and press **Send a test message**. Tick which events are posted: results (the opponent is pinged to confirm), fixtures (new rounds, friendlies, champions) and play-by reminders. Each coach can add their Discord user ID on their **Account** page to be @mentioned. The page explains how to find it (Developer Mode → right-click your name → Copy User ID). Nothing else is needed: no bot and no server settings. `SITE_URL` makes the posts link back to the site.
 

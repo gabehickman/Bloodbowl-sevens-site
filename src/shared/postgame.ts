@@ -174,6 +174,9 @@ function validateSide(team: Team, side: SideReport, label: string, rules: Rulese
   }
   if (side.mistakesLoss != null && (!Number.isFinite(side.mistakesLoss) || side.mistakesLoss < 0)) errors.push(`${label}: invalid Expensive Mistakes amount.`);
   if (side.otherCas != null && (!Number.isInteger(side.otherCas) || side.otherCas < 0)) errors.push(`${label}: invalid other casualties.`);
+  if (side.winningsOverride != null && (!Number.isInteger(side.winningsOverride) || side.winningsOverride < 0 || side.winningsOverride > MAX_WINNINGS_OVERRIDE)) {
+    errors.push(`${label}: winnings must be a whole amount from 0 to ${MAX_WINNINGS_OVERRIDE / 1000}k.`);
+  }
   if (side.hireJourneymen != null) {
     const h = side.hireJourneymen;
     if (!Array.isArray(h) || h.some((j) => !j || !Number.isInteger(j.spp) || j.spp < 0 || j.spp > 60)) errors.push(`${label}: invalid Journeymen to hire.`);
@@ -186,6 +189,9 @@ function validateSide(team: Team, side: SideReport, label: string, rules: Rulese
   }
   return errors;
 }
+
+/** The most a report may set a team's winnings to by hand (far above any game's real winnings). */
+export const MAX_WINNINGS_OVERRIDE = 500_000;
 
 export function validateReport(home: Team, away: Team, report: MatchReport, rules: Ruleset = DEFAULT_RULESET): string[] {
   if (!report || typeof report !== 'object') return ['Missing report.'];

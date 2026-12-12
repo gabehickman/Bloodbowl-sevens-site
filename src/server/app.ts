@@ -89,6 +89,8 @@ const wrap = (fn: (req: Request, res: Response) => unknown) => (req: Request, re
 export function createApp(db: DB, opts: AppOptions = {}) {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
+  // a request with no JSON body still gets an empty one, so handlers can read fields safely
+  app.use((req, _res, next) => { if (req.body == null || typeof req.body !== 'object') req.body = {}; next(); });
   app.use(sessionMiddleware(db));
   const api = express.Router();
 
@@ -388,7 +390,8 @@ export function createApp(db: DB, opts: AppOptions = {}) {
   // ---------- email ----------
   let seenOrigin: string | null = null;
   app.use((req, _res, next) => {
-    if (!opts.siteUrl && req.headers.host) seenOrigin = `${String(req.headers['x-forwarded-proto'] ?? req.protocol).split(',')[0]}://${req.headers.host}`;
+    // Only a signed-in coach's address is trusted for links: anyone can send any Host header.
+    if (!opts.siteUrl && req.coach && req.headers.host) seenOrigin = `${String(req.headers['x-forwarded-proto'] ?? req.protocol).split(',')[0]}://${req.headers.host}`;
     next();
   });
   // ---------- Discord: the league channel's webhook, saved by the commissioner (or fixed by the server) ----------
@@ -427,7 +430,8 @@ export function createApp(db: DB, opts: AppOptions = {}) {
   // Forgotten PIN: a one-hour link by email (only for coaches who added an email address).
   const lastResetMail = new Map<number, number>();
   api.post('/auth/forgot', wrap((req, res) => {
-    if (!opts.mailer) return res.status(400).json({ error: "Email isn't set up on this site. Ask the commissioner to reset your PIN." });
+    // The reset link must use the configured address: a link built from the request's Host header could point anywhere.
+    if (!opts.mailer || !opts.siteUrl) return res.status(400).json({ error: "Email isn't set up on this site. Ask the commissioner to reset your PIN." });
     const row = db.prepare('SELECT id, email FROM coaches WHERE name = ?').get(String(req.body.name ?? '').trim()) as { id: number; email: string | null } | undefined;
     const answer = { ok: true, message: 'If that coach has an email address on the site, a link to choose a new PIN is on its way. No email? Ask the commissioner.' };
     if (!row?.email) return res.json(answer);
@@ -473,17 +477,18 @@ export function createApp(db: DB, opts: AppOptions = {}) {
   }));
 
   api.post('/auth/login', wrap((req, res) => {
-    const name = String(req.body.name ?? '').trim();
-    const pin = String(req.body.pin ?? '');
-    const wait = loginLocked(name);
+    const name = String(req.body.name ?? '').trim().slice(0, 64);
+    const pin = String(req.body.pin ?? '').slice(0, 64);
+    const ip = req.ip ?? '';
+    const wait = loginLocked(name, ip);
     if (wait) return res.status(429).json({ error: `Too many wrong PINs. Try again in ${Math.ceil(wait / 60)} min.` });
     const row = db.prepare('SELECT id, name, pin_hash, is_admin FROM coaches WHERE name = ?').get(name) as
       | { id: number; name: string; pin_hash: string; is_admin: number } | undefined;
     if (!row || !verifyPin(pin, row.pin_hash)) {
-      recordFailure(name);
+      recordFailure(name, ip, !!row);
       return res.status(401).json({ error: 'Wrong name or PIN.' });
     }
-    clearFailures(name);
+    clearFailures(name, ip);
     setSessionCookie(res, createSession(db, row.id));
     res.json({ coach: { id: row.id, name: row.name, is_admin: row.is_admin } });
   }));
@@ -497,9 +502,19 @@ export function createApp(db: DB, opts: AppOptions = {}) {
   api.post('/auth/pin', requireCoach, wrap((req, res) => {
     const { oldPin, newPin } = req.body;
     const row = db.prepare('SELECT pin_hash FROM coaches WHERE id = ?').get(req.coach!.id) as { pin_hash: string };
-    if (!verifyPin(String(oldPin ?? ''), row.pin_hash)) return res.status(401).json({ error: 'Current PIN is wrong.' });
+    const ip = req.ip ?? '';
+    const wait = loginLocked(req.coach!.name, ip);
+    if (wait) return res.status(429).json({ error: `Too many wrong PINs. Try again in ${Math.ceil(wait / 60)} min.` });
+    if (!verifyPin(String(oldPin ?? '').slice(0, 64), row.pin_hash)) {
+      recordFailure(req.coach!.name, ip);
+      return res.status(401).json({ error: 'Current PIN is wrong.' });
+    }
     if (!validPin(newPin)) return res.status(400).json({ error: 'PIN must be 4–8 digits.' });
-    db.prepare('UPDATE coaches SET pin_hash = ? WHERE id = ?').run(hashPin(newPin), req.coach!.id);
+    tx(() => {
+      db.prepare('UPDATE coaches SET pin_hash = ? WHERE id = ?').run(hashPin(newPin), req.coach!.id);
+      // a new PIN signs out every other device (someone else may know the old one)
+      db.prepare('DELETE FROM sessions WHERE coach_id = ? AND token != ?').run(req.coach!.id, req.sessionToken ?? '');
+    });
     res.json({ ok: true });
   }));
 
@@ -1314,8 +1329,13 @@ export function createApp(db: DB, opts: AppOptions = {}) {
       for (const t of st.withdrawn) members.delete(t);
       if (!members.has(home.id) || !members.has(away.id)) return res.status(400).json({ error: 'Both teams must be in the competition.' });
       if (c.status === 'signup') {
-        startStage(c, 0, st); // a stage of open play or a ladder starts with any number of teams
-        db.prepare(`UPDATE competitions SET status = 'active' WHERE id = ?`).run(c.id);
+        // a stage of open play or a ladder starts with any number of teams, unless the commissioner must seed it first
+        const err = tx(() => {
+          const e = startStage(c, 0, st);
+          if (!e) db.prepare(`UPDATE competitions SET status = 'active' WHERE id = ?`).run(c.id);
+          return e;
+        });
+        if (err) return res.status(400).json({ error: `The commissioner must start this competition first (${err})` });
       }
       const rows = stageRows(c.id, i).filter((m) => m.status !== 'void');
       const involves = (m: MatchRow, t: number) => m.home_team_id === t || m.away_team_id === t;
@@ -1483,7 +1503,8 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     const comp = m.competition_id ? getComp(m.competition_id) : null;
     const needConfirm = comp ? (JSON.parse(comp.settings) as CompetitionSettings).requireConfirmation : true;
     // one coach playing both sides (no team lent): nobody else could confirm it
-    const bothMine = playerOfSide(m, 'home') === req.coach!.id && playerOfSide(m, 'away') === req.coach!.id;
+    // (judged on ownership, so lending and taking teams back can never make a result apply unconfirmed)
+    const bothMine = !Object.keys(loansOf(m)).length && homeRow.coach_id === req.coach!.id && awayRow.coach_id === req.coach!.id;
     tx(() => {
       db.prepare(`UPDATE matches SET report = ?, status = 'submitted', submitted_by = ?, played_at = datetime('now') WHERE id = ?`).run(JSON.stringify(report), req.coach!.id, m.id);
       if (!needConfirm || bothMine || req.body.applyNow === true && req.coach!.is_admin) {
@@ -1541,6 +1562,12 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     } else {
       if (current == null) return res.status(400).json({ error: `${team.name} is not lent for this match.` });
       delete loans[side];
+      // taking a team back must not leave one coach playing both sides of a game that was lent to separate them
+      const other: Side = side === 'home' ? 'away' : 'home';
+      const otherTeam = getTeamRow(other === 'home' ? m.home_team_id : m.away_team_id)!;
+      if ((loans[other] ?? otherTeam.coach_id) === team.coach_id && loans[other] != null) {
+        return res.status(400).json({ error: `${coachName(team.coach_id)} is playing the other side of this match: hand ${otherTeam.name} back first.` });
+      }
     }
     const text = to !== null
       ? `Match #${m.id}: ${team.name} is lent to ${coachName(to)} for this match.`
@@ -2004,6 +2031,8 @@ export function createApp(db: DB, opts: AppOptions = {}) {
       teams: { home: { name: teams.home.name, rosterId: teams.home.rosterId }, away: { name: teams.away.name, rosterId: teams.away.rosterId } },
       rules: { name: b.rules.name, playersOnPitch: b.rules.playersOnPitch, injuries: b.rules.injuries, from: b.rulesFrom },
     };
+    const recent = (db.prepare(`SELECT COUNT(*) AS n FROM rules_reports WHERE coach_id = ? AND created_at > datetime('now', '-1 hour')`).get(req.coach!.id) as { n: number }).n;
+    if (recent >= 10) return res.status(429).json({ error: 'That is 10 reports in the last hour. Tell the commissioner directly, or try again later.' });
     const r = db.prepare('INSERT INTO rules_reports (coach_id, coach_name, match_id, practice_id, message, snapshot) VALUES (?, ?, ?, ?, ?, ?)')
       .run(req.coach!.id, req.coach!.name, ids.match, ids.practice, message, JSON.stringify(snapshot));
     res.json({ ok: true, id: Number(r.lastInsertRowid) });

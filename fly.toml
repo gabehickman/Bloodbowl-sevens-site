@@ -10,6 +10,7 @@ primary_region = "iad"   # Ashburn, Virginia: closest to the US East Coast
   NODE_ENV = "production"
   PORT = "3000"
   DB_PATH = "/app/data/league.db"
+  TRUST_PROXY = "1"
 
 # The whole league lives in one SQLite file on this volume. Create it once with:
 #   fly volumes create league_data --region iad --size 1

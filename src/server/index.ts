@@ -19,6 +19,9 @@ const discordTransport: DiscordTransport = process.env.DISCORD_DRY_RUN === '1'
   ? async (_url, body) => { console.log(`Discord (dry run): ${JSON.stringify(body)}`); }
   : fetchTransport();
 const app = createApp(db, { backupDir, mailer, siteUrl: process.env.SITE_URL || undefined, discordTransport, discordWebhook: process.env.DISCORD_WEBHOOK_URL || undefined });
+// Behind a hosting proxy (Fly.io, Render…) every visitor would share the proxy's address: trust its first hop
+// so wrong-PIN limits count per visitor. Only set this when a proxy really sits in front of the site.
+if (process.env.TRUST_PROXY) app.set('trust proxy', /^\d+$/.test(process.env.TRUST_PROXY) ? Number(process.env.TRUST_PROXY) : process.env.TRUST_PROXY);
 startBackupSchedule(db, backupDir);
 console.log(mailer ? `Email: on (${mailer.describe})` : 'Email: off (no SMTP settings)');
 // Play-by reminders and the weekly backup email: a few minutes after start, then hourly.

@@ -18,8 +18,10 @@ const AUTO_EVERY_MS = 20 * 3600_000;
 
 // league-2026-12-10T21-05-33Z-auto.db
 const NAME = /^league-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}(?:-\d{3})?Z)-(auto|manual|before-restore)\.db$/;
-/** Tables copied by a restore, parents first. Sessions are not restored: everyone logs in again. */
-const TABLES = ['settings', 'rulesets', 'coaches', 'teams', 'team_log', 'team_images', 'competitions', 'competition_teams', 'matches', 'boards'];
+/** Tables copied by a restore, parents first. Sessions and PIN-reset links are not restored: everyone logs in again. */
+const TABLES = ['settings', 'rulesets', 'coaches', 'custom_rosters', 'teams', 'team_log', 'team_images', 'competitions', 'competition_teams', 'series', 'matches', 'boards', 'practice_boards', 'rules_reports'];
+/** Tables emptied by a restore and left out of every backup file: they hold log-in secrets. */
+const SECRET_TABLES = ['sessions', 'pin_resets'];
 
 export class BackupError extends Error {}
 
@@ -52,6 +54,12 @@ export function createBackup(db: DB, dir: string, kind: BackupKind, now = new Da
   const file = path.join(dir, name);
   fs.rmSync(file, { force: true });
   db.prepare('VACUUM INTO ?').run(file);
+  // a backup file is downloaded and emailed: it must not carry anyone's live log-in
+  const copy = new DatabaseSync(file);
+  try {
+    for (const t of SECRET_TABLES) copy.exec(`DELETE FROM ${t}`);
+    copy.exec('VACUUM');
+  } finally { copy.close(); }
   prune(dir);
   return listBackups(dir).find((b) => b.name === name)!;
 }
@@ -110,7 +118,7 @@ export function restoreBackup(db: DB, dir: string, source: string): { coaches: n
     try {
       db.exec('BEGIN');
       try {
-        db.exec('DELETE FROM main.sessions');
+        for (const t of SECRET_TABLES) db.exec(`DELETE FROM main.${t}`);
         for (const t of [...TABLES].reverse()) db.exec(`DELETE FROM main.${t}`);
         for (const t of TABLES) {
           const mine = (db.prepare(`PRAGMA main.table_info(${t})`).all() as { name: string }[]).map((c) => c.name);
