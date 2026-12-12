@@ -19,6 +19,8 @@ export interface Position {
   bigGuy?: boolean;
   /** Sevens-specific max if it differs from the standard roster. */
   sevensMax?: number;
+  /** Home-brew and mixed rosters: the official team a position was copied from (for names and reference). */
+  origin?: string;
   note?: string;
 }
 
@@ -35,6 +37,8 @@ export interface TeamRoster {
   /** Shared limit on Big Guys across all Big Guy positionals (e.g. Chaos Chosen 0-1). */
   bigGuyLimit?: number;
   notes?: string;
+  /** Set on home-brew and mixed rosters. */
+  custom?: { ownerId: number; ownerName: string; status: 'pending' | 'approved' | 'rejected'; reviewNote: string };
 }
 
 export interface SkillDef {

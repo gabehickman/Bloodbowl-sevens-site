@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { api } from '../api.ts';
 import { useAuth } from '../main.tsx';
 import { Loading, Modal, gp, useApi, useRulesets } from '../util.tsx';
-import { ROSTERS } from '../../shared/rules.ts';
+import { allRosters } from '../../shared/rules.ts';
 import { DEFAULT_SETTINGS, cleanSettings, teamsPerCoachLimit, type CompetitionSettings } from '../../shared/competition.ts';
 import { formatOf } from '../../shared/stages.ts';
 import { ScoringEditor, StageEditor, TemplatePicker, templateOf } from '../components/StageEditor.tsx';
@@ -110,7 +110,7 @@ export function CompetitionForm({ onClose, existing, teamsJoined = 0 }: {
   const usable = rulesets.filter((r) => !r.archived || String(r.id) === pickedRuleset);
   const rulesetId = pickedRuleset || (usable.length === 1 ? String(usable[0].id) : '');
   const ruleset = rulesets.find((r) => String(r.id) === rulesetId);
-  const rosterChoices = ROSTERS.filter((r) => !ruleset?.allowedRosters.length || ruleset.allowedRosters.includes(r.id));
+  const rosterChoices = allRosters().filter((r) => !ruleset?.allowedRosters.length || ruleset.allowedRosters.includes(r.id));
   const lockedRuleset = !!existing && teamsJoined > 0;
 
   const submit = async (e: FormEvent) => {

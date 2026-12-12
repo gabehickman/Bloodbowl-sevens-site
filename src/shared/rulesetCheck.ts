@@ -6,7 +6,7 @@
  * cap below the starting budget.
  */
 import { isLinemanType, positionMax } from './engine.ts';
-import { ROSTERS, getRoster, skillInfo } from './rules.ts';
+import { allRosters, getRoster, skillInfo } from './rules.ts';
 import type { Ruleset, RulesetData } from './ruleset.ts';
 import type { TeamRoster } from './types.ts';
 
@@ -52,7 +52,7 @@ export function cheapestTeam(team: TeamRoster, rules: Pick<RulesetData, 'minPlay
 
 /** Team types a ruleset allows (all of them when its list is empty). */
 export const rostersAllowed = (rules: Pick<RulesetData, 'allowedRosters'>) =>
-  rules.allowedRosters.length ? ROSTERS.filter((t) => rules.allowedRosters.includes(t.id)) : ROSTERS;
+  rules.allowedRosters.length ? allRosters().filter((t) => rules.allowedRosters.includes(t.id)) : allRosters();
 
 export function checkRuleset(rules: RulesetData): RulesetCheck {
   const errors: string[] = [];

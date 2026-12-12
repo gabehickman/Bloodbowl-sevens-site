@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api, ApiError } from '../api.ts';
 import { useAuth } from '../main.tsx';
 import { Errors, Loading, Modal, gp, invalidateRulesets, useApi, type RulesetInfo } from '../util.tsx';
-import { ROSTERS, SKILLS, categoryName } from '../../shared/rules.ts';
+import { allRosters, SKILLS, categoryName } from '../../shared/rules.ts';
 import { PRESETS, PRESET_IDS, type PresetId, type RulesetData } from '../../shared/ruleset.ts';
 import { changeProblems, checkRuleset } from '../../shared/rulesetCheck.ts';
 import { IconPlus, IconScroll } from '../art/Icons.tsx';
@@ -335,15 +335,15 @@ export function RulesetPage() {
           <>
             <div className="btn-row" style={{ marginBottom: '0.6rem' }}>
               <button className="small" onClick={() => set('allowedRosters', [])}>Allow all</button>
-              <button className="small" onClick={() => set('allowedRosters', ROSTERS.map((x) => x.id))}>Select all (then untick)</button>
+              <button className="small" onClick={() => set('allowedRosters', allRosters().map((x) => x.id))}>Select all (then untick)</button>
             </div>
             <div className="pick-grid">
-              {ROSTERS.map((ro) => {
+              {allRosters().map((ro) => {
                 const on = draft.allowedRosters.length === 0 || draft.allowedRosters.includes(ro.id);
                 const toggle = () => {
-                  const cur = draft.allowedRosters.length === 0 ? ROSTERS.map((x) => x.id) : draft.allowedRosters;
+                  const cur = draft.allowedRosters.length === 0 ? allRosters().map((x) => x.id) : draft.allowedRosters;
                   const next = cur.includes(ro.id) ? cur.filter((x) => x !== ro.id) : [...cur, ro.id];
-                  set('allowedRosters', next.length === ROSTERS.length ? [] : next);
+                  set('allowedRosters', next.length === allRosters().length ? [] : next);
                 };
                 return (
                   <button key={ro.id} className={`card${on ? ' selected' : ''}`} onClick={toggle} style={{ opacity: on ? 1 : 0.45 }}>
@@ -357,7 +357,7 @@ export function RulesetPage() {
         ) : r.allowedRosters.length > 0 ? (
           <div className="pick-grid">
             {r.allowedRosters.map((rid) => {
-              const ro = ROSTERS.find((x) => x.id === rid);
+              const ro = allRosters().find((x) => x.id === rid);
               return ro ? <div key={rid} className="card" style={{ textAlign: 'center' }}><TeamCrest rosterId={rid} size={40} /><div className="title">{ro.name}</div></div> : null;
             })}
           </div>

@@ -989,3 +989,10 @@ tr.withdrawn td { opacity: 0.5; }
 .series-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.35rem; }
 .series-list a { font-weight: 700; }
 .seed-list li span { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.custom-roster-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; }
+.custom-roster-list li { display: flex; flex-wrap: wrap; gap: 0.7rem; align-items: center; }
+.custom-roster-list .title { font-weight: 700; }
+.position-editor { display: grid; gap: 0.4rem; margin-bottom: 0.7rem; }
+.stat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(5.2rem, 1fr)); gap: 0 0.6rem; }
+.stat-grid input.num { width: 100%; }
+.cat-picks { display: flex; flex-wrap: wrap; gap: 0 0.6rem; }

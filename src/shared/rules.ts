@@ -13,10 +13,18 @@ export const CASUALTY_TABLE = skillData.casualtyTable;
 export const LASTING_INJURY_TABLE = skillData.lastingInjuryTable;
 
 const rosterById = new Map(ROSTERS.map((r) => [r.id, r]));
-export const getRoster = (id: string) => rosterById.get(id);
+/** Home-brew and mixed rosters the commissioner approved (ids start with "custom-"), loaded by the server and the client. */
+const customById = new Map<string, TeamRoster>();
+export function setCustomRosters(list: TeamRoster[]) {
+  customById.clear();
+  for (const r of list) customById.set(r.id, r);
+}
+/** Every team type a team can be built from: the official rosters, then the approved home-brew ones. */
+export const allRosters = (): TeamRoster[] => [...ROSTERS, ...[...customById.values()].sort((a, b) => a.name.localeCompare(b.name))];
+export const getRoster = (id: string) => rosterById.get(id) ?? customById.get(id);
 
 export function getPosition(rosterId: string, positionId: string): Position | undefined {
-  return rosterById.get(rosterId)?.positions.find((p) => p.id === positionId);
+  return getRoster(rosterId)?.positions.find((p) => p.id === positionId);
 }
 
 /** "Mighty Blow (+1)" -> "Mighty Blow"; "Loner (4+)" -> "Loner" */

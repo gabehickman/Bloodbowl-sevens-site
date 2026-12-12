@@ -2,7 +2,7 @@ import { useMemo, useState, type CSSProperties } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { api, ApiError } from '../api.ts';
 import { Errors, Loading, gp, useRulesets, type RulesetInfo } from '../util.tsx';
-import { ROSTERS, getRoster } from '../../shared/rules.ts';
+import { allRosters, getRoster } from '../../shared/rules.ts';
 import {
   buildNewTeam, creationCost, isLinemanType, positionMax, rerollDraftCost, RuleError, type NewTeamRequest,
 } from '../../shared/engine.ts';
@@ -53,7 +53,7 @@ function ChooseRuleset({ rulesets, onPick }: { rulesets: RulesetInfo[]; onPick: 
 
 function ChooseRoster({ rules, onPick, onBack }: { rules: RulesetInfo; onPick: (id: string) => void; onBack?: () => void }) {
   const [filter, setFilter] = useState('');
-  const allowed = ROSTERS.filter((r) => !rules.allowedRosters.length || rules.allowedRosters.includes(r.id));
+  const allowed = allRosters().filter((r) => !rules.allowedRosters.length || rules.allowedRosters.includes(r.id));
   const list = allowed.filter((r) => r.name.toLowerCase().includes(filter.toLowerCase()));
   return (
     <>

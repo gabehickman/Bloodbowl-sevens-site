@@ -4,7 +4,7 @@ import {
   clearFailures, createSession, hashPin, loginLocked, recordFailure, requireAdmin, requireCoach,
   sessionMiddleware, setSessionCookie, validPin, verifyPin, COOKIE,
 } from './auth.ts';
-import type { Player, Team } from '../shared/types.ts';
+import type { Player, Team, TeamRoster } from '../shared/types.ts';
 import {
   RuleError, buildNewTeam, applyTeamAction, teamValue, pendingAdvancements, positionFor, compositionErrors, type TeamAction, type NewTeamRequest,
 } from '../shared/engine.ts';
@@ -23,7 +23,8 @@ import {
   type StageMatch, type StageMemo, type StageProgress,
   spreadBracket,
 } from '../shared/progress.ts';
-import { getRoster } from '../shared/rules.ts';
+import { getRoster, setCustomRosters } from '../shared/rules.ts';
+import { CUSTOM_PREFIX, cleanCustomRoster, customRosterErrors } from '../shared/customRoster.ts';
 import { GameNightError, applyGameNight, budgets, parseGameNight, type GameNightAction } from '../shared/gamenight.ts';
 import { BoardError, applyBoardAction, expireTurn, newBoard, normalizeBoard, pitchTally, type BoardAction, type BoardState, type Side } from '../shared/board.ts';
 import { DEFAULT_DISCORD_EVENTS, DEFAULT_LEAGUE_SETTINGS, DISCORD_KINDS, EMAIL_KINDS, type DiscordKind, type EmailKind, type LeagueSettings } from '../shared/config.ts';
@@ -102,6 +103,18 @@ export function createApp(db: DB, opts: AppOptions = {}) {
       throw e;
     }
   };
+  // ---------- home-brew and mixed rosters ----------
+  interface CustomRosterRow { id: number; coach_id: number; status: 'pending' | 'approved' | 'rejected'; data: string; review_note: string; created_at: string; updated_at: string }
+  const customRosterOf = (row: CustomRosterRow): TeamRoster => {
+    const coach = db.prepare('SELECT name FROM coaches WHERE id = ?').get(row.coach_id) as { name: string } | undefined;
+    return { ...cleanCustomRoster(JSON.parse(row.data), `${CUSTOM_PREFIX}${row.id}`), custom: { ownerId: row.coach_id, ownerName: coach?.name ?? '?', status: row.status, reviewNote: row.review_note } };
+  };
+  /** Makes the approved rosters buildable everywhere the rules engine looks a roster up. */
+  const loadCustomRosters = () => {
+    const rows = db.prepare(`SELECT * FROM custom_rosters WHERE status = 'approved'`).all() as unknown as CustomRosterRow[];
+    setCustomRosters(rows.map(customRosterOf));
+  };
+  loadCustomRosters();
   const rulesetFromRow = (r: RulesetRow): Ruleset & { archived: boolean } =>
     ({ ...sanitizeRuleset(JSON.parse(r.data)).data, id: r.id, archived: r.archived === 1 });
   const getRuleset = (id: number | null | undefined): (Ruleset & { archived: boolean }) | null => {
@@ -693,6 +706,60 @@ export function createApp(db: DB, opts: AppOptions = {}) {
   }));
 
   // ---------- teams ----------
+  const customRosterRow = (id: unknown) => db.prepare('SELECT * FROM custom_rosters WHERE id = ?').get(Number(id)) as CustomRosterRow | undefined;
+  const rosterInUse = (id: number) => !!db.prepare('SELECT 1 AS x FROM teams WHERE roster_id = ? LIMIT 1').get(`${CUSTOM_PREFIX}${id}`);
+  /** Approved rosters for everyone; a coach also sees their own drafts; the commissioner sees all of them. */
+  api.get('/custom-rosters', wrap((req, res) => {
+    const rows = db.prepare('SELECT * FROM custom_rosters ORDER BY id').all() as unknown as CustomRosterRow[];
+    const mine = (r: CustomRosterRow) => r.status === 'approved' || r.coach_id === req.coach!.id || req.coach!.is_admin === 1;
+    res.json(rows.filter(mine).map((r) => ({ ...customRosterOf(r), inUse: rosterInUse(r.id) })));
+  }));
+  const customBody = (req: { body: Record<string, unknown> }, id: string) => {
+    const roster = cleanCustomRoster(req.body.roster, id);
+    return { roster, errors: customRosterErrors(roster) };
+  };
+  api.post('/custom-rosters', wrap((req, res) => {
+    const { roster, errors } = customBody(req, `${CUSTOM_PREFIX}0`);
+    if (errors.length) return res.status(400).json({ error: errors[0], details: errors });
+    // the commissioner's own designs need no one's approval
+    const status = req.coach!.is_admin ? 'approved' : 'pending';
+    const r = db.prepare('INSERT INTO custom_rosters (coach_id, status, data) VALUES (?, ?, ?)').run(req.coach!.id, status, JSON.stringify(roster));
+    loadCustomRosters();
+    const id = Number(r.lastInsertRowid);
+    res.json({ id: `${CUSTOM_PREFIX}${id}`, status });
+  }));
+  api.put('/custom-rosters/:id', wrap((req, res) => {
+    const row = customRosterRow(req.params.id);
+    if (!row) return res.status(404).json({ error: 'Team type not found.' });
+    if (row.coach_id !== req.coach!.id && !req.coach!.is_admin) return res.status(403).json({ error: 'Only its designer or the commissioner can change this team type.' });
+    if (rosterInUse(row.id)) return res.status(400).json({ error: 'Teams have been built from this team type, so it can no longer change. Copy it into a new design instead.' });
+    const { roster, errors } = customBody(req, `${CUSTOM_PREFIX}${row.id}`);
+    if (errors.length) return res.status(400).json({ error: errors[0], details: errors });
+    const status = req.coach!.is_admin ? 'approved' : 'pending';
+    db.prepare(`UPDATE custom_rosters SET data = ?, status = ?, review_note = '', updated_at = datetime('now') WHERE id = ?`).run(JSON.stringify(roster), status, row.id);
+    loadCustomRosters();
+    res.json({ ok: true, status });
+  }));
+  api.post('/custom-rosters/:id/review', requireAdmin, wrap((req, res) => {
+    const row = customRosterRow(req.params.id);
+    if (!row) return res.status(404).json({ error: 'Team type not found.' });
+    const approve = req.body.approve === true;
+    if (!approve && rosterInUse(row.id)) return res.status(400).json({ error: 'Teams have been built from this team type; it stays approved.' });
+    const note = String(req.body.note ?? '').trim().slice(0, 500);
+    db.prepare(`UPDATE custom_rosters SET status = ?, review_note = ?, updated_at = datetime('now') WHERE id = ?`).run(approve ? 'approved' : 'rejected', note, row.id);
+    loadCustomRosters();
+    res.json({ ok: true });
+  }));
+  api.delete('/custom-rosters/:id', wrap((req, res) => {
+    const row = customRosterRow(req.params.id);
+    if (!row) return res.status(404).json({ error: 'Team type not found.' });
+    if (row.coach_id !== req.coach!.id && !req.coach!.is_admin) return res.status(403).json({ error: 'Only its designer or the commissioner can delete this team type.' });
+    if (rosterInUse(row.id)) return res.status(400).json({ error: 'Teams have been built from this team type, so it cannot be deleted.' });
+    db.prepare('DELETE FROM custom_rosters WHERE id = ?').run(row.id);
+    loadCustomRosters();
+    res.json({ ok: true });
+  }));
+
   api.get('/teams', wrap((_req, res) => {
     const rows = db.prepare(`SELECT t.*, c.name AS coach_name FROM teams t JOIN coaches c ON c.id = t.coach_id ORDER BY t.status = 'retired', t.name`).all() as unknown as TeamRow[];
     res.json(rows.map(teamSummary));
@@ -1586,6 +1653,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     return fs.existsSync(file) ? file : null;
   };
   const afterRestore = (req: Request, res: Response, r: { coaches: number; teams: number; safety: { name: string } }) => {
+    loadCustomRosters(); // the restored league has its own home-brew team types
     // everyone is logged out by a restore; keep the commissioner who did it logged in if they exist in the backup
     const me = db.prepare('SELECT id, is_admin FROM coaches WHERE name = ?').get(req.coach!.name) as { id: number; is_admin: number } | undefined;
     const stayed = !!me?.is_admin;

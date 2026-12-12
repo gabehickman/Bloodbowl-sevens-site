@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Loading, useApi } from '../util.tsx';
 import { IconPlus } from '../art/Icons.tsx';
+import { CustomRosterList } from './RosterDesigner.tsx';
 import { Empty, PageHeader, TeamCard, type TeamSummary } from '../components/Ui.tsx';
 
 export function TeamsPage() {
@@ -37,6 +38,7 @@ export function TeamsPage() {
       {list.length === 0 ? <div className="panel"><Empty>No teams match.</Empty></div> : (
         <div className="grid cards">{list.map((t) => <TeamCard key={t.id} t={t} />)}</div>
       )}
+      <CustomRosterList />
     </>
   );
 }

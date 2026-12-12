@@ -1,4 +1,5 @@
 /** Random player and team names by race, for the "random name" buttons. */
+import { getRoster } from './rules.ts';
 
 type Style = { first: string[]; last: string[]; joiner?: string };
 
@@ -121,7 +122,9 @@ const pickOne = <T,>(list: T[], rng: () => number) => list[Math.floor(rng() * li
 
 /** The naming style for a player, or undefined if the team type has none (the human style is used then). */
 export function nameStyle(rosterId: string, positionName = ''): string | undefined {
-  const key = RACE_STYLE[rosterId]?.(positionName);
+  // a home-brew or mixed roster names a copied position after the team it came from
+  const origin = RACE_STYLE[rosterId] ? rosterId : getRoster(rosterId)?.positions.find((p) => p.name === positionName)?.origin ?? rosterId;
+  const key = RACE_STYLE[origin]?.(positionName);
   return key && key in STYLES ? key : undefined;
 }
 

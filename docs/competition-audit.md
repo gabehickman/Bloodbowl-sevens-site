@@ -24,127 +24,16 @@ What was checked: every way the site can organise games and every combination of
   4. Random redraws (Chaos Cup) ignored the "keep a coach's teams apart" setting. Only Swiss pairing used it.
   5. A ruleset could put up to 16 players on the pitch. The cap is now 11.
   6. A drawn knockout game could be entered with no winner, leaving the bracket stuck. It is now refused at report time with a request to name the team that won in extra time or the shoot-out.
-- **Still missing** (details in [Gaps](#gaps-not-built-yet)):
-  - a play-off flag that doubles winnings;
-  - a manual bracket or seed order;
-  - promotion and relegation between seasons;
-  - squad events;
-  - a tournament series with cumulative standings;
-  - entry by a roster's league keyword;
-  - the 2009 rule "not the same opponent more than two games in a row" in open play.
-
-## What the sources say
-
-Marked **[verified]** where the source was read in full, **[snippet]** where only a search summary was available. The video-game pages and FUMBBL could not be fetched from this environment, so treat that part as weaker evidence.
-
-### BB2025 league play [verified]
-
-Source: bloodbowlbase.ru, core rules, league play.
-
-- **Season.** A season is a regular season plus play-offs.
-- **Divisions.** Drawn "from a helmet", as equal as possible, at least 4 teams each.
-- **Fixtures.** Each team plays every other team in its division **once**. BB2020 had each pair play twice.
-- **Unplayed fixtures.** A fixture not played by the deadline counts as a **loss for both coaches**, with no MVP and no winnings.
-- **Points.** **3 / 1 / 0.**
-  - Optional +1 bonuses: 3+ touchdowns, a clean sheet, 3+ SPP-earning casualties.
-  - Bonuses can be added to the total or used **only as tie-breakers**.
-- **Tie-breakers.** Announced before the season. The traditional order is touchdown difference, touchdowns scored, casualties caused.
-- **Play-offs.**
-  - The number of qualifiers is divisible by 4, taken equally from each division.
-  - Teams from the same division should not be drawn together.
-  - Single elimination. A draw goes to extra time and then a shoot-out.
-  - The losing semi-finalists play for third place.
-  - Prizes are 100k, 60k and 30k.
-- **Conceding.** The opponent wins 2–0 (or X–0), plus the usual penalties. "Conceding without penalty" applies when a team cannot field three players on the line.
-
-### BB2020 differences [verified]
-
-- **Fixtures.** Each pair plays twice.
-- **Ducking.** A coach who avoids games is docked 3 points.
-- **Ranking.** Fixed: points, then touchdowns, then casualties.
-- **Play-off bracket by number of divisions:**
-  - 2 divisions: the top 2 of each.
-  - 3 divisions: the winners plus the best runner-up.
-  - 4 divisions: the winners, or the top 2 of each into quarter-finals.
-  - Division-mates do not meet in the quarter-finals or semi-finals.
-- **Sponsorship.** Its roll gets +2 "in the play-off season", so a match needs to know whether it is a play-off.
-
-### Living Rulebook 6 / CRP (2009) [verified]
-
-- **Open league.** Teams play whenever they like. The only restriction is "not against the same opponent more than **two matches in a row**".
-- **Choosing semi-finalists.** By team value, win ratio, an open-entry play-off period, or a scheduled league scored 3/1/0 or **5/3/1**.
-- **Semi-final draw.** Random.
-- **Play-off prizes.** Fans and winnings are **doubled** for semi-finals and finals.
-- **League challenges.** Accept, refuse (a 2–0 loss) or substitute.
-- **The Majors.** Chaos Cup, Blood Bowl, Spike! Trophy and Dungeonbowl. The Majors are open to all teams: a loose qualifying period, then random-draw semi-finals and a final. Nothing in the rules gives the Chaos Cup a special bracket. The site's "Chaos Cup" template (a random draw every round) is a reasonable reading of the lore, not a rule.
-
-### BB2025 Sevens (Spike! Journal 22) [verified]
-
-- **Leagues.** Run "in mostly the same way as a standard Blood Bowl league".
-- **Re-draft.** +10k per fixture won, capped at 750k.
-- **Real events.** One day, 4 Swiss rounds, resurrection, rounds of about 70–75 minutes.
-- **Tournament series.** A series of events with cumulative standings, as run in New Zealand.
-
-### NAF tournament regulations 2026 [verified]
-
-- **Points.** 2 / 1 / 0 by default.
-- **Pairing.** Swiss by default:
-  - no rematches;
-  - an odd field gives a bye worth a win;
-  - no team gets more than one bye.
-- **Tie-breakers.** Announced in advance, e.g. opponents' score (strength of schedule), touchdown or casualty difference.
-- **Unplayed games.** An unplayed game without good reason is a concession by both players. A withdrawn player is not paired again.
-- **Squad events.** Individual results add up to a squad total.
-
-### Blood Bowl 2 (2015) [snippet]
-
-- **Structure.** A league holds competitions.
-- **Formats.** Knockout, round robin and ladder, with Swiss reportedly added in the Legendary Edition.
-- **Ties.** Every round except in a round robin can be a single game, two legs, best of 3 or best of 5.
-- **Ladder.** Matchmaking stays within 500 TV.
-- **Admin.** Some settings are locked once created, and petty cash cannot be switched off.
-- **Common complaints:**
-  - a round robin cannot be played ahead;
-  - a season cannot chain into play-offs.
-
-### Blood Bowl 3 (2023) [snippet]
-
-- **Formats.** Round robin, Swiss, ladder and knockout. A round robin has no play-offs; leagues worked around this with a separate knockout competition.
-- **Launch complaints.** The administrators of 39 leagues wrote that the tools were not adequate for private leagues.
-- **Admin tools that came later:** SPP and gold awards, AI replacements, resurrection mode, and a match-validation toggle.
-- **Promised but late:** manual seeding, and validating or cancelling matches by hand.
-
-## Format coverage
-
-How to build each format on the site. "Template" means a ready-made format in the designer.
-
-| Format | Where it comes from | How to build it |
-| --- | --- | --- |
-| Single round robin | BB2025 | Template **League** |
-| Double round robin (home and away) | BB2020, BB2 | Template **Double round robin**, or round robin with 2 legs |
-| Divisions / pods | BB2025, BB2020 | Round robin with 2+ groups (snake or block fill) |
-| League + play-offs, third place | BB2025 | Template **League + play-offs** |
-| Divisions + play-offs, no division-mates early | BB2025, BB2020 | Template **Divisions + play-offs**. Group-mates are kept in opposite halves. |
-| Division winners + best runner-up | BB2020 (3 divisions) | Round robin with 3 groups, then single elimination taking 1 per group + 1 extra |
-| Pods into a single-elimination bracket | World Cup | Template **Groups + knockout** |
-| Pods into a double-elimination bracket | Esports | Round robin with groups, then a double-elimination stage |
-| Groups, then two-legged ties on aggregate | Champions League | Template **Groups + two-legged knockout** |
-| Swiss (no rematches, one bye each) | NAF | Template **Swiss** |
-| Swiss + top cut | Tournaments | Template **Swiss + top-4 cut** |
-| Seeded knockout | Majors | Template **Knockout cup** |
-| Random draw every round | Chaos Cup (lore) | Template **Chaos Cup** |
-| Re-seeded knockout | NFL | Single elimination, draw "re-seed every round" |
-| Double elimination with grand-final reset | Esports | Template **Double elimination** |
-| College World Series | NCAA | Template **College World Series**: two 4-team double-elimination brackets, then a best-of-3 final |
-| Regionals → super regionals → CWS | NCAA | Template **Regionals to World Series** |
-| Page playoff | AFL, curling | Template **League + Page playoff** |
-| Stepladder | Bowling | Template **League + stepladder** |
-| Best-of series play-offs | NBA, NHL | Template **Play-off series** (best of 3, final best of 5) |
-| Challenge ladder | Club ladders, BB2 | Template **Challenge ladder** (range and leapfrog or swap) |
-| Ladder + play-offs | Club ladders | Template **Ladder + play-offs** |
-| Open league | LRB6, BB2 | Template **Open league**, with optional caps per pair and per team and a minimum number of games |
-| Open-entry qualifying, then random semi-finals | LRB6 Majors | Open play, then single elimination of 4 with seeding "random" |
-| Three groups → best third-placed teams | Euros | Round robin with groups, then single elimination taking 2 per group + extras |
+- **Built since the first audit** (details in [Gaps](#gaps-built-since-the-first-audit)):
+  - play-off stages, with winnings ×2 or ×3;
+  - seeding set by hand;
+  - next season, with promotion and relegation between divisions;
+  - squads;
+  - tournament series with cumulative standings;
+  - picking allowed rosters by league;
+  - open-play limits: the 2009 "not more than N games in a row" rule and a Team Value gap;
+  - declining a challenge, as a loss or without penalty;
+  - home-brew and mixed team types, approved by the commissioner.
 
 **Settings shared by all formats:**
 
@@ -239,43 +128,33 @@ Checked by `checkRuleset` (`src/shared/rulesetCheck.ts`), live in the editor and
 
 All three preset rulesets pass with no errors and no warnings.
 
-## Gaps (not built yet)
+## Gaps built since the first audit
 
-These are in the rulebooks or the video games but not on the site. Each comes with a suggested way to add it.
+Each gap the first audit found is now on the site:
 
-1. **Play-off flag with doubled winnings** (LRB6; the BB2020 sponsorship +2).
+1. **Play-off stages** (LRB6 doubled prizes; the BB2020 sponsorship +2). Elimination stages after a table stage are marked "play-off games". Winnings in them can be ×1, ×2 or ×3, and the match page says so.
+2. **Seeding set by hand.** BB2025 says the commissioner "sets the match-ups". A stage seeded "set by the commissioner" asks for the order of the teams going through before it starts.
+3. **Next season, with promotion and relegation.** A finished competition offers **Next season**. It copies the format and the teams. If the first stage had divisions, the bottom N of each division go down and the top N come up.
+4. **Tournament series** (the NZ Sevens series). A series adds up finishing points from several competitions, by coach or by team, counting the best N events if wanted.
+5. **Squads** (NAF 5.9). Teams can be grouped into squads. The squad table adds up members' results, and pairings keep squad-mates apart.
+6. **Entry by league.** The allowed-rosters picker has one-click buttons for each league (Spike! Journal 21 themed leagues).
+7. **"Not the same opponent more than two games in a row"** (LRB6 open leagues). Open play and ladders take a limit on games in a row against the same opponent, and a largest Team Value gap (the BB2 ladder kept games within 500).
+8. **League challenges.** The challenged coach can decline a free-play game. The competition says whether that counts as a walkover loss (LRB6) or simply cancels the game.
+9. **Real-life concessions.** The concession checkbox now reads "Without penalty (could not field 3 players, or real-life commitments)".
+10. **Home-brew and mixed team types.** A coach designs a team type from scratch, or by taking positions from several official teams. The commissioner approves it or sends it back with a note. Once approved, anyone can draft it where a ruleset allows it, and the usual Sevens limits still apply. A team type that teams use can no longer change or be deleted.
 
-   Mark elimination stages after a table stage as "play-offs". Then, as an option, double winnings and fans in semi-finals and finals, and show the flag on game night.
-2. **Manual bracket.** BB2025 says the commissioner "sets the match-ups". BB3 promised this and delivered it late.
+## Ideas for later
 
-   Add a "Seeding: set by hand" option. The commissioner orders the qualifiers before the stage starts.
-3. **Promotion and relegation between seasons.**
+From the video games and tournament tools, not built:
 
-   A "new season from this one" action that copies the format and moves the bottom N of each division down.
-4. **Tournament series** (the NZ Sevens series).
-
-   A series page that adds up finishing points from several finished competitions.
-5. **Squad events** (NAF 5.9).
-
-   A squad is a set of coaches. The squad table adds up members' results, and pairings keep squad-mates apart.
-6. **Entry by league keyword.** Themed leagues in Spike! Journal 21, for example "Elven Kingdoms League" teams only.
-
-   Today the commissioner ticks the rosters by hand. A one-click "by league" filter would help.
-7. **"Not the same opponent more than two games in a row"** (LRB6 open leagues).
-
-   Open play currently offers a cap per pair, but not this rule.
-8. **League challenges** (LRB6: accept, refuse or substitute).
-
-   Ladders let a team challenge, but there is no automatic 2–0 for a refused challenge. The commissioner can give a walkover by hand.
-9. **TV-gap matchmaking** (the BB2 ladder kept games within 500 TV).
-
-   Could become an open-play or ladder limit.
-10. **Real-life concessions as a match outcome.** BB2025 gives the winner two MVPs and D6×10k.
-
-    Today this is entered as a conceded match report. It works, but the commissioner has to know to do it.
+- Buchholz and Sonneborn-Berger tie-breakers (FUMBBL, NAF).
+- Holding a round until the commissioner advances it, so teams cannot play ahead (BB2, BB3).
+- Concession tracking, with a suspension after too many (BB2 Champion Ladder).
+- A team-value cap checked when a game starts, not only on entry (BB3 Season 4).
+- Replacing a withdrawn team with a stand-in (BB3 AI replacements).
 
 ## How this was checked
 
-- `npm run test:full`: type check, about 900 unit, API and acceptance tests with a coverage floor, a production build, then the browser click-through.
-- The click-through builds a competition in the designer from a template, changes stages, checks a design that does not fit, gives a walkover and plays brackets on desktop and phone sizes. It also checks that no text spills off the screen.
+- `npm run test:full`: type check, over 900 unit, API and acceptance tests with a coverage floor, a production build, then the browser click-through.
+- The click-through builds a competition in the designer from a template, changes stages, checks a design that does not fit, gives a walkover and plays brackets on desktop and phone sizes. It also designs a mixed team type, has the commissioner send it back and then approve it, and drafts a team from it. It also checks that no text spills off the screen.
 - `npm run demo -- --reset` builds a demo league whose Winter League is a BB2025 season with top-four play-offs to follow.

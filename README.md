@@ -197,6 +197,18 @@ On **Competitions**, **New competition** opens the designer. Pick a ready-made f
 - **Unplayed games.** The commissioner can give a **walkover** (scored by the competition's walkover score) or, in a table stage, record a **loss for both**, as the BB2025 league rules do for fixtures not played in time.
 - **Withdrawing a team.** It forfeits its remaining games (or they are voided in open play), drops to the bottom of the table and is left out of later stages.
 - **Undoing results.** The commissioner can revert a result as long as no later game drawn from it has been played.
+- **Seeding by hand.** A stage seeded "set by the commissioner" shows the teams going through with up and down buttons; the order chosen is used when the stage starts.
+- **Play-off games.** Elimination stages after a table stage are marked as play-offs. The competition can make winnings in them double or triple.
+- **Open play and ladder limits.** Besides caps per pair and per team: a limit on games in a row against the same opponent (the 2009 open-league rule), and a largest Team Value gap. The challenged coach can **decline** a game, which the competition counts as a walkover loss or simply cancels.
+- **Squads.** Group teams into squads in the competition's settings. The squad table adds up their results, and Swiss pairing and knockout draws keep squad-mates apart.
+- **Next season.** A finished competition offers **Next season**: the same format with the same teams. If the first stage had divisions, choose how many teams go up and down; the new season starts with the divisions already set.
+- **Tournament series.** Under **Competitions**, a series adds up finishing points (10, 8, 6… by default) from several competitions, by coach or by team, optionally counting only the best N events.
+
+## Home-brew and mixed team types
+
+On **Teams**, **Design a team type** opens the designer. Start from scratch, from a whole official team, or take positions one at a time from several official teams to make a mixed team (names for players come from each position's own team). Set the re-roll cost, apothecary, special rules, and for each position its limit, cost, characteristics, skills, skill categories and whether it is a Lineman or a Big Guy. Problems are listed as you go.
+
+The design goes to the commissioner, who approves it or sends it back with a note; the coach can then change it and send it again. The commissioner's own designs are approved at once. Once approved, any coach can draft a team from it wherever a ruleset allows it, and the ruleset's limits (non-Lineman cap, Big Guys, budget) still apply. A team type that teams use can no longer be changed or deleted.
 
 The full audit, with what the BB2025 rulebook, the NAF and the Blood Bowl video games do and what is still missing, is in [docs/competition-audit.md](docs/competition-audit.md).
 

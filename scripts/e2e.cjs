@@ -863,6 +863,48 @@ let browser;
     await a.waitForSelector('.champion-banner');
   });
 
+  await step('home-brew team types: design a mixed team, send back, edit, approve, draft', async () => {
+    await b.goto(B + '/teams');
+    await b.click('a:has-text("Design a team type")');
+    await b.waitForURL(/\/rosters\/new$/);
+    await b.fill('.panel .field:has-text("Name") input >> nth=0', 'Border Raiders');
+    await b.locator('select[aria-label="Official team"]').selectOption({ label: 'Orc' });
+    await b.click('button:has-text("Start from the whole Orc team")');
+    await b.click('button[aria-label="Remove Troll"]');
+    await b.locator('select[aria-label="Official team"]').selectOption({ label: 'Human' });
+    await pick(b.locator('.card:has(select[aria-label="Official position"])'), /^Human Blitzer/);
+    await b.click('button:has-text("Add it")');
+    await b.waitForSelector('.position-editor .badge:has-text("from Human")');
+    await b.waitForSelector('.alert.ok:has-text("Ready to send")');
+    await snap(b, 'roster-designer');
+    await b.click('button:has-text("Send for approval")');
+    await b.waitForURL(/\/teams$/);
+    await b.waitForSelector('.custom-roster-list li:has-text("Border Raiders") .badge:has-text("Waiting")');
+    // the commissioner sends it back with a note
+    await a.goto(B + '/teams');
+    const row = a.locator('.custom-roster-list li', { hasText: 'Border Raiders' });
+    await row.locator('input[aria-label="Note for Border Raiders"]').fill('Name it after the border');
+    await row.locator('button:has-text("Send back")').click();
+    await a.waitForSelector('.custom-roster-list li:has-text("Border Raiders") .badge:has-text("Sent back")');
+    // the coach edits it and sends it again
+    await b.goto(B + '/teams');
+    await b.waitForSelector('.custom-roster-list li:has-text("Name it after the border")');
+    await b.locator('.custom-roster-list li', { hasText: 'Border Raiders' }).locator('a:has-text("Edit")').click();
+    await b.waitForURL(/\/rosters\/\d+$/);
+    await b.fill('.panel .field:has-text("Name") input >> nth=0', 'Badlands Border Raiders');
+    await b.click('button:has-text("Send the changes for approval")');
+    await b.waitForURL(/\/teams$/);
+    await a.goto(B + '/teams');
+    await a.locator('.custom-roster-list li', { hasText: 'Badlands Border Raiders' }).locator('button:has-text("Approve")').click();
+    await a.waitForSelector('.custom-roster-list li:has-text("Badlands Border Raiders") .badge:has-text("Approved")');
+    await snap(a, 'roster-approvals');
+    // now any coach can draft it
+    await draft(b, { ruleset: 'Sevens + BB2025 progression', roster: 'Badlands Border Raiders', name: 'Raiders of the Border', hires: [['Orc Lineman', 5], ['Human Blitzer', 2]] });
+    await b.waitForSelector('text=Team value');
+    await b.goto(B + '/teams');
+    if (await b.locator('.custom-roster-list li:has-text("Badlands Border Raiders") button:has-text("Delete")').count()) errors.push('A team type in use can still be deleted');
+  });
+
   await step('knockout: the final crowns the champion by itself', async () => {
     await a.goto(`${B}/competitions/${compOff}`);
     await a.waitForSelector('.bracket');
