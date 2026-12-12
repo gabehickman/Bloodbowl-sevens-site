@@ -844,7 +844,7 @@ function Dugout({ side, team, state, colors, sel, setSel, playerOf }: {
 
 function DiceTray({ state, canAct, act, me }: { state: BoardResp['state']; canAct: boolean; act: Act; me: Side | null }) {
   const last = [...state.log].reverse().find((l) => l.dice);
-  const [kegs, setKegs] = useState(false);
+  const [kegs, setKegs] = useState(0);
   const kod = state.pieces.filter((p) => p.dugout === 'ko').length;
   return (
     <section className="panel dark dice-tray">
@@ -875,9 +875,13 @@ function DiceTray({ state, canAct, act, me }: { state: BoardResp['state']; canAc
           <div className="dice-buttons game-buttons">
             <button className="small" title="2D6 on the weather table (before the game)" onClick={() => act({ type: 'weather' })}>Weather</button>
             <button className="small" title="Checks both set-ups, then rolls 2D6 on the kick-off table" onClick={() => act({ type: 'kickoff' })}>Kick-off</button>
-            <button className="small" disabled={!kod} title="After a touchdown or half-time: D6 for every player in a KO'd box, 4+ returns to Reserves" onClick={() => act({ type: 'ko_recovery', bonus: kegs && me ? { [me]: 1 } : undefined })}>KO recovery{kod ? ` (${kod})` : ''}</button>
+            <button className="small" disabled={!kod} title="After a touchdown or half-time: D6 for every player in a KO'd box, 4+ returns to Reserves" onClick={() => act({ type: 'ko_recovery', bonus: kegs && me ? { [me]: kegs } : undefined })}>KO recovery{kod ? ` (${kod})` : ''}</button>
           </div>
-          {kod > 0 && <label className="check gr-kegs"><input type="checkbox" checked={kegs} onChange={(e) => setKegs(e.target.checked)} /> +1 for your team (Bloodweiser Kegs)</label>}
+          {kod > 0 && (
+            <label className="rolls-mod gr-kegs">Your team's bonus (Kegs, Bugman)
+              <select value={kegs} onChange={(e) => setKegs(Number(e.target.value))}>{[0, 1, 2, 3].map((n) => <option key={n} value={n}>{n ? `+${n}` : 'none'}</option>)}</select>
+            </label>
+          )}
         </div>
       )}
     </section>

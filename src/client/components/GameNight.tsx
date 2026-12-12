@@ -2,8 +2,8 @@ import { useEffect, useState } from 'react';
 import { api, ApiError } from '../api.ts';
 import { gp } from '../util.tsx';
 import {
-  ARGUE_THE_CALL_SEVENS, DESPERATE_MEASURES, KICKOFF_CORE, KICKOFF_SEVENS, PRAYERS_SEVENS, WEATHER,
-  inducementList, isSevens, lookup, type Budget, type GameNight, type GameNightAction, type Side, type TableRow,
+  ARGUE_THE_CALL_SEVENS, DESPERATE_MEASURES, KICKOFF_CORE, KICKOFF_SEVENS, PRAYERS_SEVENS, PRAYERS_CORE, WEATHER,
+  inducementList, inducementMax, isSevens, lookup, prayersTable, type Budget, type GameNight, type GameNightAction, type Side, type TableRow,
 } from '../../shared/gamenight.ts';
 import type { Ruleset } from '../../shared/ruleset.ts';
 import type { Team } from '../../shared/types.ts';
@@ -119,10 +119,14 @@ export function GameNightPanel({ matchId, data, teams, rules, mySides, isAdmin, 
               waiting={!!higher && higher !== s && !gn[higher].ready} busy={busy} act={act} />
           ))}
         </div>
-        {sevens && (
+        {sevens ? (
           <div className="row" style={{ alignItems: 'flex-start' }}>
             <Table title="Sevens Prayers to Nuffle (D8)" rows={PRAYERS_SEVENS} die="D8" />
             <Table title="Desperate Measures (D8)" rows={DESPERATE_MEASURES} die="D8" />
+          </div>
+        ) : (
+          <div className="row" style={{ alignItems: 'flex-start' }}>
+            <Table title="Prayers to Nuffle (D16)" rows={PRAYERS_CORE} die="D16" />
           </div>
         )}
       </div>
@@ -185,13 +189,14 @@ function InducementSide({ side, team, rules, gn, budget, editable, canLock, wait
               const n = buys[ind.id] ?? 0;
               if (!editable && !n) return null;
               const note = ind.note?.(team.rosterId);
+              const max = inducementMax(ind, team.rosterId, rules);
               return (
                 <tr key={ind.id} className={blocked ? 'dim' : ''} title={blocked ?? ind.effect}>
-                  <td>{ind.name} <small className="muted">0-{ind.max} · {gp(ind.cost(team.rosterId))}{note ? ` · ${note}` : ''}</small></td>
+                  <td>{ind.name} <small className="muted">0-{max} · {gp(ind.cost(team.rosterId))}{note ? ` · ${note}` : ''}</small></td>
                   <td className="c">
                     {editable && !blocked
-                      ? <input className="num" type="number" min={0} max={ind.max} value={n} aria-label={ind.name}
-                        onChange={(e) => setBuys({ ...buys, [ind.id]: Math.max(0, Math.min(ind.max, Math.trunc(+e.target.value || 0))) })} />
+                      ? <input className="num" type="number" min={0} max={max} value={n} aria-label={ind.name}
+                        onChange={(e) => setBuys({ ...buys, [ind.id]: Math.max(0, Math.min(max, Math.trunc(+e.target.value || 0))) })} />
                       : n || '—'}
                   </td>
                 </tr>
@@ -199,9 +204,10 @@ function InducementSide({ side, team, rules, gn, budget, editable, canLock, wait
             })}
           </tbody>
         </table>
-      ) : (
+      ) : null}
+      {(editable || other > 0) && (
         <div className="row" style={{ marginTop: '0.4rem' }}>
-          <label className="row" style={{ margin: 0 }}>Gold spent on inducements (k)
+          <label className="row" style={{ margin: 0 }}>{list.length ? 'Star Players, Mercenaries and other inducements (k)' : 'Gold spent on inducements (k)'}
             {editable
               ? <input className="num" type="number" min={0} step={5} value={other / 1000} onChange={(e) => setOther(Math.max(0, Math.round(+e.target.value || 0) * 1000))} />
               : <b>{gp(other)}</b>}
@@ -226,7 +232,7 @@ function InducementSide({ side, team, rules, gn, budget, editable, canLock, wait
       {(saved.prayers?.length ?? 0) > 0 && (
         <div style={{ marginTop: '0.5rem' }}>
           <b>Prayers to Nuffle</b>
-          {saved.prayers!.map((r) => <Result key={r} row={lookup(PRAYERS_SEVENS, r)} dice={[r]} />)}
+          {saved.prayers!.map((r) => <Result key={r} row={lookup(prayersTable(rules), r)} dice={[r]} />)}
         </div>
       )}
       {(saved.measures?.length ?? 0) > 0 && (

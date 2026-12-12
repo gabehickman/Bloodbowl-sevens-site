@@ -3,7 +3,8 @@
  * Prayers to Nuffle and Desperate Measures, and the petty cash rules.
  *
  * Sources: Spike! Journal 22 (Sevens) for the Sevens kick-off table, Prayers, Desperate Measures and
- * inducement list; the BB2025 rulebook for weather, the core kick-off table and petty cash.
+ * inducement list; the BB2025 rulebook for weather, the core kick-off table, the core Prayers to Nuffle,
+ * the core inducement list (with the FAQ's 25,000 for Prayers) and petty cash.
  * Effects are paraphrased; the books have the full wording.
  */
 import { activePlayers, isLinemanType, teamValue } from './engine.ts';
@@ -62,6 +63,25 @@ export const PRAYERS_SEVENS: TableRow[] = [
   { roll: 6, name: 'Moles Under the Pitch', effect: 'Opposing players get −1 when they Rush.' },
   { roll: 7, name: 'Under Scrutiny', effect: 'An opposing player who breaks armour with a Foul is Sent-off automatically, double or not.' },
   { roll: 8, name: 'Intensive Training', effect: 'One of your players, picked at random, gains a Primary skill of your choice for this game.' },
+];
+
+export const PRAYERS_CORE: TableRow[] = [
+  { roll: 1, name: 'Treacherous Trapdoor', effect: 'Whenever any player enters a trapdoor square, roll a D6: on a 1 they fall through and are injured as if pushed into the crowd; the ball bounces from the trapdoor.' },
+  { roll: 2, name: 'Friends with the Ref', effect: 'When you Argue the Call, a 5 or 6 counts as "Well, when you put it like that...".' },
+  { roll: 3, name: 'Stiletto', effect: 'One of your players, picked at random, gains Stab for this game.' },
+  { roll: 4, name: 'Iron Man', effect: 'One player of your choice gets +1 AV (max 11+) for this game.' },
+  { roll: 5, name: 'Knuckle Dusters', effect: 'One player of your choice gains Mighty Blow for this game.' },
+  { roll: 6, name: 'Bad Habits', effect: 'D3 opposing players, picked at random, gain Loner (2+) for this game.' },
+  { roll: 7, name: 'Greasy Cleats', effect: 'One opposing player, picked at random, gets −1 MA (min 1) for this game.' },
+  { roll: 8, name: 'Blessing of Nuffle', effect: 'One of your players, picked at random, gains Pro for this game.' },
+  { roll: 9, name: 'Moles Under the Pitch', effect: 'Opposing players get −1 when they Rush.' },
+  { roll: 10, name: 'Perfect Passing', effect: 'Your players earn 2 SPP for a Completion instead of 1.' },
+  { roll: 11, name: 'Dazzling Catching', effect: 'Your players earn 1 SPP for catching the ball from a Pass Action.' },
+  { roll: 12, name: 'Fan Interaction', effect: 'If an opposing player is injured (Casualty) after being pushed into the crowd, the player who pushed them earns 2 SPP.' },
+  { roll: 13, name: 'Fouling Frenzy', effect: 'Your players earn 2 SPP for a Casualty caused by a Foul.' },
+  { roll: 14, name: 'Throw a Rock', effect: 'Once per game, at the start of one of your turns: pick an opposing player on the pitch at random and roll a D6; on 4+ they are Knocked Down.' },
+  { roll: 15, name: 'Under Scrutiny', effect: 'An opposing player who breaks armour with a Foul is Sent-off automatically, double or not.' },
+  { roll: 16, name: 'Intensive Training', effect: 'One of your players, picked at random, gains a Primary skill of your choice for this game.' },
 ];
 
 export const DESPERATE_MEASURES: TableRow[] = [
@@ -136,8 +156,66 @@ export const SEVENS_INDUCEMENTS: Inducement[] = [
   { id: 'measures', name: 'Desperate Measures', max: 5, cost: flat(50_000), blocked: anyone, effect: 'Roll on the Desperate Measures table (D8) once for each. Each can be used once in the game.' },
 ];
 
+/** The BB2025 rulebook's common inducements for eleven-a-side play. Star Players and Mercenaries go in "other". */
+export const CORE_INDUCEMENTS: Inducement[] = [
+  { id: 'prayers', name: 'Prayers to Nuffle', max: 3, cost: flat(25_000), blocked: anyone, effect: 'Roll on the Prayers to Nuffle table (D16) once for each, re-rolling repeats.' },
+  { id: 'coaches', name: 'Part-time Assistant Coaches', max: 5, cost: flat(20_000), blocked: anyone, effect: '+1 Assistant Coach for this game.' },
+  { id: 'cheerleaders', name: 'Temp Agency Cheerleaders', max: 5, cost: flat(5_000), blocked: anyone, effect: '+1 Cheerleader for this game.' },
+  { id: 'mascot', name: 'Team Mascot', max: 1, cost: flat(25_000), blocked: anyone, effect: 'An extra team re-roll each half, but roll a D6 to use it: on 1-3 it is lost for the half. May re-roll a natural 1 for Cheering Fans.' },
+  { id: 'weather-mage', name: 'Weather Mage', max: 1, cost: flat(25_000), blocked: anyone, effect: 'Once per game, at the start of one of your turns: roll on the Weather table with up to ±2.' },
+  { id: 'kegs', name: "Blitzer's Best Kegs", max: 2, cost: flat(50_000), blocked: anyone, effect: '+1 to rolls to recover KO\'d players.' },
+  {
+    id: 'bribes', name: 'Bribes', blocked: anyone, max: 3,
+    cost: (r) => (has(r, 'Bribery and Corruption') ? 50_000 : 100_000),
+    effect: 'When a player is Sent-off: roll a D6; on 2+ they stay and there is no Turnover. On a 1 the bribe is wasted.',
+    note: (r) => (has(r, 'Bribery and Corruption') ? 'Bribery and Corruption: 0-6 at 50,000' : null),
+  },
+  { id: 'training', name: 'Extra Team Training', max: 8, cost: flat(100_000), blocked: anyone, effect: '+1 team re-roll for this game.' },
+  {
+    id: 'mortuary', name: 'Mortuary Assistant', max: 1, cost: flat(100_000),
+    blocked: (r) => (has(r, 'Masters of Undeath') ? null : 'Only Masters of Undeath teams.'),
+    effect: 'Once per game, re-roll a failed Regeneration roll.',
+  },
+  {
+    id: 'plague', name: 'Plague Doctor', max: 1, cost: flat(100_000),
+    blocked: (r) => (has(r, 'Favoured of Nurgle') || has(r, 'Favoured of... (choose') ? null : 'Only teams Favoured of Nurgle.'),
+    effect: 'Once per game, re-roll a failed Regeneration roll, or use as an Apothecary.',
+    note: (r) => (has(r, 'Favoured of... (choose') ? 'Only if your team chose Nurgle as its favour' : null),
+  },
+  {
+    id: 'rookies', name: 'Riotous Rookies', max: 1, cost: flat(150_000),
+    blocked: (r) => (has(r, 'Low Cost Linemen') ? null : 'Only teams with Low Cost Linemen.'),
+    effect: '2D3+1 extra Journeymen for this game (they may take the team above 16).',
+  },
+  {
+    id: 'apothecary', name: 'Wandering Apothecary', max: 2, cost: flat(100_000),
+    blocked: (r) => (getRoster(r)?.apothecary ? null : 'Only teams that may hire an Apothecary.'),
+    effect: 'An extra Apothecary for this game.',
+  },
+  {
+    id: 'chef', name: 'Halfling Master Chef', max: 1, blocked: anyone,
+    cost: (r) => (r === 'halfling' ? 100_000 : 300_000),
+    effect: 'At the start of each half roll 3D6: for each 4+ you gain a team re-roll and the opponent loses one.',
+    note: (r) => (r === 'halfling' ? 'Halfling team: 100,000' : null),
+  },
+  {
+    id: 'referee', name: 'Biased Referee: Dodgy League Rep', max: 1, blocked: anyone,
+    cost: (r) => (has(r, 'Bribery and Corruption') ? 80_000 : 120_000),
+    effect: 'After an opposing Foul, roll a D6: on 5+ the fouler is Sent-off. +1 when you Argue the Call (a natural 1 still fails).',
+    note: (r) => (has(r, 'Bribery and Corruption') ? 'Bribery and Corruption: 80,000' : null),
+  },
+  { id: 'bugman', name: 'Infamous Coaching Staff: Josef Bugman', max: 1, cost: flat(100_000), blocked: anyone, effect: '+1 to recover KO\'d players; once per game, before the kick-off, set up D3 of your players again.' },
+  { id: 'wizard', name: 'Wizard: Sports-Wizard', max: 1, cost: flat(150_000), blocked: anyone, effect: 'Once per game, at the end of a turn: Fireball (a square and its neighbours, 4+ to hit) or Zap! (turn a player into a Frog).' },
+];
+
+/** Most of one inducement a team may buy (Bribery and Corruption doubles the Bribes on the core list). */
+export const inducementMax = (ind: Inducement, rosterId: string, rules: Ruleset) =>
+  ind.id === 'bribes' && !isSevens(rules) && has(rosterId, 'Bribery and Corruption') ? 6 : ind.max;
+
 export const isSevens = (rules: Ruleset) => rules.playersOnPitch === 7;
-export const inducementList = (rules: Ruleset) => (isSevens(rules) ? SEVENS_INDUCEMENTS : []);
+export const inducementList = (rules: Ruleset) => (isSevens(rules) ? SEVENS_INDUCEMENTS : CORE_INDUCEMENTS);
+/** The Prayers to Nuffle table for this ruleset. */
+export const prayersTable = (rules: Ruleset) => (isSevens(rules) ? PRAYERS_SEVENS : PRAYERS_CORE);
 
 // ---------------------------------------------------------------- team value for the game
 
@@ -173,7 +251,7 @@ export interface GameNightSide {
   fanFactor?: number;
   /** Inducements bought: id -> count. */
   buys: Record<string, number>;
-  /** Gold spent on inducements not on the list (11s, or house extras). */
+  /** Gold spent on inducements not on the list (Star Players, Mercenaries, house extras). */
   other?: number;
   /** Purchases locked in: Prayers and Desperate Measures are rolled. */
   ready?: boolean;
@@ -256,7 +334,8 @@ export function budgetErrors(gn: GameNight, ctx: Ctx): string[] {
       const n = side.buys[ind.id] ?? 0;
       if (!n) continue;
       if (!Number.isInteger(n) || n < 0) errors.push(`${team.name}: invalid number of ${ind.name}.`);
-      if (n > ind.max) errors.push(`${team.name}: at most ${ind.max} × ${ind.name}.`);
+      const max = inducementMax(ind, team.rosterId, ctx.rules);
+      if (n > max) errors.push(`${team.name}: at most ${max} × ${ind.name}.`);
       const why = ind.blocked(team.rosterId);
       if (why) errors.push(`${team.name}: ${ind.name}: ${why}`);
     }
@@ -352,7 +431,7 @@ export function applyGameNight(
       const errors = budgetErrors(next, ctx).filter((e) => e.startsWith(`${ctx[s].name}:`));
       if (errors.length) throw new GameNightError(errors.join(' '));
       next[s].ready = true;
-      next[s].prayers = rollUnique(next[s].buys.prayers ?? 0, 8, rng);
+      next[s].prayers = rollUnique(next[s].buys.prayers ?? 0, prayersTable(ctx.rules).length, rng);
       next[s].measures = rollUnique(next[s].buys.measures ?? 0, 8, rng);
       return next;
     }

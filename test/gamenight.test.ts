@@ -4,7 +4,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
-  DESPERATE_MEASURES, KICKOFF_CORE, KICKOFF_SEVENS, PRAYERS_SEVENS, SEVENS_INDUCEMENTS, WEATHER,
+  CORE_INDUCEMENTS, DESPERATE_MEASURES, KICKOFF_CORE, KICKOFF_SEVENS, PRAYERS_CORE, PRAYERS_SEVENS, SEVENS_INDUCEMENTS, WEATHER, inducementMax, prayersTable,
   applyGameNight, budgetErrors, budgets, emptyGameNight, gameCtv, journeymanPosition, journeymenNeeded, lookup, parseGameNight, rollUnique,
   type Ctx, type GameNight, type GameNightAction,
 } from '../src/shared/gamenight.ts';
@@ -146,12 +146,21 @@ describe('petty cash', () => {
     expect(budgetErrors({ ...emptyGameNight(), home: { buys: {}, other: 3_000 } }, c).join()).toMatch(/5,000s/);
   });
 
-  it('11s games record a gold amount instead of the Sevens list', () => {
-    const rich = humans(); rich.treasury = 200_000;
+  it('11s games use the BB2025 list, with Star Players and Mercenaries as a gold amount', () => {
+    const rich = humans(); rich.treasury = 400_000;
     const c: Ctx = { home: rich, away: linemen('human', 7), rules: CLASSIC };
-    expect(() => applyGameNight(emptyGameNight(), { type: 'buy', side: 'home', buys: { prayers: 1 } }, c, both)).toThrow(/unknown inducement/);
-    const gn = applyGameNight(emptyGameNight(), { type: 'buy', side: 'home', buys: {}, other: 60_000 }, c, both);
-    expect(budgets(gn, c).home.fromTreasury).toBe(60_000);
+    expect(() => applyGameNight(emptyGameNight(), { type: 'buy', side: 'home', buys: { measures: 1 } }, c, both)).toThrow(/unknown inducement/);
+    expect(() => applyGameNight(emptyGameNight(), { type: 'buy', side: 'home', buys: { bribes: 4 } }, c, both)).toThrow(/at most 3/);
+    expect(() => applyGameNight(emptyGameNight(), { type: 'buy', side: 'home', buys: { rookies: 1 } }, c, both)).toThrow(/Low Cost Linemen/);
+    let gn = applyGameNight(emptyGameNight(), { type: 'buy', side: 'home', buys: { prayers: 3, mascot: 1 }, other: 60_000 }, c, both);
+    expect(budgets(gn, c).home.fromTreasury).toBe(3 * 25_000 + 25_000 + 60_000);
+    // the D16 table, re-rolling repeats
+    gn = applyGameNight(gn, { type: 'ready', side: 'home' }, c, { ...both, rng: dice(16, 16, 16, 9, 1) });
+    expect(gn.home.prayers).toEqual([16, 9, 1]);
+    expect(PRAYERS_CORE.map((r) => r.roll)).toEqual(Array.from({ length: 16 }, (_, i) => i + 1));
+    expect(lookup(prayersTable(CLASSIC), 16).name).toBe('Intensive Training');
+    expect(inducementMax(CORE_INDUCEMENTS.find((i) => i.id === 'bribes')!, 'goblin', CLASSIC)).toBe(6);
+    expect(CORE_INDUCEMENTS.find((i) => i.id === 'bribes')!.cost('goblin')).toBe(50_000);
   });
 });
 

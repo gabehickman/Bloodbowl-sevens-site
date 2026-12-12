@@ -775,7 +775,7 @@ export function applyBoardAction(input: BoardState, action: BoardAction, ctx: Ac
       const parts: string[] = [];
       const results: string[] = [];
       for (const p of kod) {
-        const bonus = Math.max(0, Math.min(2, Math.trunc(action.bonus?.[p.side] ?? 0)));
+        const bonus = Math.max(0, Math.min(3, Math.trunc(action.bonus?.[p.side] ?? 0)));
         const r = d6();
         const ok = r + bonus >= 4;
         if (ok) p.dugout = 'reserves';
