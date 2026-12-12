@@ -97,7 +97,7 @@ const pick = async (scope, re) => {
   await sel.selectOption(val);
 };
 
-/** After "Roll random skill": keep the first of the two rolled skills (the same one twice is gained at once). */
+/** After "Roll <category>" (a random Primary skill): keep the first of the two rolled skills (the same one twice is gained at once). */
 async function keepRolledSkill(page, shotName) {
   const take = page.locator('.modal button', { hasText: /^Take [A-Z]/ }).first();
   for (let i = 0; i < 40; i++) {
@@ -306,7 +306,7 @@ let browser;
   if (await lvl.count()) {
     await lvl.click();
     await snap(a, 'advance-modal', false);
-    await a.click('.modal button:has-text("Roll random skill")');
+    await a.locator('.modal button.primary', { hasText: /^\s*Roll (?!D8)/ }).first().click(); // the first Primary category
     await keepRolledSkill(a);
   } else errors.push('No level-up button after a 3 TD game');
   // tabs
@@ -1054,7 +1054,7 @@ let browser;
     await a.click('.modal button[aria-label="Close"]');
     // a random Primary skill: two are rolled and the coach keeps one (or the same one twice is gained)
     await row1.locator('button.level-up').click();
-    await a.click('.modal button:has-text("Roll random skill")');
+    await a.locator('.modal button.primary', { hasText: /^\s*Roll (?!D8)/ }).first().click(); // the first Primary category
     await keepRolledSkill(a, 'random-skill-pick');
     // release the last player, show them, bring them back
     const lastRow = a.locator('table tbody tr').last();

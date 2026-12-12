@@ -404,14 +404,15 @@ function swissStage(input: StageInput, b: Builder): StageProgress {
   const active = teams.filter((t) => !b.withdrawn.has(t));
   if (!busy && current < cfg.rounds && active.length >= 2) {
     const round = current + 1;
-    const ranked = round === 1 ? dutch(active) : tableFor(input, teams, null, byes()).map((r) => r.teamId).filter((t) => active.includes(t));
-    let list = ranked;
+    // by seed in round 1, by the table after; the bye goes to the lowest-placed team that has not had one
+    let list = round === 1 ? [...active] : tableFor(input, teams, null, byes()).map((r) => r.teamId).filter((t) => active.includes(t));
     if (list.length % 2) {
       const hadBye = new Set(b.memo.byes.map((x) => x.team));
       const bye = [...list].reverse().find((t) => !hadBye.has(t)) ?? list[list.length - 1];
       b.memo.byes.push({ round, team: bye, grp: 0 });
       list = list.filter((t) => t !== bye);
     }
+    if (round === 1) list = dutch(list);
     const met = new Set(input.matches.filter(live).map((m) => pairKey(m.home, m.away)));
     const coach = input.coachOf ?? {};
     const pen = (x: number, y: number) => met.has(pairKey(x, y)) ? 2 : cfg.avoidSameCoach && coach[x] != null && coach[x] === coach[y] ? 1 : 0;
@@ -502,10 +503,16 @@ function singleElimStage(input: StageInput, b: Builder): StageProgress {
     if (!b.memo.draws[first]) {
       const size = nextPow2(teams.length);
       if (cfg.draw === 'sequential') {
+        // the top seeds get the byes; each then meets the winner of a first-round game (the lowest seeds'
+        // game for the top seed), rather than another bye team
         const byes = teams.slice(0, size - teams.length);
         const playing = teams.slice(size - teams.length);
-        const slots: (number | null)[] = byes.flatMap((t) => [t, null]);
-        for (let i = 0; i < playing.length / 2; i++) slots.push(playing[i], playing[playing.length - 1 - i]);
+        const games: number[][] = [];
+        for (let i = 0; i < playing.length / 2; i++) games.push([playing[i], playing[playing.length - 1 - i]]);
+        games.reverse();
+        const slots: (number | null)[] = [];
+        for (const t of byes) { slots.push(t, null); const g = games.shift(); if (g) slots.push(...g); }
+        for (const g of games) slots.push(...g);
         b.memo.draws[first] = slots;
       } else {
         b.memo.draws[first] = bracketOrder(size).map((s) => teams[s - 1] ?? null);

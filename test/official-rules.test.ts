@@ -184,7 +184,10 @@ describe('between games', () => {
   it('a random Primary skill is rolled twice and the coach keeps one', () => {
     let t = humans();
     t.players[0].sppEarned = 50;
-    const first = act(t, { type: 'advance_skill', playerId: t.players[0].id, source: 'primary', method: 'random' }, HYBRID, d6(1, 6));
+    // a position with two Primary categories must say which one to roll in
+    expect(() => act(t, { type: 'advance_skill', playerId: t.players[0].id, source: 'primary', method: 'random' }, HYBRID)).toThrow(/Choose the Primary category/);
+    expect(() => act(t, { type: 'advance_skill', playerId: t.players[0].id, source: 'primary', method: 'random', category: 'P' }, HYBRID)).toThrow(/not a Primary category/);
+    const first = act(t, { type: 'advance_skill', playerId: t.players[0].id, source: 'primary', method: 'random', category: 'S' }, HYBRID, d6(1, 6));
     t = first.team;
     const pending = t.players[0].pendingRandomSkill!;
     expect(pending.options).toHaveLength(2);
@@ -193,7 +196,7 @@ describe('between games', () => {
     expect(t.players[0].advancements[0]).toMatchObject({ skill: pending.options[0], method: 'random', source: 'primary' });
     expect(t.players[0].pendingRandomSkill).toBeUndefined();
     // the same skill twice: it is simply gained
-    const same = act(t, { type: 'advance_skill', playerId: t.players[0].id, source: 'primary', method: 'random' }, HYBRID, d6(2, 2)).team;
+    const same = act(t, { type: 'advance_skill', playerId: t.players[0].id, source: 'primary', method: 'random', category: 'G' }, HYBRID, d6(2, 2)).team;
     expect(same.players[0].advancements).toHaveLength(2);
     expect(() => act(t, { type: 'pick_random_skill', playerId: t.players[1].id, skill: 'Block' }, HYBRID)).toThrow(/No random skill roll/);
   });

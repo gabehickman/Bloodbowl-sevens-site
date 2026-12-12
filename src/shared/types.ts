@@ -132,6 +132,8 @@ export interface Team {
   dedicatedFans: number;
   players: Player[];
   record: { w: number; d: number; l: number };
+  /** The part of `record` from friendlies this season: no re-draft bonus for those (only League Fixtures count). */
+  friendlyRecord?: { w: number; d: number; l: number };
   /** Bumped every time a player is hired, used to build unique ids. */
   seq: number;
   notes?: string;

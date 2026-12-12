@@ -97,13 +97,16 @@ export function teamAwards(rosterId: string, awards: SppAwards): SppAwards {
   return { ...awards, td: Math.max(0, awards.td - 1), cas: awards.cas + 1 };
 }
 
-/** The final score: a team whose opponent concedes wins 2-0 unless it had already scored more. */
+/**
+ * The final score: a team whose opponent concedes wins 2-0, or X-0 if it had already scored more than
+ * two (BB2025: "they will count as winning X-0"). The conceding team's touchdowns do not count.
+ */
 export function finalScore(report: MatchReport): [number, number] {
   const tds: [number, number] = [sideScore(report.home), sideScore(report.away)];
   if (!report.conceded) return tds;
   const winner = report.conceded === 'home' ? 1 : 0;
-  if (tds[winner] > 2) return tds;
-  return winner === 0 ? [2, 0] : [0, 2];
+  const x = Math.max(2, tds[winner]);
+  return winner === 0 ? [x, 0] : [0, x];
 }
 
 /** Penalties for conceding apply unless the concession was "without penalty". */
@@ -139,7 +142,8 @@ export function computeWinnings(report: MatchReport, side: 'home' | 'away', rule
     if (report.conceded === side) return 0;
     return (nn(report.fanAttendance) + tds) * rules.winningsPerUnit;
   }
-  return (nn(report.fanAttendance) / 2 + tds + (mine.stalled ? 0 : 1)) * rules.winningsPerUnit;
+  // whole gold pieces, whatever the unit (half the attendance can be a half)
+  return Math.floor((nn(report.fanAttendance) / 2 + tds + (mine.stalled ? 0 : 1)) * rules.winningsPerUnit);
 }
 
 function validateSide(team: Team, side: SideReport, label: string, rules: Ruleset, mvpMax: number, concededWithPenalty: boolean): string[] {
@@ -231,9 +235,19 @@ export function rollExpensiveMistakes(treasury: number, rng: () => number = Math
   return { roll, result, loss, label: `${label}, rolled ${roll}` };
 }
 
+/** Could this D6 on the Expensive Mistakes table cost this much at this Treasury? */
+export function mistakeLossFits(treasury: number, roll: number, loss: number): boolean {
+  if (!Number.isInteger(roll) || roll < 1 || roll > 6) return false;
+  const result = expensiveMistake(treasury, roll);
+  if (result === 'Minor Incident') return [10_000, 20_000, 30_000].includes(loss);
+  if (result === 'Major Incident') return loss === treasury - Math.floor(treasury / 2 / 5_000) * 5_000;
+  if (result === 'Catastrophe') return Array.from({ length: 11 }, (_, i) => Math.max(0, treasury - (i + 2) * 10_000)).includes(loss);
+  return loss === 0;
+}
+
 function applySide(
   team: Team, side: SideReport, result: 'W' | 'D' | 'L', winnings: number, rules: Ruleset, matchId: number,
-  conceded: boolean, rng: () => number,
+  conceded: boolean, rng: () => number, friendly = false,
 ): string[] {
   const log: string[] = [];
   const sevens = rules.progression === 'sevens';
@@ -246,7 +260,8 @@ function applySide(
   for (const p of activePlayers(team)) {
     if (served.includes(p)) continue;
     const line = side.players[p.id] ?? {};
-    if (line.played === false) continue;
+    // a Temporarily Retired player only plays if the report says so (as the report check assumes)
+    if (line.played === false || (p.tempRetired && line.played !== true)) continue;
     p.career.games++;
     p.career.td += nn(line.td);
     p.career.cas += nn(line.cas);
@@ -272,9 +287,9 @@ function applySide(
   if (conceded && rules.progression === 'spp') log.push('SPP earned in this game are lost (conceded).');
   // Sevens: any player not removed as a Casualty in this game may gain the skill, including those who sat it out.
   for (const p of activePlayers(team)) if (!(side.players[p.id]?.injury && side.players[p.id].injury !== 'none')) eligible.push(p.id);
-  if (result === 'W') team.record.w++;
-  else if (result === 'D') team.record.d++;
-  else team.record.l++;
+  const key = result === 'W' ? 'w' : result === 'D' ? 'd' : 'l';
+  team.record[key]++;
+  if (friendly) { team.friendlyRecord ??= { w: 0, d: 0, l: 0 }; team.friendlyRecord[key]++; }
 
   // Inducements were paid for before the game.
   if (side.inducementSpend) {
@@ -334,7 +349,9 @@ function applySide(
   // 5. Expensive Mistakes: judged on the treasury at this step (after winnings).
   if (rules.expensiveMistakes && team.treasury >= POSTGAME.expensiveMistakesThreshold) {
     // Not rolled on the report: the site rolls it, so the step is never skipped.
-    const m = side.mistakesRoll != null && side.mistakesLoss != null
+    // A loss rolled at the table is kept only if that roll could give it at this Treasury; otherwise the
+    // site rolls the rest of the result itself (the D3 or 2D6) from the reported D6.
+    const m = side.mistakesRoll != null && side.mistakesLoss != null && mistakeLossFits(team.treasury, side.mistakesRoll, side.mistakesLoss)
       ? { loss: side.mistakesLoss, label: side.mistakesLabel ?? `rolled ${side.mistakesRoll}` }
       : rollExpensiveMistakes(team.treasury, rng, side.mistakesRoll ?? undefined);
     const loss = Math.min(team.treasury, m.loss);
@@ -415,8 +432,8 @@ export function applyMatch(
   }
   const res = (s: 'home' | 'away') => (winner === null ? 'D' : winner === s ? 'W' : 'L') as 'W' | 'D' | 'L';
   const won = (s: 'home' | 'away') => computeWinnings(report, s, rules) * (report[s].winningsOverride != null ? 1 : winningsFactor);
-  const homeLog = applySide(home, report.home, res('home'), won('home'), rules, matchId, penalised(report, 'home'), rng);
-  const awayLog = applySide(away, report.away, res('away'), won('away'), rules, matchId, penalised(report, 'away'), rng);
+  const homeLog = applySide(home, report.home, res('home'), won('home'), rules, matchId, penalised(report, 'home'), rng, !!opts.friendly);
+  const awayLog = applySide(away, report.away, res('away'), won('away'), rules, matchId, penalised(report, 'away'), rng, !!opts.friendly);
   if (winningsFactor !== 1) for (const l of [homeLog, awayLog]) l.unshift(`Play-off game: winnings x${winningsFactor}.`);
   if (report.conceded) (report.conceded === 'home' ? homeLog : awayLog).unshift(report.concededWithoutPenalty ? 'Conceded without penalty (could not field 3 players).' : 'Conceded the match.');
   return { home, away, score, cas, winner, homeLog, awayLog };

@@ -337,7 +337,9 @@ export interface RedraftBudget { base: number; treasury: number; bonus: number; 
  * 20k per win and 10k per draw, at most 1,300k (recommended).
  */
 export function redraftBreakdown(team: Team, rules: Ruleset = DEFAULT_RULESET): RedraftBudget {
-  const { w, d, l } = team.record;
+  // only League Fixtures earn the bonus: friendlies are taken out
+  const f = team.friendlyRecord ?? { w: 0, d: 0, l: 0 };
+  const [w, d, l] = [team.record.w - f.w, team.record.d - f.d, team.record.l - f.l];
   const bonus = (w + d + l) * (rules.redraftPerGame ?? 0) + w * (rules.redraftPerWin ?? 0) + d * (rules.redraftPerDraw ?? 0);
   const uncapped = rules.redraftBase + team.treasury + bonus;
   const total = rules.redraftCap == null ? uncapped : Math.min(uncapped, rules.redraftCap);
@@ -375,7 +377,7 @@ export type TeamAction =
   | { type: 'drop_staff'; staff: Staff }
   | { type: 'set_veteran'; playerId: string }
   // SPP mode
-  | { type: 'advance_skill'; playerId: string; source: SkillSource; method: 'random' | 'chosen'; skill?: string; viaCharacteristic?: boolean }
+  | { type: 'advance_skill'; playerId: string; source: SkillSource; method: 'random' | 'chosen'; skill?: string; viaCharacteristic?: boolean; category?: string }
   | { type: 'pick_random_skill'; playerId: string; skill: string }
   | { type: 'roll_characteristic'; playerId: string }
   | { type: 'take_characteristic'; playerId: string; stat: StatKey }
@@ -553,8 +555,16 @@ export function applyTeamAction(
       const spp = action.viaCharacteristic ? p.pendingCharacteristic!.spp : advancementCost(p, costKey, rules);
       if (spp == null) throw new RuleError('This player has reached the maximum number of advancements.');
       if (!action.viaCharacteristic && sppAvailable(p) < spp) throw new RuleError(`Needs ${spp} SPP (has ${sppAvailable(p)}).`);
-      const pool = eligibleSkills(team, p, action.source, { banned: rules.bannedSkills });
-      if (!pool.length) throw new RuleError('No skills left to take from those categories.');
+      // A random skill comes from one Primary category the coach chooses (FAQ: "Choose a Skill Category. Roll a D6…")
+      let category: string | undefined;
+      if (action.method === 'random') {
+        const cats = positionFor(team, p).primary;
+        category = action.category ?? (cats.length === 1 ? cats[0] : undefined);
+        if (!category) throw new RuleError(`Choose the Primary category to roll in (${cats.map(categoryName).join(' or ')}).`);
+        if (!cats.includes(category)) throw new RuleError(`${categoryName(category)} is not a Primary category for this player.`);
+      }
+      const pool = eligibleSkills(team, p, action.source, { banned: rules.bannedSkills, category });
+      if (!pool.length) throw new RuleError(category ? `No ${categoryName(category)} skills left for this player.` : 'No skills left to take from those categories.');
       if (action.method === 'random') {
         // Roll twice and choose one of the two (the same skill twice means that skill).
         const a = pool[Math.floor(rng() * pool.length)];
@@ -562,10 +572,10 @@ export function applyTeamAction(
         p.sppSpent += spp;
         if (a === b) {
           p.advancements.push({ kind: 'skill', skill: a.name, category: a.category, source: 'primary', method: 'random', spp, value: skillValue(a.name, 'primary') });
-          return { team, message: `#${p.number} ${p.name} rolled ${a.name} twice and gained it (random primary, ${spp} SPP).` };
+          return { team, message: `#${p.number} ${p.name} rolled ${a.name} twice and gained it (random ${categoryName(category!)}, ${spp} SPP).` };
         }
         p.pendingRandomSkill = { options: [a.name, b.name], spp };
-        return { team, message: `#${p.number} ${p.name} rolled ${a.name} and ${b.name} (random primary, ${spp} SPP spent): choose one.` };
+        return { team, message: `#${p.number} ${p.name} rolled ${a.name} and ${b.name} (random ${categoryName(category!)}, ${spp} SPP spent): choose one.` };
       }
       const skillDef = pool.find((s) => s.name === action.skill);
       if (!skillDef) throw new RuleError(`${action.skill ?? 'That skill'} is not available to this player as a ${action.source} skill.`);
@@ -826,6 +836,7 @@ export function applyTeamAction(
       team.proOffers = [];
       team.season = (team.season ?? 1) + 1;
       team.record = { w: 0, d: 0, l: 0 };
+      delete team.friendlyRecord;
       check();
       return { team, message: `Re-drafted for season ${team.season}: kept ${kept.length} players, spent ${k(total)} of ${k(budget)}; treasury ${k(team.treasury)}.` };
     }

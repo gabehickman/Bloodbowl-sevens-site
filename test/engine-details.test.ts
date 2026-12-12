@@ -9,7 +9,7 @@ import {
   applyTeamAction, buildNewTeam, compositionErrors, pendingAdvancements, playerProfile, playerValue, statCanImprove, teamValue,
   type NewTeamRequest, type TeamAction,
 } from '../src/shared/engine.ts';
-import { applyMatch, computeWinnings, rollExpensiveMistakes, type MatchReport } from '../src/shared/postgame.ts';
+import { applyMatch, computeWinnings, mistakeLossFits, rollExpensiveMistakes, type MatchReport } from '../src/shared/postgame.ts';
 import { PRESETS, type Ruleset } from '../src/shared/ruleset.ts';
 import { ADVANCEMENT_COSTS } from '../src/shared/config.ts';
 import type { Team } from '../src/shared/types.ts';
@@ -74,14 +74,14 @@ describe('characteristic improvements', () => {
     const banAll: Ruleset = { ...HYBRID, bannedSkills: SKILLS.map((s) => s.name) };
     const t = humans(banAll);
     t.players[3].sppEarned = 50;
-    expect(() => act(t, { type: 'advance_skill', playerId: t.players[3].id, source: 'primary', method: 'random' }, banAll)).toThrow(/No skills left/);
+    expect(() => act(t, { type: 'advance_skill', playerId: t.players[3].id, source: 'primary', method: 'random', category: 'G' }, banAll)).toThrow(/No General skills left/);
   });
 
   it('names levels by the number of advancements', () => {
     let t = humans();
     expect(playerProfile(t, t.players[0]).level).toBe('Rookie');
     t.players[0].sppEarned = 3;
-    t = act(t, { type: 'advance_skill', playerId: t.players[0].id, source: 'primary', method: 'random' }, HYBRID, dice(0));
+    t = act(t, { type: 'advance_skill', playerId: t.players[0].id, source: 'primary', method: 'random', category: 'G' }, HYBRID, dice(0));
     expect(playerProfile(t, t.players[0]).level).toBe(ADVANCEMENT_COSTS[0].title);
   });
 });
@@ -245,8 +245,11 @@ describe('post-game details', () => {
     const minor = { players: {}, mistakesRoll: 1, mistakesLoss: 20_000 };
     const r = applyMatch(home, humans(), base({ home: minor }), HYBRID, 1);
     expect(r.home.treasury).toBe(100_000 + won - 20_000);
-    const all = applyMatch(home, humans(), base({ home: { ...minor, mistakesLoss: 500_000 } }), HYBRID, 1);
-    expect(all.home.treasury).toBe(0);
+    // a loss the reported roll could not give is not trusted: the site rolls the Minor Incident's D3 itself
+    const wrong = applyMatch(home, humans(), base({ home: { ...minor, mistakesLoss: 500_000 } }), HYBRID, 1, () => 0.99);
+    expect(wrong.home.treasury).toBe(100_000 + won - 30_000);
+    expect(mistakeLossFits(650_000, 1, 0)).toBe(false);
+    expect(mistakeLossFits(650_000, 1, 650_000 - 70_000)).toBe(true);
     const off = applyMatch(home, humans(), base({ home: minor }), { ...OFFICIAL, expensiveMistakes: false }, 1);
     expect(off.home.treasury).toBe(100_000 + won); // ruleset without Expensive Mistakes
     // under 100k after winnings: no roll at all

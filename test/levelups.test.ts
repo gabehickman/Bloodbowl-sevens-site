@@ -68,7 +68,7 @@ describe('Star Player Points: every position reaches six advancements', () => {
       if (route === 'chosenPrimary' && prim.length) {
         step(t, { type: 'advance_skill', playerId: p.id, source: 'primary', method: 'chosen', skill: prim[0].name }, SPP);
       } else if (route === 'randomPrimary' && prim.length) {
-        step(t, { type: 'advance_skill', playerId: p.id, source: 'primary', method: 'random' }, SPP);
+        step(t, { type: 'advance_skill', playerId: p.id, source: 'primary', method: 'random', category: prim[0].category }, SPP);
         const pending = me(t.team).pendingRandomSkill;
         if (pending) {
           expect(pending.options).toHaveLength(2);

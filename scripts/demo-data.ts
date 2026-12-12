@@ -181,7 +181,8 @@ export async function seedDemo(base: string, log: (s: string) => void = () => {}
     const { team } = await getTeam(teamId);
     if (levelUps) {
       for (const p of team.players.filter((x) => x.status === 'active')) {
-        if (rand() < 0.5) await c.call('POST', `/teams/${teamId}/action`, { type: 'advance_skill', playerId: p.id, source: 'primary', method: 'random' });
+        const category = getRoster(team.rosterId)?.positions.find((x) => x.id === p.positionId)?.primary[0];
+        if (rand() < 0.5) await c.call('POST', `/teams/${teamId}/action`, { type: 'advance_skill', playerId: p.id, source: 'primary', method: 'random', category });
       }
     }
     const lineman = getRoster(team.rosterId)!.positions.find((p) => p.keywords?.includes('Lineman'))!;

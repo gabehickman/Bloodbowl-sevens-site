@@ -753,7 +753,7 @@ describe('8. SPP level-ups (Sevens + BB2025 progression)', () => {
     expect(pending.roll).toBeLessThanOrEqual(8);
     expect(rolled.sppSpent).toBe(ADVANCEMENT_COSTS[0].characteristic);
     refused(await ana.act(ids.anaOrcs, { type: 'roll_characteristic', playerId: p1.id }), 400, 'Already rolled');
-    refused(await ana.act(ids.anaOrcs, { type: 'advance_skill', playerId: p1.id, source: 'primary', method: 'random' }), 400, 'Finish the characteristic');
+    refused(await ana.act(ids.anaOrcs, { type: 'advance_skill', playerId: p1.id, source: 'primary', method: 'random', category: 'G' }), 400, 'Finish the characteristic');
     const notOffered = (['MA', 'ST', 'AG', 'PA', 'AV'] as const).find((s) => !pending.options.includes(s));
     if (notOffered) refused(await ana.act(ids.anaOrcs, { type: 'take_characteristic', playerId: p1.id, stat: notOffered }), 400, 'not an option');
     if (pending.options.length) {
@@ -772,11 +772,11 @@ describe('8. SPP level-ups (Sevens + BB2025 progression)', () => {
     await ana.ok('POST', `/teams/${ids.anaOrcs}/action`, { type: 'adjust', playerId: p1.id, spp: 500 });
     for (let i = 1; i < 6; i++) {
       // A random Primary skill is rolled twice; the coach keeps one of the two
-      const rolled = (await ana.ok('POST', `/teams/${ids.anaOrcs}/action`, { type: 'advance_skill', playerId: p1.id, source: 'primary', method: 'random' })).team.players[1] as Player;
+      const rolled = (await ana.ok('POST', `/teams/${ids.anaOrcs}/action`, { type: 'advance_skill', playerId: p1.id, source: 'primary', method: 'random', category: 'G' })).team.players[1] as Player;
       if (rolled.pendingRandomSkill) {
         const [a, b] = rolled.pendingRandomSkill.options;
         expect(a).not.toBe(b);
-        refused(await ana.act(ids.anaOrcs, { type: 'advance_skill', playerId: p1.id, source: 'primary', method: 'random' }), 400, 'Pick one of the two');
+        refused(await ana.act(ids.anaOrcs, { type: 'advance_skill', playerId: p1.id, source: 'primary', method: 'random', category: 'G' }), 400, 'Pick one of the two');
         refused(await ana.act(ids.anaOrcs, { type: 'pick_random_skill', playerId: p1.id, skill: 'Made Up' }), 400, 'one of the two');
         await ana.ok('POST', `/teams/${ids.anaOrcs}/action`, { type: 'pick_random_skill', playerId: p1.id, skill: b });
       }
@@ -784,7 +784,7 @@ describe('8. SPP level-ups (Sevens + BB2025 progression)', () => {
     const full = (await T()).team.players[1];
     expect(full.advancements).toHaveLength(6);
     expect(new Set(full.advancements.filter((a) => a.kind === 'skill').map((a: any) => a.skill)).size).toBe(full.advancements.filter((a) => a.kind === 'skill').length);
-    refused(await ana.act(ids.anaOrcs, { type: 'advance_skill', playerId: p1.id, source: 'primary', method: 'random' }), 400, 'maximum number of advancements');
+    refused(await ana.act(ids.anaOrcs, { type: 'advance_skill', playerId: p1.id, source: 'primary', method: 'random', category: 'G' }), 400, 'maximum number of advancements');
     refused(await ana.act(ids.anaOrcs, { type: 'roll_characteristic', playerId: p1.id }), 400, 'maximum number of advancements');
     // the commissioner can undo the last one, refunding its SPP
     const spent = full.sppSpent;
@@ -942,8 +942,8 @@ describe('10. Re-drafting between seasons', () => {
     const active = t.players.filter((p) => p.status === 'active');
     const keep = active.slice(0, 6);
     const budget = redraftBudget(t, rules);
-    // Sevens: 600k + treasury + 10k per win last season, at most 750k
-    expect(budget).toBe(Math.min(750_000, 600_000 + t.treasury + 10_000 * t.record.w));
+    // Sevens: 600k + treasury + 10k per fixture won last season (friendlies do not count), at most 750k
+    expect(budget).toBe(Math.min(750_000, 600_000 + t.treasury + 10_000 * (t.record.w - (t.friendlyRecord?.w ?? 0))));
     const cost = keep.reduce((s, p) => s + playerValue(t, p) + 20_000, 0) + 100_000;
     const r = (await ana.ok('POST', `/teams/${ids.anaSevens}/action`, { type: 'redraft', keep: keep.map((p) => p.id), rerolls: 1, apothecary: false, assistantCoaches: 0, cheerleaders: 0 })).team as Team;
     expect(r.season).toBe(2);

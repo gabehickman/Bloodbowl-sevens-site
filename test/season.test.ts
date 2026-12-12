@@ -138,7 +138,7 @@ for (const [label, rulesetId] of [['Official Sevens advancement', OFFICIAL], ['S
         const options: TeamAction[] = [];
         const prim = eligibleSkills(team, p, 'primary', { banned: rules.bannedSkills });
         const sec = eligibleSkills(team, p, 'secondary', { banned: rules.bannedSkills });
-        if (prim.length) options.push({ type: 'advance_skill', playerId: p.id, source: 'primary', method: 'random' });
+        if (prim.length) options.push({ type: 'advance_skill', playerId: p.id, source: 'primary', method: 'random', category: pick(prim).category });
         if (prim.length) options.push({ type: 'advance_skill', playerId: p.id, source: 'primary', method: 'chosen', skill: pick(prim).name });
         if (sec.length) options.push({ type: 'advance_skill', playerId: p.id, source: 'secondary', method: 'chosen', skill: pick(sec).name });
         options.push({ type: 'roll_characteristic', playerId: p.id });

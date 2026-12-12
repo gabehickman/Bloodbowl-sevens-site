@@ -482,9 +482,13 @@ function AdvanceModal({ team, rules, player, onClose, act }: { team: Team; rules
         <div className="grid cols-2">
           {option('Random Primary skill', cost.randomPrimary, (
             <>
-              <p className="muted" style={{ margin: '0 0 0.5rem' }}>Roll twice from {pos.primary.map(categoryName).join(' / ')} (skills the player doesn't have) and keep one of the two.</p>
-              <button className="primary" disabled={cost.randomPrimary == null || avail < cost.randomPrimary || !prim.length}
-                onClick={() => confirm('Roll a random Primary skill?') && done({ type: 'advance_skill', playerId: player.id, source: 'primary', method: 'random' })}><IconDice size={16} /> Roll random skill</button>
+              <p className="muted" style={{ margin: '0 0 0.5rem' }}>Choose a Primary category, roll twice in it (skills the player doesn't have) and keep one of the two.</p>
+              <div className="btn-row">
+                {pos.primary.map((c) => (
+                  <button key={c} className="primary" disabled={cost.randomPrimary == null || avail < cost.randomPrimary || !prim.some((sk) => sk.category === c)}
+                    onClick={() => confirm(`Roll a random ${categoryName(c)} skill?`) && done({ type: 'advance_skill', playerId: player.id, source: 'primary', method: 'random', category: c })}><IconDice size={16} /> Roll {categoryName(c)}</button>
+                ))}
+              </div>
             </>
           ))}
           {option('Characteristic improvement', cost.characteristic, (

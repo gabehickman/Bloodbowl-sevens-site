@@ -64,7 +64,7 @@ interface MatchRow {
 }
 interface CompRow { id: number; name: string; format: CompetitionFormat; status: string; settings: string; state: string | null; ruleset_id: number | null; created_by: number; created_at: string }
 /** Where a competition is: the stage being played, each started stage's teams and draws, and teams that withdrew. */
-interface CompState { stage: number; stages: { firstRound: number; groups: number[][]; memo: StageMemo }[]; withdrawn: number[]; presetOrder?: number[] }
+interface CompState { stage: number; stages: { firstRound: number; groups: number[][]; memo: StageMemo }[]; withdrawn: number[]; presetOrder?: number[]; presetGroups?: number[][] }
 
 const HEX = /^#[0-9a-fA-F]{6}$/;
 const cleanColors = (c: unknown): Team['colors'] => {
@@ -263,10 +263,11 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     const tv: Record<number, number> = {};
     if (mode === 'tv') for (const id of ids) { const row = getTeamRow(id); if (row) tv[id] = teamValue(parseTeam(row), rulesFor(row)).tv; }
     let seeded = seedTeams(ids, mode, { tv });
+    let fromPreset = false;
     if (mode === 'manual') {
       const list = Array.isArray(order) ? order.map(Number) : [];
       // a new season from an old one comes with its divisions in order; teams new to it go last
-      if (!list.length && i === 0 && st.presetOrder?.length) list.push(...st.presetOrder.filter((t) => ids.includes(t)), ...ids.filter((t) => !st.presetOrder!.includes(t)));
+      if (!list.length && i === 0 && st.presetOrder?.length) { list.push(...st.presetOrder.filter((t) => ids.includes(t)), ...ids.filter((t) => !st.presetOrder!.includes(t))); fromPreset = true; }
       if (!list.length) return `${label}: the commissioner sets the seeding; put the ${ids.length} teams in order first.`;
       if (list.length !== ids.length || new Set(list).size !== ids.length || list.some((t) => !ids.includes(t))) return `${label}: the order must list each of the ${ids.length} teams going through exactly once.`;
       seeded = list;
@@ -279,7 +280,11 @@ export function createApp(db: DB, opts: AppOptions = {}) {
         (t: number) => (mode === 'random' ? 0 : from.get(t)?.place ?? -1),
         (a: number, b: number) => (from.size && from.get(a)?.grp === from.get(b)?.grp ? 2 : 0) + (cfg.avoidSameCoach && coach.get(a) === coach.get(b) ? 1 : 0));
     }
-    const groups = usesGroups(cfg.type) && cfg.groups > 1 ? makeGroups(seeded, cfg.groups, cfg.groupFill) : [seeded];
+    // a new season after promotion and relegation keeps the divisions exactly as they were worked out
+    // (their sizes can differ after a withdrawal); teams new to it join the bottom division
+    const preset = fromPreset && st.presetGroups?.length === cfg.groups ? st.presetGroups.map((g) => g.filter((t) => ids.includes(t))) : null;
+    if (preset) preset[preset.length - 1].push(...ids.filter((t) => !preset.flat().includes(t)));
+    const groups = preset ?? (usesGroups(cfg.type) && cfg.groups > 1 ? makeGroups(seeded, cfg.groups, cfg.groupFill) : [seeded]);
     if (groups.some((g) => g.length < 2) && !isFreePlay(cfg.type)) return `${label}: ${ids.length} teams cannot fill ${cfg.groups} groups with at least 2 each.`;
     const last = (db.prepare('SELECT MAX(round) AS r FROM matches WHERE competition_id = ?').get(c.id) as { r: number | null }).r ?? 0;
     st.stages[i] = { firstRound: last + 1, groups, memo: emptyMemo() };
@@ -1204,12 +1209,14 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     const first = settings.stages[0];
     const active = new Set(compTeamIds(c.id).filter((t) => getTeamRow(t)?.status === 'active'));
     let order: number[] | undefined;
+    let divisions: number[][] | undefined;
     if (move) {
       if (first.type !== 'round_robin' || first.groups < 2 || !st.stages[0]) return res.status(400).json({ error: 'Promotion and relegation need a first stage of divisions (a round robin with 2 or more groups) that was played.' });
       const rankings = progressOf(c, settings, st, 0).groups.map((g) => g.ranking.filter((t) => active.has(t)));
       const smallest = Math.min(...rankings.map((r) => r.length));
       if (move * 2 > smallest) return res.status(400).json({ error: `Moving ${move} up and ${move} down needs divisions of at least ${move * 2} teams; the smallest has ${smallest}.` });
-      order = promoteRelegate(rankings, move).flat();
+      divisions = promoteRelegate(rankings, move);
+      order = divisions.flat();
     }
     const next = {
       ...settings, adjustments: [], deadlines: {},
@@ -1217,7 +1224,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     };
     const id = tx(() => {
       const r = db.prepare('INSERT INTO competitions (name, format, settings, created_by, ruleset_id, state) VALUES (?, ?, ?, ?, ?, ?)')
-        .run(name, c.format, JSON.stringify(next), req.coach!.id, c.ruleset_id, JSON.stringify({ stage: -1, stages: [], withdrawn: [], ...(order ? { presetOrder: order } : {}) }));
+        .run(name, c.format, JSON.stringify(next), req.coach!.id, c.ruleset_id, JSON.stringify({ stage: -1, stages: [], withdrawn: [], ...(order ? { presetOrder: order, presetGroups: divisions } : {}) }));
       const newId = Number(r.lastInsertRowid);
       const ins = db.prepare('INSERT INTO competition_teams (competition_id, team_id) VALUES (?, ?)');
       for (const t of order ?? [...active]) ins.run(newId, t);

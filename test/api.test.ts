@@ -147,7 +147,8 @@ describe('league flow', () => {
     const homeId = m.home.id;
     const owner = m.home.coachName === 'Ana' ? ana : bob;
     const t = (await owner.call('GET', `/teams/${homeId}`)).data.team as Team;
-    const r = await owner.call('POST', `/teams/${homeId}/action`, { type: 'advance_skill', playerId: t.players[0].id, source: 'primary', method: 'random' });
+    const category = getRoster(t.rosterId)!.positions.find((x) => x.id === t.players[0].positionId)!.primary[0];
+    const r = await owner.call('POST', `/teams/${homeId}/action`, { type: 'advance_skill', playerId: t.players[0].id, source: 'primary', method: 'random', category });
     expect(r.status).toBe(200);
     const rolled = r.data.team.players[0];
     if (rolled.pendingRandomSkill) {

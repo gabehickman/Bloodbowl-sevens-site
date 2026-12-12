@@ -189,7 +189,7 @@ export const PRESETS: Record<PresetId, RulesetData> = {
     expensiveMistakes: true,
     dedicatedFansChange: true,
     winningsPerUnit: 10_000,
-    friendliesCount: true,
+    friendliesCount: false, // BB2025: a friendly gives no SPP, League Points or winnings
   },
 };
 
