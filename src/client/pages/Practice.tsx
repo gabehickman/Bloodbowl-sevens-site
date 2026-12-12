@@ -34,8 +34,7 @@ export function PracticePage() {
   };
   const remove = async (id: number) => {
     if (!confirm('Delete this practice pitch?')) return;
-    await api.del(`/practice/${id}`);
-    list.reload();
+    try { await api.del(`/practice/${id}`); list.reload(); } catch (e) { setErr((e as Error).message); }
   };
   return (
     <>

@@ -135,7 +135,7 @@ export function TeamPage() {
         </div>
       )}
       {msg && (
-        <div className={`alert ${msg.ok ? 'ok' : 'error'}`}>
+        <div className={`alert ${msg.ok ? 'ok' : 'error'}${modal ? ' toast' : ''}`} role={msg.ok ? 'status' : 'alert'}>
           {msg.text}
           {msg.details && msg.details.length > 1 && <ul>{msg.details.map((d, i) => <li key={i}>{d}</li>)}</ul>}
         </div>
@@ -421,7 +421,7 @@ function AdvanceModal({ team, rules, player, onClose, act }: { team: Team; rules
   const cap = Math.min(MAX_ADVANCEMENTS, rules.maxAdvancements);
 
   const skillSelect = (list: typeof prim, value: string, set: (s: string) => void) => (
-    <select value={value} onChange={(e) => set(e.target.value)} style={{ flex: '1 1 200px', width: 'auto', minWidth: 0 }}>
+    <select aria-label="Skill" value={value} onChange={(e) => set(e.target.value)} style={{ flex: '1 1 200px', width: 'auto', minWidth: 0 }}>
       <option value="">— choose a skill —</option>
       {[...new Set(list.map((s) => s.category))].map((c: string) => (
         <optgroup key={c} label={categoryName(c)}>
@@ -651,7 +651,7 @@ function FriendlyModal({ teamId, rulesetId, counts, onClose }: { teamId: number;
         ? "Friendlies don't count for any competition table, but the post-game sequence (SPP, injuries, winnings) still applies."
         : 'Under this ruleset friendlies follow BB2025: no SPP, winnings or lasting injuries, so neither team changes.'} Only teams built under the same ruleset can play each other.</p>
       {data && options.length === 0 ? <div className="alert warn">No other active teams use this ruleset yet.</div> : (
-        <select value={opp} onChange={(e) => setOpp(e.target.value)}>
+        <select aria-label="Opponent" value={opp} onChange={(e) => setOpp(e.target.value)}>
           <option value="">— opponent —</option>
           {options.map((t) => <option key={t.id} value={t.id}>{t.name} ({t.rosterName}, {t.coachName})</option>)}
         </select>
@@ -716,7 +716,7 @@ function IdentityModal({ team, teamId, image, onImage, onClose, act }: { team: T
                 } catch (err) { setPreview(null); setImgErr((err as Error).message); }
               }} />
           </label>
-          {(image || preview) && <button className="small ghost" onClick={async () => { await api.del(`/teams/${teamId}/image`); setPreview(null); onImage(); }}>Remove image</button>}
+          {(image || preview) && <button className="small ghost" onClick={() => api.del(`/teams/${teamId}/image`).then(() => { setPreview(null); onImage(); }, (e: Error) => alert(e.message))}>Remove image</button>}
         </div>
         {imgErr && <div className="alert error" style={{ marginTop: '0.5rem' }}>{imgErr}</div>}
       </div>
@@ -743,13 +743,16 @@ function AdjustModal({ team, rules, onClose, act }: { team: Team; rules: Ruleset
       </div>
       <div className="field"><label>Reason</label><input value={reason} onChange={(e) => setReason(e.target.value)} /></div>
       <div className="btn-row">
-        <button onClick={() => act({ type: 'adjust', treasury: treasury ? treasury * 1000 : undefined, dedicatedFans: fans || undefined, rerolls: rerolls || undefined, reason })}>Apply team changes</button>
+        <button onClick={async () => {
+          // the amounts are cleared once applied, so a second click cannot apply them twice
+          if (await act({ type: 'adjust', treasury: treasury ? treasury * 1000 : undefined, dedicatedFans: fans || undefined, rerolls: rerolls || undefined, reason })) { setTreasury(0); setFans(0); setRerolls(0); }
+        }}>Apply team changes</button>
         {rules.progression === 'sevens' && <button onClick={() => act({ type: 'adjust', grantSevensToken: true, reason })}>Grant a Sevens advancement</button>}
       </div>
       <hr className="rule" />
       <div className="field">
-        <label>Player</label>
-        <select value={playerId} onChange={(e) => setPlayerId(e.target.value)}>
+        <label htmlFor="adjust-player">Player</label>
+        <select id="adjust-player" value={playerId} onChange={(e) => setPlayerId(e.target.value)}>
           <option value="">— choose —</option>
           {team.players.map((p) => <option key={p.id} value={p.id}>#{p.number} {p.name} ({p.status})</option>)}
         </select>
@@ -759,7 +762,7 @@ function AdjustModal({ team, rules, onClose, act }: { team: Team; rules: Ruleset
           {rules.progression === 'spp' && (
             <div className="row" style={{ alignItems: 'flex-end' }}>
               <div className="field" style={{ margin: 0 }}><label>SPP ±</label><input className="num" type="number" value={spp} onChange={(e) => setSpp(+e.target.value)} /></div>
-              <button disabled={!spp} onClick={() => act({ type: 'adjust', playerId, spp, reason })}>Apply SPP</button>
+              <button disabled={!spp} onClick={async () => { if (await act({ type: 'adjust', playerId, spp, reason })) setSpp(0); }}>Apply SPP</button>
             </div>
           )}
           <div className="btn-row">

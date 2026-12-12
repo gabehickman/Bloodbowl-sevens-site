@@ -1252,3 +1252,9 @@ button.link.pname { padding-block: 0.2rem; }
 .rr-line { margin: 0.4rem 0 0; font-size: 0.85rem; color: var(--muted); font-style: italic; }
 .rr-msg { margin: 0.4rem 0 0.5rem; white-space: pre-wrap; }
 @media (max-width: 560px) { .rules-counted th { white-space: normal; } }
+
+/* a page's message about an action taken in a dialog shows above the dialog */
+.alert.toast {
+  position: fixed; top: 0.75rem; left: 50%; transform: translateX(-50%); z-index: 60;
+  width: max-content; max-width: min(92vw, 40rem); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5);
+}

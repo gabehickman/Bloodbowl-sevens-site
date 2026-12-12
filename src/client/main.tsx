@@ -40,10 +40,16 @@ export interface Me { id: number; name: string; is_admin: number }
 const AuthCtx = createContext<{ me: Me | null; setMe: (m: Me | null) => void }>({ me: null, setMe: () => {} });
 export const useAuth = () => useContext(AuthCtx);
 
+/** After signing in, go back to the page that sent the coach to sign in (only a path on this site). */
+function BackFromLogin() {
+  const from = (useLocation().state as { from?: unknown } | null)?.from;
+  return <Navigate to={typeof from === 'string' && from.startsWith('/') && !from.startsWith('//') && from !== '/login' ? from : '/'} replace />;
+}
+
 function RequireAuth({ children }: { children: ReactNode }) {
   const { me } = useAuth();
   const loc = useLocation();
-  if (!me) return <Navigate to="/login" state={{ from: loc.pathname }} replace />;
+  if (!me) return <Navigate to="/login" state={{ from: loc.pathname + loc.search }} replace />;
   return <>{children}</>;
 }
 
@@ -51,7 +57,8 @@ function TopBar() {
   const { me, setMe } = useAuth();
   const league = useLeague();
   const logout = async () => {
-    await api.post('/auth/logout');
+    // Signed out here whatever the server says: a failed request must not leave the button doing nothing.
+    try { await api.post('/auth/logout'); } catch { /* the cookie may already be gone */ }
     setMe(null);
   };
   return (
@@ -123,7 +130,7 @@ function App() {
         <TopBar />
         <main>
           <Routes>
-            <Route path="/login" element={me ? <Navigate to="/" replace /> : <LoginPage />} />
+            <Route path="/login" element={me ? <BackFromLogin /> : <LoginPage />} />
             <Route path="/reset-pin" element={me ? <Navigate to="/" replace /> : <ResetPinPage />} />
             <Route path="/" element={<RequireAuth><Dashboard /></RequireAuth>} />
             <Route path="/teams" element={<RequireAuth><TeamsPage /></RequireAuth>} />

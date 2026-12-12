@@ -114,7 +114,7 @@ export function SeriesPage() {
         actions={me?.is_admin ? (
           <>
             <button className="ghost" onClick={() => setEditing(true)}>Edit</button>
-            <button className="danger" onClick={() => confirm('Delete this series? The competitions stay.') && api.del(`/series/${data.id}`).then(() => nav('/competitions'))}>Delete</button>
+            <button className="danger" onClick={() => confirm('Delete this series? The competitions stay.') && api.del(`/series/${data.id}`).then(() => nav('/competitions'), (e: Error) => alert(e.message))}>Delete</button>
           </>
         ) : null}
       />

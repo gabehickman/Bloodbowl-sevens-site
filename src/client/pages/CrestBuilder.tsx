@@ -107,7 +107,7 @@ export function CrestBuilderPage() {
       {summary.image && (
         <div className="alert warn">
           This team has an uploaded picture, which shows instead of any crest. Remove the picture to use the crest you design here.
-          {canEdit && <button className="small" style={{ marginLeft: '0.6rem' }} onClick={async () => { await api.del(`/teams/${id}/image`); reload(); }}>Remove picture</button>}
+          {canEdit && <button className="small" style={{ marginLeft: '0.6rem' }} onClick={() => api.del(`/teams/${id}/image`).then(reload, (e: Error) => alert(e.message))}>Remove picture</button>}
         </div>
       )}
       {!canEdit && <div className="alert">Only this team's coach or the commissioner can change its crest. You can still play with the designer.</div>}

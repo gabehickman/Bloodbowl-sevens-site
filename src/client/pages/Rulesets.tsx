@@ -163,9 +163,12 @@ export function RulesetPage() {
     }
   };
   const archive = async (archived: boolean) => {
-    await api.put(`/rulesets/${data.id}`, { archived });
-    invalidateRulesets();
-    reload();
+    setErrors([]);
+    try {
+      await api.put(`/rulesets/${data.id}`, { archived });
+      invalidateRulesets();
+      reload();
+    } catch (e) { setErrors([(e as Error).message]); }
   };
   const remove = async () => {
     if (!confirm(`Delete "${data.name}"?`)) return;

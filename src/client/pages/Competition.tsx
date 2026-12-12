@@ -121,7 +121,7 @@ export function CompetitionPage() {
               <button className="ghost" onClick={() => confirm('Finish this competition? Unplayed fixtures become void.') && act(() => api.post(`/competitions/${id}/finish`))}>Finish</button>
             )}
             {!data.matches.some((m) => m.status === 'confirmed' || m.status === 'forfeit') && (
-              <button className="danger" onClick={() => confirm('Delete this competition?') && api.del(`/competitions/${id}`).then(() => nav('/competitions'))}>Delete</button>
+              <button className="danger" onClick={() => confirm('Delete this competition?') && api.del(`/competitions/${id}`).then(() => nav('/competitions'), (e: Error) => setErr(e.message))}>Delete</button>
             )}
           </>
         ) : null}
@@ -324,13 +324,21 @@ export function CompetitionPage() {
 /** A round's play-by date: shown to everyone, set by the commissioner. Coaches get an email reminder two days before. */
 function PlayBy({ due, open, admin, onChange }: { due?: string; open: boolean; admin: boolean; onChange: (v: string) => void }) {
   const overdue = open && !!due && localToday() > due;
+  // Keep what is being typed here and save once: a half-typed date (year 0002 while typing 2027) must not be sent, and each keystroke must not be a request.
+  const [typed, setTyped] = useState(due ?? '');
+  useEffect(() => setTyped(due ?? ''), [due]);
+  const commit = () => {
+    if (typed === (due ?? '')) return;
+    if (typed === '' || (/^\d{4}-\d{2}-\d{2}$/.test(typed) && +typed.slice(0, 4) >= 2000)) onChange(typed);
+    else setTyped(due ?? '');
+  };
   return (
     <div className="row play-by">
       {due && !admin && <span className={`badge ${overdue ? 'red' : open ? '' : 'dark'}`}>{overdue ? 'Overdue: ' : ''}play by {fmtDay(due)}</span>}
       {admin && (
         <label className="row" style={{ margin: 0 }} title="Coaches with unplayed games get an email reminder two days before">
           {overdue ? <span className="badge red">Overdue</span> : null} Play by
-          <input type="date" value={due ?? ''} onChange={(e) => onChange(e.target.value)} aria-label="Play-by date" style={{ width: 'auto' }} />
+          <input type="date" value={typed} onChange={(e) => setTyped(e.target.value)} onBlur={commit} onKeyDown={(e) => { if (e.key === 'Enter') commit(); }} aria-label="Play-by date" style={{ width: 'auto' }} />
         </label>
       )}
     </div>

@@ -1,5 +1,5 @@
 import type { LeagueSettings } from '../shared/config.ts';
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { api } from './api.ts';
 
 export const gp = (n: number) => (n >= 1000 ? `${Math.round(n / 1000).toLocaleString()}k` : `${n}`);
@@ -27,16 +27,34 @@ export function Loading({ error }: { error?: string }) {
 }
 
 export function Modal({ title, onClose, children, wide }: { title: ReactNode; onClose: () => void; children: ReactNode; wide?: boolean }) {
+  const titleId = useId();
+  const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+      // keep Tab inside the dialog
+      if (e.key === 'Tab' && box.current) {
+        const items = [...box.current.querySelectorAll<HTMLElement>('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')].filter((x) => !x.hasAttribute('disabled'));
+        if (!items.length) return;
+        const first = items[0], last = items[items.length - 1];
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+      }
+    };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
+  // focus moves into the dialog when it opens, and back to where it was when it closes
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null;
+    box.current?.focus();
+    return () => { before?.focus?.(); };
+  }, []);
   return (
     <div className="modal-bg" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className={`modal${wide ? ' wide' : ''}`} role="dialog">
+      <div className={`modal${wide ? ' wide' : ''}`} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} ref={box}>
         <header>
-          <h2 style={{ margin: 0 }}>{title}</h2>
+          <h2 id={titleId} style={{ margin: 0 }}>{title}</h2>
           <button className="small" onClick={onClose} aria-label="Close">✕</button>
         </header>
         {children}
@@ -65,13 +83,21 @@ export function fmtDate(s?: string | null) {
 
 // ---- league settings (fetched once, shared)
 let settingsCache: Promise<LeagueSettings> | null = null;
-export function invalidateSettings() { settingsCache = null; }
+const settingsListeners = new Set<() => void>();
+/** Settings changed (e.g. the league name): every page part showing them fetches them again. */
+export function invalidateSettings() { settingsCache = null; for (const fn of settingsListeners) fn(); }
 export function useLeague(): LeagueSettings | null {
   const [s, setS] = useState<LeagueSettings | null>(null);
+  const [gen, setGen] = useState(0);
+  useEffect(() => {
+    const bump = () => setGen((g) => g + 1);
+    settingsListeners.add(bump);
+    return () => { settingsListeners.delete(bump); };
+  }, []);
   useEffect(() => {
     settingsCache ??= api.get<LeagueSettings>('/settings');
     settingsCache.then(setS).catch(() => { settingsCache = null; });
-  }, []);
+  }, [gen]);
   return s;
 }
 

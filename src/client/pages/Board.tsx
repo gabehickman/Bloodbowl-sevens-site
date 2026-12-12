@@ -114,6 +114,11 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
   const narrow = useNarrow();
   const size = usePitchSize(data?.state.length ?? 20, data?.state.width ?? 11);
   const version = useRef(0);
+  /** The version on screen: an answer older than it is never shown (answers can arrive out of order). */
+  const shown = useRef(0);
+  /** The pitch this page shows now: a late answer about the previous one is dropped. */
+  const current = useRef(base);
+  current.current = base;
   const busy = useRef(false);
   const inflight = useRef(0);
   /** Server clock minus ours, so the turn clock reads the same for both coaches. */
@@ -124,14 +129,18 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
     if (busy.current) return;
     try {
       const r = await api.get<BoardResp>(`${base}${version.current ? `?v=${version.current}` : ''}`);
+      if (current.current !== base) return;
       // a poll sent before one of our own changes can come back after it: never go back in time
-      if (!r.unchanged && !busy.current && r.version >= version.current) { version.current = r.version; skew.current = Date.parse(r.now) - Date.now(); setData(r); }
+      if (!r.unchanged && !busy.current && r.version >= version.current && r.version >= shown.current) {
+        version.current = r.version; shown.current = r.version; skew.current = Date.parse(r.now) - Date.now(); setData(r);
+      }
       setError('');
     } catch (e) { setError((e as Error).message); }
   }, [base]);
 
   useEffect(() => {
     version.current = 0; // another pitch: its versions count from its own start
+    shown.current = 0;
     void load();
     const t = setInterval(() => { if (!document.hidden) void load(); }, 1500);
     return () => clearInterval(t);
@@ -168,11 +177,12 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
       version.current = Math.max(version.current, r.version);
       skew.current = Date.parse(r.now) - Date.now();
       // while later changes are on their way, this answer is already out of date
-      if (inflight.current === 1) setData(r);
+      if (inflight.current === 1 && current.current === base && r.version >= shown.current) { shown.current = r.version; setData(r); }
       return true;
     } catch (e) {
       setFlash((e as Error).message);
       version.current = 0; // fetch the whole state again, undoing anything shown ahead of the server
+      shown.current = 0;
       return false;
     } finally {
       inflight.current -= 1;
@@ -226,7 +236,8 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
     if (t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return;
     if (e.key === 'Escape') { setSel(null); setRuler(null); setMenu(null); setHelp(false); setSheet(null); return; }
     if (e.key === '?') { e.preventDefault(); setHelp((h) => !h); return; }
-    if (menu || help) return;
+    // no pitch shortcuts while a dialog is open (E would end the turn behind it)
+    if (menu || help || rulesInfo || document.querySelector('.modal-bg')) return;
     const undo = (e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'z';
     if ((e.ctrlKey || e.metaKey || e.altKey) && !undo) return;
     const run = (fn: () => unknown) => { e.preventDefault(); void fn(); };
@@ -294,7 +305,7 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
       <PiecePanel piece={selected} team={teams[selected.side]} state={state} mine={canAct && data.sides.includes(selected.side)}
         canAct={canAct} act={(a) => act(a, sideFor(selected))} onClose={() => setSel(null)} color={colors[selected.side].fill}
         spp={data.rules.sppAwards}
-        rolls={<PlayerRolls piece={selected} state={state} profiles={profiles} canAct={canAct} me={me} mine={canAct && data.sides.includes(selected.side)}
+        rolls={<PlayerRolls key={selected.id} piece={selected} state={state} profiles={profiles} canAct={canAct} me={me} mine={canAct && data.sides.includes(selected.side)}
           act={act} labelOf={(p) => { const pl = playerOf(p); return pl ? `#${pl.number} ${pl.name}` : 'Unassigned'; }}
           measure={() => { setRuler({ from: { x: selected.x!, y: selected.y! } }); }} />} />
     ) : canAct ? <LineUp side={me!} team={teams[me!]} state={state} act={act} select={(pid) => setSel({ kind: 'piece', id: pid })} /> : null,
@@ -794,8 +805,8 @@ function PiecePanel({ piece, team, state, mine, canAct, act, onClose, color, spp
       {mine && (
         <div className="stack" style={{ marginTop: '0.7rem' }}>
           <div className="field" style={{ margin: 0 }}>
-            <label>Player in this circle</label>
-            <select value={piece.playerId ?? ''} onChange={(e) => act({ type: 'assign', pieceId: piece.id, playerId: e.target.value || null })}>
+            <label htmlFor={`circle-${piece.id}`}>Player in this circle</label>
+            <select id={`circle-${piece.id}`} value={piece.playerId ?? ''} onChange={(e) => act({ type: 'assign', pieceId: piece.id, playerId: e.target.value || null })}>
               <option value="">— unassigned —</option>
               {options.map((p) => (
                 <option key={p.id} value={p.id}>#{p.number} {p.name} ({roster?.positions.find((x) => x.id === p.positionId)?.name}){used.has(p.id) ? ' · in another circle' : ''}{p.missNextGame ? ' · MNG' : ''}</option>

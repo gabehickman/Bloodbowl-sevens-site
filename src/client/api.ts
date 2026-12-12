@@ -38,10 +38,24 @@ async function upload<T>(url: string, file: Blob): Promise<T> {
   return data as T;
 }
 
+/**
+ * A change sent twice while the first is still on its way (a double click on Submit, Hire, Create…)
+ * is sent once: the second call gets the same answer.
+ */
+const inFlight = new Map<string, Promise<unknown>>();
+function once<T>(method: string, url: string, body?: unknown): Promise<T> {
+  const key = `${method} ${url} ${body === undefined ? '' : JSON.stringify(body)}`;
+  const running = inFlight.get(key);
+  if (running) return running as Promise<T>;
+  const p = request<T>(method, url, body).finally(() => inFlight.delete(key));
+  inFlight.set(key, p);
+  return p;
+}
+
 export const api = {
   upload,
   get: <T>(url: string) => request<T>('GET', url),
-  post: <T>(url: string, body?: unknown) => request<T>('POST', url, body ?? {}),
-  put: <T>(url: string, body?: unknown) => request<T>('PUT', url, body ?? {}),
-  del: <T>(url: string) => request<T>('DELETE', url),
+  post: <T>(url: string, body?: unknown) => once<T>('POST', url, body ?? {}),
+  put: <T>(url: string, body?: unknown) => once<T>('PUT', url, body ?? {}),
+  del: <T>(url: string) => once<T>('DELETE', url),
 };

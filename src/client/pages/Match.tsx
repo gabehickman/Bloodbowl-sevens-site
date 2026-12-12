@@ -210,7 +210,7 @@ export function MatchPage() {
 
       {data.status !== 'confirmed' && data.status !== 'forfeit' && (me?.is_admin || (!data.competitionId && data.canSubmit)) ? (
         <button className="small danger" style={{ marginTop: '1rem' }}
-          onClick={() => confirm('Remove this match?') && api.del(`/matches/${id}`).then(() => nav(-1))}>Remove match</button>
+          onClick={() => confirm('Remove this match?') && api.del(`/matches/${id}`).then(() => nav(-1), (e: Error) => setMsg({ ok: false, text: e.message }))}>Remove match</button>
       ) : null}
     </>
   );

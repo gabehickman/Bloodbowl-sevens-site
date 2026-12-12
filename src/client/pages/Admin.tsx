@@ -29,8 +29,8 @@ export function AdminPage() {
       <section className="panel">
         <h2>Change my PIN</h2>
         <div className="row">
-          <input className="pin-input" style={{ maxWidth: 160, fontSize: '1.1rem' }} type="password" inputMode="numeric" placeholder="current" value={own.oldPin} onChange={(e) => setOwn({ ...own, oldPin: e.target.value })} />
-          <input className="pin-input" style={{ maxWidth: 160, fontSize: '1.1rem' }} type="password" inputMode="numeric" placeholder="new" value={own.newPin} onChange={(e) => setOwn({ ...own, newPin: e.target.value })} />
+          <input className="pin-input" style={{ maxWidth: 160, fontSize: '1.1rem' }} type="password" inputMode="numeric" placeholder="current" aria-label="Current PIN" value={own.oldPin} onChange={(e) => setOwn({ ...own, oldPin: e.target.value })} />
+          <input className="pin-input" style={{ maxWidth: 160, fontSize: '1.1rem' }} type="password" inputMode="numeric" placeholder="new" aria-label="New PIN" value={own.newPin} onChange={(e) => setOwn({ ...own, newPin: e.target.value })} />
           <button onClick={() => run(() => api.post('/auth/pin', own), 'PIN changed.')}>Change PIN</button>
         </div>
       </section>
@@ -61,7 +61,7 @@ export function AdminPage() {
                         </td>
                         <td>
                           <div className="row">
-                            <input style={{ width: 90 }} inputMode="numeric" placeholder="new PIN" value={pins[c.id] ?? ''} onChange={(e) => setPins({ ...pins, [c.id]: e.target.value.replace(/\D/g, '') })} />
+                            <input style={{ width: 90 }} inputMode="numeric" placeholder="new PIN" aria-label={`New PIN for ${c.name}`} value={pins[c.id] ?? ''} onChange={(e) => setPins({ ...pins, [c.id]: e.target.value.replace(/\D/g, '') })} />
                             <button className="small" onClick={() => run(() => api.post(`/admin/coaches/${c.id}/pin`, { pin: pins[c.id] }), `PIN for ${c.name} reset.`)}>Set</button>
                           </div>
                         </td>
@@ -82,7 +82,7 @@ export function AdminPage() {
                     <tr key={t.id}>
                       <td>{t.name} <small>({t.rosterName})</small></td>
                       <td>
-                        <select value={t.coachId} onChange={(e) => run(() => api.post(`/admin/teams/${t.id}/transfer`, { coachId: +e.target.value }), 'Team transferred.')}>
+                        <select aria-label={`Coach of ${t.name}`} value={t.coachId} onChange={(e) => run(() => api.post(`/admin/teams/${t.id}/transfer`, { coachId: +e.target.value }), 'Team transferred.')}>
                           {coaches.data!.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
                         </select>
                       </td>
@@ -272,10 +272,11 @@ function EmailPanel({ admin, onMsg }: { admin: boolean; onMsg: (m: { ok: boolean
   if (!acc.data) return <section className="panel"><h2>Email</h2><Loading error={acc.error} /></section>;
   const a = acc.data;
   const value = email ?? a.email;
-  const save = async (prefs: Partial<Record<EmailKind, boolean>> = {}, text = 'Email settings saved.') => {
+  // A preference toggle saves only that preference: an address still being typed is saved by its own button.
+  const save = async (prefs: Partial<Record<EmailKind, boolean>> = {}, text = 'Email settings saved.', withEmail = true) => {
     try {
-      acc.setData(await api.put<Account>('/account', { email: value, prefs }));
-      setEmail(null);
+      acc.setData(await api.put<Account>('/account', withEmail ? { email: value, prefs } : { prefs }));
+      if (withEmail) setEmail(null);
       onMsg({ ok: true, text });
     } catch (e) { onMsg({ ok: false, text: (e as Error).message }); }
   };
@@ -297,7 +298,7 @@ function EmailPanel({ admin, onMsg }: { admin: boolean; onMsg: (m: { ok: boolean
       <div className="email-prefs">
         {kinds.map((k) => (
           <label key={k} className="row" style={{ margin: '6px 0', alignItems: 'flex-start' }}>
-            <input type="checkbox" checked={a.prefs[k]} onChange={(e) => save({ [k]: e.target.checked }, `${EMAIL_KINDS[k].label}: ${e.target.checked ? 'on' : 'off'}.`)} />
+            <input type="checkbox" checked={a.prefs[k]} onChange={(e) => save({ [k]: e.target.checked }, `${EMAIL_KINDS[k].label}: ${e.target.checked ? 'on' : 'off'}.`, false)} />
             <span><b>{EMAIL_KINDS[k].label}</b> <small>— {EMAIL_KINDS[k].help}</small></span>
           </label>
         ))}
