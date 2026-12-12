@@ -1,0 +1,260 @@
+import { describe, expect, it } from 'vitest';
+import { applyBoardAction, newBoard, pitchTally, type ActContext, type BoardState, type Piece } from '../src/shared/board.ts';
+import {
+  armourCheck, casualtyResult, injuryResult, markers, planBlock, planTest, setupProblems, testOutcome, turnsPerHalf, type PitchProfile,
+} from '../src/shared/pitchRules.ts';
+
+const prof = (o: Partial<PitchProfile> = {}): PitchProfile => ({ ma: 6, st: 3, ag: 3, pa: 4, av: 9, skills: [], niggles: 0, ...o });
+/** A queue of dice: each value is a face (1–6 for D6, 1–16 for D16 calls get scaled by the caller's sides). */
+const dice = (...faces: number[]) => {
+  const q = [...faces];
+  return { rng: () => { const f = q.shift(); if (f == null) throw new Error('out of dice'); return f; } };
+};
+/** rng value that makes `1 + floor(rng * sides)` equal `face`. */
+const face = (f: number, sides = 6) => (f - 0.5) / sides;
+
+const roster = {
+  home: Array.from({ length: 7 }, (_, i) => ({ id: `h${i}`, label: `#${i + 1} H${i}` })),
+  away: Array.from({ length: 7 }, (_, i) => ({ id: `a${i}`, label: `#${i + 1} A${i}` })),
+};
+const profiles: Record<string, PitchProfile> = {};
+for (const r of [...roster.home, ...roster.away]) profiles[r.id] = prof();
+const ctx = (side: 'home' | 'away', rng: () => number, extra: Partial<ActContext> = {}): ActContext => ({ side, who: side === 'home' ? 'Ana' : 'Bob', roster, rng, now: 't', profiles, ...extra });
+
+/** A Sevens board with every circle assigned and two players placed side by side. */
+function board(): BoardState {
+  let b = newBoard(7, { home: 2, away: 1 }, { home: 1, away: 0 });
+  b = applyBoardAction(b, { type: 'auto_assign' }, ctx('home', () => 0.5));
+  b = applyBoardAction(b, { type: 'auto_assign' }, ctx('away', () => 0.5));
+  return b;
+}
+const put = (b: BoardState, id: string, x: number, y: number) => { const p = b.pieces.find((q) => q.id === id)!; p.x = x; p.y = y; p.dugout = null; p.status = 'standing'; return p; };
+const pc = (b: BoardState, id: string) => b.pieces.find((p) => p.id === id)!;
+const lastLog = (b: BoardState) => b.log[b.log.length - 1].text;
+
+describe('target numbers', () => {
+  const pieces: Piece[] = [
+    { id: 'h1', side: 'home', playerId: 'h1', x: 5, y: 5, status: 'standing', dugout: null },
+    { id: 'a1', side: 'away', playerId: 'a1', x: 6, y: 5, status: 'standing', dugout: null },
+    { id: 'a2', side: 'away', playerId: 'a2', x: 6, y: 6, status: 'prone', dugout: null },
+  ];
+  it('counts standing opponents marking a square', () => {
+    expect(markers(pieces, 'home', { x: 5, y: 5 }).map((p) => p.id)).toEqual(['a1']);
+    expect(markers(pieces, 'home', { x: 7, y: 7 })).toHaveLength(0); // the prone player does not mark
+  });
+  it('dodges with −1 per marker, picks up in the rain, rushes harder in a Blizzard', () => {
+    expect(planTest('dodge', prof(), { pieces, side: 'home', at: { x: 5, y: 5 } })).toMatchObject({ need: 4, chance: 50 });
+    expect(planTest('dodge', prof({ skills: ['Dodge'] }), { pieces, side: 'home', at: { x: 4, y: 4 } })).toMatchObject({ need: 3, reroll: 'Dodge' });
+    expect(planTest('pickup', prof(), { pieces, side: 'home', at: { x: 5, y: 5 }, weather: 'Pouring Rain' }).need).toBe(5);
+    expect(planTest('rush', prof(), { pieces, side: 'home', at: { x: 5, y: 5 }, weather: 'Blizzard' }).need).toBe(3);
+    expect(planTest('rush', prof(), { pieces, side: 'home', at: { x: 5, y: 5 } }).need).toBe(2);
+    // never better than 2+ or worse than 6+
+    expect(planTest('dodge', prof({ ag: 1 }), { pieces, side: 'home', at: { x: 4, y: 4 }, extra: 3 }).need).toBe(2);
+    expect(planTest('dodge', prof({ ag: 5 }), { pieces, side: 'home', at: { x: 5, y: 5 }, extra: -3 }).need).toBe(6);
+  });
+  it('passes with the range band, Accurate and Nerves of Steel, and names the result', () => {
+    const short = { label: 'Short Pass', modifier: -1 };
+    const plan = planTest('pass', prof({ pa: 3 }), { pieces, side: 'home', at: { x: 5, y: 5 }, band: short, weather: 'Very Sunny' });
+    expect(plan.need).toBe(6); // 3+ with −1 short, −1 marked, −1 sunny
+    expect(planTest('pass', prof({ pa: 3, skills: ['Accurate', 'Nerves of Steel'] }), { pieces, side: 'home', at: { x: 5, y: 5 }, band: short }).need).toBe(3);
+    expect(testOutcome(plan, 1, prof({ pa: 3 })).text).toMatch(/Fumbled/);
+    expect(testOutcome(plan, 6, prof({ pa: 3 })).text).toMatch(/Accurate/);
+    expect(testOutcome(plan, 4, prof({ pa: 3 })).text).toMatch(/^Wildly Inaccurate/); // 4 − 3 = 1 after modifiers
+    expect(testOutcome(plan, 5, prof({ pa: 3 })).text).toMatch(/^Inaccurate/);
+    expect(testOutcome({ ...plan, mod: -3 }, 3, prof({ pa: 3 })).text).toMatch(/Wildly Inaccurate/);
+    expect(testOutcome(plan, 3, prof({ pa: null })).text).toMatch(/no Passing Ability/);
+  });
+  it('natural 1s fail and 6s pass', () => {
+    const plan = planTest('dodge', prof({ ag: 2 }), { pieces, side: 'home', at: { x: 4, y: 4 } });
+    expect(testOutcome(plan, 1).ok).toBe(false);
+    expect(testOutcome({ ...plan, need: 6 }, 6).ok).toBe(true);
+  });
+});
+
+describe('armour, injury and casualty tables', () => {
+  it('breaks armour on AV or more, spends Mighty Blow only where it breaks it, honours Claws and Iron Hard Skin', () => {
+    expect(armourCheck([4, 5], 9, prof(), {}).broken).toBe(true);
+    expect(armourCheck([4, 4], 9, prof(), {}).broken).toBe(false);
+    expect(armourCheck([4, 4], 9, prof(), { plusOne: true })).toMatchObject({ broken: true, usedPlusOne: true });
+    expect(armourCheck([5, 5], 9, prof(), { plusOne: true })).toMatchObject({ broken: true, usedPlusOne: false });
+    expect(armourCheck([4, 4], 10, prof(), { claws: true }).broken).toBe(true);
+    expect(armourCheck([4, 4], 10, prof({ skills: ['Iron Hard Skin'] }), { claws: true, plusOne: true }).broken).toBe(false);
+  });
+  it('reads the core, Stunty and Sevens injury tables, with Thick Skull', () => {
+    expect(injuryResult(7, 'core', prof()).step).toBe('stunned');
+    expect(injuryResult(8, 'core', prof()).step).toBe('ko');
+    expect(injuryResult(8, 'core', prof({ skills: ['Thick Skull'] })).step).toBe('stunned');
+    expect(injuryResult(10, 'core', prof()).step).toBe('cas');
+    expect(injuryResult(9, 'core', prof({ skills: ['Stunty'] })).step).toBe('bh');
+    expect(injuryResult(7, 'core', prof({ skills: ['Stunty'] })).step).toBe('ko');
+    expect(injuryResult(10, 'sevens', prof())).toMatchObject({ step: 'cas', sevens: 'bh' });
+    expect(injuryResult(11, 'sevens', prof())).toMatchObject({ sevens: 'sh' });
+    expect(injuryResult(12, 'sevens', prof())).toMatchObject({ sevens: 'dead' });
+    expect(injuryResult(9, 'sevens', prof({ skills: ['Stunty'] }))).toMatchObject({ sevens: 'bh' });
+  });
+  it('reads the BB2025 casualty table and the lasting injury D6', () => {
+    expect(casualtyResult(8).code).toBe('bh');
+    expect(casualtyResult(9).code).toBe('sh');
+    expect(casualtyResult(12).code).toBe('si');
+    expect(casualtyResult(13, 2).code).toBe('li-AV');
+    expect(casualtyResult(14, 3).code).toBe('li-MA');
+    expect(casualtyResult(13, 4).code).toBe('li-PA');
+    expect(casualtyResult(13, 5).code).toBe('li-AG');
+    expect(casualtyResult(13, 6).code).toBe('li-ST');
+    expect(casualtyResult(15).code).toBe('dead');
+    expect(casualtyResult(18).code).toBe('dead');
+  });
+});
+
+describe('blocks and set-up', () => {
+  it('counts assists from free team-mates, and Guard while marked', () => {
+    const pieces: Piece[] = [
+      { id: 'h1', side: 'home', playerId: 'h1', x: 5, y: 5, status: 'standing', dugout: null },
+      { id: 'a1', side: 'away', playerId: 'a1', x: 6, y: 5, status: 'standing', dugout: null },
+      { id: 'h2', side: 'home', playerId: 'h2', x: 7, y: 4, status: 'standing', dugout: null }, // assists, free
+      { id: 'h3', side: 'home', playerId: 'h3', x: 7, y: 6, status: 'standing', dugout: null }, // marked by a2
+      { id: 'a2', side: 'away', playerId: 'a2', x: 8, y: 7, status: 'standing', dugout: null },
+    ];
+    const p = { h1: prof(), h2: prof(), h3: prof(), a1: prof(), a2: prof() };
+    const plan = planBlock(pieces, pieces[0], pieces[1], p);
+    expect(plan).toMatchObject({ attackerSt: 4, defenderSt: 3, dice: 2, chooser: 'attacker', offensive: ['h2'] });
+    const guarded = planBlock(pieces, pieces[0], pieces[1], { ...p, h3: prof({ skills: ['Guard'] }) });
+    expect(guarded).toMatchObject({ attackerSt: 5, dice: 2 });
+    const big = planBlock(pieces, pieces[1], pieces[0], { ...p, a1: prof({ st: 7 }) });
+    expect(big).toMatchObject({ dice: 2, chooser: 'attacker' }); // 7 against 3 + 1 assist from h2
+    const huge = planBlock(pieces.slice(0, 2), pieces[1], pieces[0], { ...p, a1: prof({ st: 7 }) });
+    expect(huge).toMatchObject({ attackerSt: 7, defenderSt: 3, dice: 3 });
+    const weak = planBlock(pieces.slice(0, 2), pieces[0], pieces[1], { ...p, a1: prof({ st: 5 }) });
+    expect(weak).toMatchObject({ dice: 2, chooser: 'defender' });
+  });
+  it('warns about the Line of Scrimmage, wide zones and too many players', () => {
+    const pitch = { length: 20, width: 11, wide: 2 };
+    const mk = (id: string, x: number, y: number): Piece => ({ id, side: 'home', playerId: null, x, y, status: 'standing', dugout: null });
+    const ok = [mk('1', 9, 4), mk('2', 9, 5), mk('3', 9, 6), mk('4', 6, 0), mk('5', 6, 10)];
+    expect(setupProblems(ok, 'home', pitch, 7)).toEqual([]);
+    const bad = [mk('1', 9, 4), mk('2', 5, 0), mk('3', 5, 1), mk('4', 12, 5)];
+    const out = setupProblems(bad, 'home', pitch, 7).join(' ');
+    expect(out).toMatch(/opponent's half/);
+    expect(out).toMatch(/only 1 on the Line of Scrimmage/);
+    expect(out).toMatch(/2 in the top wide zone \(at most 1\)/);
+    expect(setupProblems(Array.from({ length: 8 }, (_, i) => mk(String(i), 9, i + 2)), 'home', pitch, 7).join(' ')).toMatch(/8 players on the pitch/);
+    expect(turnsPerHalf(20)).toBe(6);
+    expect(turnsPerHalf(26)).toBe(8);
+  });
+});
+
+describe('rules-aware rolls on the pitch', () => {
+  it('rolls the weather and the kick-off, re-rolling the weather on Changing Weather, and checks set-ups', () => {
+    let b = board();
+    b = applyBoardAction(b, { type: 'weather' }, ctx('home', dice(face(6), face(6)).rng));
+    expect(b.weather).toEqual({ name: 'Blizzard', roll: 12 });
+    b = applyBoardAction(b, { type: 'kickoff' }, ctx('home', dice(face(4), face(4), face(3), face(4)).rng));
+    expect(b.kickoff?.name).toBe('Changing Weather');
+    expect(b.weather?.name).toBe('Perfect Conditions');
+    expect(b.log.some((l) => /set-up check/.test(l.text))).toBe(true); // the default formation leaves the Line of Scrimmage empty
+  });
+
+  it('rolls a Dodge with the right target and refuses unassigned or off-pitch players', () => {
+    let b = board();
+    put(b, 'h1', 5, 5); put(b, 'a1', 6, 5);
+    b = applyBoardAction(b, { type: 'test', pieceId: 'h1', kind: 'dodge' }, ctx('home', dice(face(4)).rng));
+    expect(lastLog(b)).toMatch(/Dodge for #\d H\d: needs 4\+ \(AG 3\+, −1: 1 opponent marking the square\), rolled 4: success/);
+    pc(b, 'h2').playerId = null;
+    expect(() => applyBoardAction(b, { type: 'test', pieceId: 'h2', kind: 'dodge' }, ctx('home', () => 0.5))).toThrow(/Assign a roster player/);
+    expect(() => applyBoardAction(b, { type: 'test', pieceId: 'h1', kind: 'pass' }, ctx('home', () => 0.5))).toThrow(/range ruler/);
+  });
+
+  it('passes off the range ruler and stops long passes in a Blizzard', () => {
+    let b = board();
+    put(b, 'h1', 5, 5);
+    for (const p of b.pieces) if (p.side === 'away') { p.x = null; p.y = null; p.dugout = 'reserves'; }
+    b = applyBoardAction(b, { type: 'ruler', from: { x: 5, y: 5 }, to: { x: 10, y: 5 } }, ctx('home', () => 0.5));
+    b = applyBoardAction(b, { type: 'test', pieceId: 'h1', kind: 'pass' }, ctx('home', dice(face(3)).rng));
+    expect(lastLog(b)).toMatch(/Pass .*needs 5\+ \(PA 4\+, −1: Short Pass\), rolled 3: Inaccurate/);
+    b.ruler = { from: { x: 5, y: 5 }, to: { x: 14, y: 5 }, side: 'home' };
+    b.weather = { name: 'Blizzard', roll: 12 };
+    expect(() => applyBoardAction(b, { type: 'test', pieceId: 'h1', kind: 'pass' }, ctx('home', () => 0.5))).toThrow(/Blizzard/);
+  });
+
+  it('runs armour, injury and casualty, fills the report, and lets the Apothecary choose', () => {
+    let b = board();
+    const victim = put(b, 'h1', 5, 5);
+    b.carrier = 'h1'; b.ball = { x: 5, y: 5 };
+    // armour 5+5 breaks AV 9, injury 6+5 = casualty, casualty D16 13, lasting D6 6 (−1 ST)
+    b = applyBoardAction(b, { type: 'armour', pieceId: 'h1' }, ctx('away', dice(face(5), face(5), face(6), face(5), face(13, 16), face(6)).rng));
+    let v = pc(b, 'h1');
+    expect(v.dugout).toBe('cas');
+    expect(v.injury?.code).toBe('li-ST');
+    expect(b.carrier).toBeNull();
+    expect(b.ball).toEqual({ x: 5, y: 5 });
+    expect(pitchTally(b).injuries.home[victim.playerId!]).toBe('li-ST');
+    // only the owner may use their Apothecary; second roll 3 = Badly Hurt
+    expect(() => applyBoardAction(b, { type: 'apothecary', pieceId: 'h1' }, ctx('away', () => 0.5))).toThrow(/own team/);
+    b = applyBoardAction(b, { type: 'apothecary', pieceId: 'h1' }, ctx('home', dice(face(3, 16), face(1)).rng));
+    expect(b.apothecaries.home).toBe(0);
+    expect(pc(b, 'h1').apothecary?.second.code).toBe('bh');
+    expect(() => applyBoardAction(b, { type: 'apothecary', pieceId: 'h1' }, ctx('home', () => 0.5))).toThrow(/Choose which/);
+    b = applyBoardAction(b, { type: 'apothecary_pick', pieceId: 'h1', pick: 'second' }, ctx('home', () => 0.5));
+    v = pc(b, 'h1');
+    expect(v.dugout).toBe('reserves');
+    expect(v.injury).toBeNull();
+    expect(pitchTally(b).injuries.home[victim.playerId!]).toBeUndefined();
+    expect(() => applyBoardAction(b, { type: 'apothecary', pieceId: 'h2' }, ctx('home', () => 0.5))).toThrow(/Knocked-out or suffered a Casualty/);
+  });
+
+  it('knocks players out, patches a KO back onto the pitch as Stunned, and rolls KO recovery', () => {
+    let b = board();
+    put(b, 'h1', 5, 5); put(b, 'a1', 12, 5);
+    // armour 6+4, injury 4+4 = KO
+    b = applyBoardAction(b, { type: 'armour', pieceId: 'h1' }, ctx('away', dice(face(6), face(4), face(4), face(4)).rng));
+    expect(pc(b, 'h1').dugout).toBe('ko');
+    b = applyBoardAction(b, { type: 'apothecary', pieceId: 'h1' }, ctx('home', () => 0.5));
+    expect(pc(b, 'h1')).toMatchObject({ x: 5, y: 5, status: 'stunned', dugout: null });
+    // a held armour roll leaves the player prone; Mighty Blow goes on injury when armour broke without it
+    b = applyBoardAction(b, { type: 'armour', pieceId: 'a1' }, ctx('home', dice(face(2), face(3)).rng));
+    expect(pc(b, 'a1')).toMatchObject({ status: 'prone', dugout: null });
+    pc(b, 'a1').status = 'standing';
+    b = applyBoardAction(b, { type: 'armour', pieceId: 'a1', plusOne: true }, ctx('home', dice(face(5), face(5), face(4), face(3)).rng));
+    expect(pc(b, 'a1').dugout).toBe('ko'); // 4+3+1 = 8
+    b = applyBoardAction(b, { type: 'ko_recovery', bonus: { away: 1 } }, ctx('home', dice(face(3)).rng));
+    expect(pc(b, 'a1').dugout).toBe('reserves');
+    expect(() => applyBoardAction(b, { type: 'ko_recovery' }, ctx('home', () => 0.5))).toThrow(/Nobody/);
+  });
+
+  it('uses the Sevens injury table and leaves the Sevens Apothecary to the coaches', () => {
+    let b = board();
+    put(b, 'h1', 5, 5);
+    const sevens = (side: 'home' | 'away', rng: () => number) => ctx(side, rng, { injuries: 'sevens' });
+    b = applyBoardAction(b, { type: 'armour', pieceId: 'h1' }, sevens('away', dice(face(6), face(6), face(6), face(5)).rng));
+    expect(pc(b, 'h1').injury?.code).toBe('sh');
+    b = applyBoardAction(b, { type: 'apothecary', pieceId: 'h1' }, sevens('home', () => 0.5));
+    expect(lastLog(b)).toMatch(/patch-up/);
+    expect(pc(b, 'h1').dugout).toBe('cas');
+  });
+
+  it('rolls blocks with the dice count and who chooses', () => {
+    let b = board();
+    for (const p of b.pieces) { p.x = null; p.y = null; p.dugout = 'reserves'; }
+    put(b, 'h1', 5, 5); put(b, 'a1', 6, 5); put(b, 'h2', 7, 4);
+    b = applyBoardAction(b, { type: 'block', pieceId: 'h1', targetId: 'a1' }, ctx('home', dice(face(6), face(3)).rng));
+    expect(lastLog(b)).toMatch(/ST 4 \(1 assist\) against 3, 2 dice, the home coach chooses: Pow, Push/);
+    expect(() => applyBoardAction(b, { type: 'block', pieceId: 'h1', targetId: 'h2' }, ctx('home', () => 0.5))).toThrow(/other team/);
+    put(b, 'a2', 12, 5);
+    expect(() => applyBoardAction(b, { type: 'block', pieceId: 'h1', targetId: 'a2' }, ctx('home', () => 0.5))).toThrow(/next to each other/);
+  });
+
+  it('counts turns per half, brings re-rolls back at half-time and lets a team add a Wandering Apothecary', () => {
+    let b = board();
+    b.rerolls = { home: 0, away: 0 };
+    for (let i = 0; i < 6; i++) {
+      b = applyBoardAction(b, { type: 'end_turn' }, ctx('home', () => 0.5));
+      b = applyBoardAction(b, { type: 'end_turn' }, ctx('away', () => 0.5));
+    }
+    expect(lastLog(b)).toMatch(/turn 6 of 6\. That was the last turn of the first half/);
+    b = applyBoardAction(b, { type: 'next_half' }, ctx('home', () => 0.5));
+    expect(b.rerolls).toEqual({ home: 2, away: 1 });
+    b = applyBoardAction(b, { type: 'apothecaries', side: 'away', delta: 1 }, ctx('away', () => 0.5));
+    expect(b.apothecaries.away).toBe(1);
+    expect(() => applyBoardAction(b, { type: 'apothecaries', side: 'home', delta: 1 }, ctx('away', () => 0.5))).toThrow(/own team/);
+  });
+});

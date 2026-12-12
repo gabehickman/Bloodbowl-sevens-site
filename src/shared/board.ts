@@ -4,6 +4,13 @@
  * with their own rulebooks. Dice are rolled by the server so both coaches see the same result.
  */
 
+import { KICKOFF_CORE, KICKOFF_SEVENS, WEATHER, lookup } from './gamenight.ts';
+import type { InjuryCode } from './postgame.ts';
+import {
+  TEST_LABEL, armourCheck, casualtyResult, injuryResult, planBlock, planTest, setupProblems, testOutcome, turnsPerHalf,
+  type PitchProfile, type TestKind, type Weather,
+} from './pitchRules.ts';
+
 export type Side = 'home' | 'away';
 export type PieceStatus = 'standing' | 'prone' | 'stunned';
 export type DugoutBox = 'reserves' | 'ko' | 'cas';
@@ -21,6 +28,12 @@ export interface Piece {
   dugout: DugoutBox | null;
   /** Marked as having moved this turn: locked in place until the turn changes. */
   moved?: boolean;
+  /** Casualty result rolled on the pitch; it fills in the match report. */
+  injury?: { code: InjuryCode; label: string } | null;
+  /** Square the piece was on when an injury took it off (an Apothecary can put a KO'd player back). */
+  lastSquare?: Square | null;
+  /** Apothecary used on a Casualty: the two results to choose from. */
+  apothecary?: { first: { code: InjuryCode; label: string }; second: { code: InjuryCode; label: string } } | null;
 }
 
 /** Star Player Point actions a coach can credit on the pitch. A kill is a casualty that killed. */
@@ -66,6 +79,14 @@ export interface BoardState {
   timer: { seconds: number; force: boolean; startedAt: string | null };
   /** The range ruler, as placed by a coach (both coaches see it). */
   ruler: { from: Square; to: Square; side: Side } | null;
+  /** Current weather, once rolled. */
+  weather: { name: Weather; roll: number } | null;
+  /** Team re-rolls at the start of the game; they come back at half-time. */
+  startRerolls: Record<Side, number>;
+  /** Apothecaries left to use this game (the team's own plus any Wandering Apothecaries). */
+  apothecaries: Record<Side, number>;
+  /** The last kick-off event, shown under the score. */
+  kickoff: { name: string; effect: string; roll: number } | null;
 }
 
 export type BoardAction =
@@ -96,7 +117,16 @@ export type BoardAction =
   | { type: 'ruler'; from: Square; to: Square }
   | { type: 'ruler_clear' }
   | { type: 'scatter'; mode: 'bounce' | 'scatter' | 'deviate' }
-  | { type: 'throw_in' };
+  | { type: 'throw_in' }
+  | { type: 'weather' }
+  | { type: 'kickoff' }
+  | { type: 'test'; pieceId: string; kind: TestKind; extra?: number }
+  | { type: 'armour'; pieceId: string; plusOne?: boolean; claws?: boolean; mod?: number }
+  | { type: 'apothecary'; pieceId: string }
+  | { type: 'apothecary_pick'; pieceId: string; pick: 'first' | 'second' }
+  | { type: 'apothecaries'; side: Side; delta: number }
+  | { type: 'ko_recovery'; bonus?: Partial<Record<Side, number>> }
+  | { type: 'block'; pieceId: string; targetId: string; extra?: { attacker?: number; defender?: number } };
 
 export class BoardError extends Error {}
 
@@ -129,7 +159,7 @@ export function formation(side: Side, count: number, length: number, width: numb
   return spots;
 }
 
-export function newBoard(playersOnPitch: number, rerolls: Record<Side, number>): BoardState {
+export function newBoard(playersOnPitch: number, rerolls: Record<Side, number>, apothecaries: Record<Side, number> = { home: 0, away: 0 }): BoardState {
   const { length, width, wide } = pitchFor(playersOnPitch);
   const pieces: Piece[] = [];
   for (const side of ['home', 'away'] as const) {
@@ -140,6 +170,7 @@ export function newBoard(playersOnPitch: number, rerolls: Record<Side, number>):
     length, width, wide, pieces, ball: null, carrier: null, half: 1, turns: { home: 0, away: 0 }, active: 'home',
     score: [0, 0], rerolls: { ...rerolls }, log: [], seq: 0, undo: [],
     events: [], eventSeq: 0, timer: { seconds: DEFAULT_TURN_SECONDS, force: false, startedAt: null }, ruler: null,
+    weather: null, startRerolls: { ...rerolls }, apothecaries: { ...apothecaries }, kickoff: null,
   };
 }
 
@@ -152,6 +183,10 @@ export function normalizeBoard(s: BoardState): BoardState {
   s.eventSeq ??= s.events.reduce((m, e) => Math.max(m, e.id), 0);
   s.timer ??= { seconds: DEFAULT_TURN_SECONDS, force: false, startedAt: null };
   s.ruler ??= null;
+  s.weather ??= null;
+  s.startRerolls ??= { ...s.rerolls };
+  s.apothecaries ??= { home: 0, away: 0 };
+  s.kickoff ??= null;
   return s;
 }
 
@@ -218,14 +253,16 @@ export function tackleZones(state: Pick<BoardState, 'pieces' | 'length' | 'width
 }
 
 /** What the pitch recorded, per player, in match-report terms. */
-export function pitchTally(state: Pick<BoardState, 'events' | 'score'>) {
+export function pitchTally(state: Pick<BoardState, 'events' | 'score'> & { pieces?: Piece[] }) {
   type Line = { td: number; cas: number; kills: number; cmp: number; int: number; ttm: number };
   const players: Record<Side, Record<string, Line>> = { home: {}, away: {} };
   for (const e of state.events) {
     const l = (players[e.side][e.playerId] ??= { td: 0, cas: 0, kills: 0, cmp: 0, int: 0, ttm: 0 });
     if (e.kind === 'kill') { l.cas++; l.kills++; } else l[e.kind]++;
   }
-  return { score: [...state.score] as [number, number], players, events: state.events.length };
+  const injuries: Record<Side, Record<string, InjuryCode>> = { home: {}, away: {} };
+  for (const p of state.pieces ?? []) if (p.playerId && p.injury) injuries[p.side][p.playerId] = p.injury.code;
+  return { score: [...state.score] as [number, number], players, events: state.events.length, injuries };
 }
 
 /** If the turn clock is set to end turns and has run out, end the turn. Returns null when nothing changes. */
@@ -262,6 +299,10 @@ export interface ActContext {
   roster: Record<Side, { id: string; label: string }[]>;
   rng?: () => number;
   now?: string;
+  /** Stats and skills of each roster player, for the rules-aware rolls. */
+  profiles?: Record<string, PitchProfile>;
+  /** Which injury table the game uses. */
+  injuries?: 'core' | 'sevens';
 }
 
 const inside = (s: BoardState, x: number, y: number) => Number.isInteger(x) && Number.isInteger(y) && x >= 0 && y >= 0 && x < s.length && y < s.width;
@@ -310,6 +351,9 @@ export function applyBoardAction(input: BoardState, action: BoardAction, ctx: Ac
     return r ? r.label : `an unassigned ${p.side} piece`;
   };
   const occupant = (x: number, y: number) => s.pieces.find((p) => p.x === x && p.y === y && p.dugout === null);
+  const d6 = () => 1 + Math.floor(rng() * 6);
+  const d16 = () => 1 + Math.floor(rng() * 16);
+  const profileOf = (p: Piece) => (p.playerId ? ctx.profiles?.[p.playerId] : undefined);
   const dropBall = (p: Piece) => {
     if (s.carrier === p.id) { s.carrier = null; s.ball = p.x != null && p.y != null ? { x: p.x, y: p.y } : s.ball; }
   };
@@ -373,6 +417,7 @@ export function applyBoardAction(input: BoardState, action: BoardAction, ctx: Ac
       if (occ && occ.id !== p.id) throw new BoardError('That square is taken.');
       remember();
       const fromDugout = p.dugout !== null;
+      if (p.dugout === 'cas') { p.injury = null; p.apothecary = null; }
       p.x = action.x; p.y = action.y; p.dugout = null;
       if (s.carrier === p.id) s.ball = { x: p.x, y: p.y };
       if (fromDugout) say(`put ${label(p)} on the pitch.`);
@@ -383,6 +428,7 @@ export function applyBoardAction(input: BoardState, action: BoardAction, ctx: Ac
       const p = piece(action.pieceId, 'push');
       remember();
       dropBall(p);
+      if (p.dugout === 'cas' && action.box !== 'cas') { p.injury = null; p.apothecary = null; }
       p.dugout = action.box; p.x = null; p.y = null; p.status = 'standing';
       const where = { reserves: 'Reserves', ko: "the KO'd box", cas: 'the Casualty box' }[action.box];
       say(`moved ${label(p)} to ${where}.`);
@@ -431,7 +477,9 @@ export function applyBoardAction(input: BoardState, action: BoardAction, ctx: Ac
       if (s.active !== side) throw new BoardError("It isn't your turn.");
       remember();
       s.turns[side]++;
-      say(`ended turn ${s.turns[side]}.`);
+      const last = turnsPerHalf(s.length);
+      const over = s.half <= 2 && s.turns.home >= last && s.turns.away >= last;
+      say(`ended turn ${s.turns[side]}${s.half <= 2 ? ` of ${last}` : ''}.${over ? (s.half === 1 ? ' That was the last turn of the first half: KO recovery, then start the second half.' : ' That was the last turn of the game.') : ''}`);
       turnChanged(s, side === 'home' ? 'away' : 'home', at);
       for (const p of s.pieces) if (p.side === side && p.status === 'stunned') p.status = 'prone';
       return s;
@@ -447,7 +495,8 @@ export function applyBoardAction(input: BoardState, action: BoardAction, ctx: Ac
       s.half++;
       s.turns = { home: 0, away: 0 };
       turnChanged(s, s.active, at);
-      say(s.half === 2 ? 'started the second half.' : `started period ${s.half} (overtime).`);
+      if (s.half === 2) s.rerolls = { ...s.startRerolls };
+      say(s.half === 2 ? `started the second half. Team re-rolls are back to ${s.rerolls.home} and ${s.rerolls.away}.` : `started period ${s.half} (overtime; re-rolls left over from the second half carry on).`);
       return s;
     }
     case 'score': {
@@ -582,6 +631,176 @@ export function applyBoardAction(input: BoardState, action: BoardAction, ctx: Ac
       const arrow = SCATTER_ARROWS[SCATTER_DIRS.findIndex(([dx, dy]) => dx === dir[0] && dy === dir[1])];
       const results = [`${d6} ${arrow}`, String(a), String(b), `= ${a + b}`];
       say(`rolled a throw-in: direction ${d6} ${arrow}, ${a + b} squares. ${travel(Array.from({ length: a + b }, () => dir))}`, { kind: 'scatter', results });
+      return s;
+    }
+    case 'weather': {
+      remember();
+      const a = d6(), b = d6();
+      const row = lookup(WEATHER, a + b);
+      s.weather = { name: row.name as Weather, roll: a + b };
+      say(`rolled the weather: ${a}+${b} = ${a + b}, ${row.name}. ${row.effect}`, { kind: '2d6', results: [String(a), String(b), `= ${a + b}`] });
+      return s;
+    }
+    case 'kickoff': {
+      remember();
+      const playersOnPitch = s.length <= 20 ? 7 : 11;
+      for (const t of ['home', 'away'] as const) {
+        const problems = setupProblems(s.pieces, t, s, playersOnPitch);
+        if (problems.length) say(`set-up check, ${t} team: ${problems.join(' ')}`);
+      }
+      const a = d6(), b = d6();
+      const row = lookup(playersOnPitch === 7 ? KICKOFF_SEVENS : KICKOFF_CORE, a + b);
+      s.kickoff = { name: row.name, effect: row.effect, roll: a + b };
+      say(`rolled the kick-off event: ${a}+${b} = ${a + b}, ${row.name}. ${row.effect.replace(' (done for you below)', '')}`, { kind: '2d6', results: [String(a), String(b), `= ${a + b}`] });
+      if (row.name === 'Changing Weather') {
+        const c = d6(), e = d6();
+        const w = lookup(WEATHER, c + e);
+        s.weather = { name: w.name as Weather, roll: c + e };
+        say(`re-rolled the weather: ${c}+${e} = ${c + e}, ${w.name}. ${w.effect}`, { kind: '2d6', results: [String(c), String(e), `= ${c + e}`] });
+      }
+      return s;
+    }
+    case 'test': {
+      const p = piece(action.pieceId, false);
+      if (p.dugout || p.x == null || p.y == null) throw new BoardError('Put the player on the pitch first.');
+      if (!(action.kind in TEST_LABEL)) throw new BoardError('Unknown test.');
+      const prof = profileOf(p);
+      if (!prof) throw new BoardError('Assign a roster player to this circle first: the pitch needs their stats.');
+      const extra = Math.max(-3, Math.min(3, Math.trunc(action.extra ?? 0)));
+      let band: { label: string; modifier: number } | undefined;
+      if (action.kind === 'pass') {
+        const r = s.ruler;
+        if (!r || r.from.x !== p.x || r.from.y !== p.y) throw new BoardError('Measure the pass first: use the range ruler from this player to the target square.');
+        const range = passRange(r.from, r.to);
+        const info = PASS_BANDS[range.band];
+        if (info.modifier == null) throw new BoardError('The target is out of range.');
+        if (s.weather?.name === 'Blizzard' && (range.band === 'long' || range.band === 'bomb')) throw new BoardError('In a Blizzard only Quick and Short passes may be thrown.');
+        band = { label: info.label, modifier: info.modifier };
+      }
+      const plan = planTest(action.kind, prof, { pieces: s.pieces, side: p.side, at: p as Square, weather: s.weather?.name, extra, band });
+      remember();
+      const roll = d6();
+      const out = testOutcome(plan, roll, prof);
+      const base = action.kind === 'rush' || action.kind === 'secure' ? '2+' : action.kind === 'standup' ? '4+' : action.kind === 'pass' ? `PA ${prof.pa ?? '–'}${prof.pa ? '+' : ''}` : `AG ${prof.ag}+`;
+      say(`${TEST_LABEL[action.kind]} for ${label(p)}: needs ${plan.need}+ (${[base, ...plan.mods].join(', ')}), rolled ${roll}: ${out.text}`, { kind: 'd6', results: [String(roll)] });
+      return s;
+    }
+    case 'armour': {
+      const p = piece(action.pieceId, false);
+      const prof = profileOf(p);
+      if (!prof) throw new BoardError('Assign a roster player to this circle first: the pitch needs their Armour Value.');
+      if (p.dugout) throw new BoardError('That player is already off the pitch.');
+      remember();
+      if (p.status === 'standing') { p.status = 'prone'; dropBall(p); }
+      const dice: [number, number] = [d6(), d6()];
+      const arm = armourCheck(dice, prof.av, prof, { plusOne: action.plusOne, claws: action.claws, mod: Math.max(-6, Math.min(6, Math.trunc(action.mod ?? 0))) });
+      const rolls = [String(dice[0]), String(dice[1])];
+      if (!arm.broken) { say(`made an Armour roll against ${label(p)}: ${arm.text}`, { kind: '2d6', results: [...rolls, `= ${arm.total}`] }); return s; }
+      const i1 = d6(), i2 = d6();
+      const injMod = action.plusOne && !arm.usedPlusOne && !(prof.skills.includes('Iron Hard Skin')) ? 1 : 0;
+      const inj = injuryResult(i1 + i2 + injMod, ctx.injuries ?? 'core', prof);
+      let text = `made an Armour roll against ${label(p)}: ${arm.text} Injury roll ${i1}+${i2}${injMod ? '+1' : ''} = ${i1 + i2 + injMod}: ${inj.label}.`;
+      const results = [...rolls, `= ${arm.total}`, `inj ${i1}+${i2}${injMod ? '+1' : ''}`];
+      if (inj.step === 'stunned') p.status = 'stunned';
+      else {
+        dropBall(p);
+        p.lastSquare = { x: p.x!, y: p.y! };
+        p.x = null; p.y = null; p.status = 'standing';
+        if (inj.step === 'ko') p.dugout = 'ko';
+        else {
+          p.dugout = 'cas';
+          if (inj.step === 'bh') p.injury = { code: 'bh', label: 'Badly Hurt' };
+          else if (inj.sevens) p.injury = { code: inj.sevens, label: inj.label };
+          else {
+            const c = d16(), lasting = d6();
+            const total = c + prof.niggles;
+            const cas = casualtyResult(total, lasting);
+            p.injury = cas;
+            text += ` Casualty roll D16 ${c}${prof.niggles ? `+${prof.niggles} (Niggling)` : ''} = ${total}${cas.code.startsWith('li-') ? `, Lasting Injury D6 ${lasting}` : ''}: ${cas.label}.`;
+            results.push(`cas ${total}`);
+          }
+        }
+      }
+      say(text, { kind: '2d6', results });
+      return s;
+    }
+    case 'apothecary': {
+      const p = piece(action.pieceId);
+      if (p.dugout !== 'ko' && p.dugout !== 'cas') throw new BoardError("An Apothecary patches up a player who was Knocked-out or suffered a Casualty.");
+      if (p.apothecary) throw new BoardError('Choose which Casualty result to keep first.');
+      if (s.apothecaries[side] < 1) throw new BoardError('Your team has no Apothecary left to use this game.');
+      remember();
+      s.apothecaries[side]--;
+      if (p.dugout === 'ko') {
+        const back = p.lastSquare && inside(s, p.lastSquare.x, p.lastSquare.y) && !occupant(p.lastSquare.x, p.lastSquare.y) ? p.lastSquare : null;
+        if (back) { p.x = back.x; p.y = back.y; p.dugout = null; p.status = 'stunned'; say(`used the Apothecary: ${label(p)} is Stunned on ${sq(back)} instead of Knocked-out.`); }
+        else { p.dugout = 'reserves'; say(`used the Apothecary: ${label(p)} goes to Reserves instead of Knocked-out.`); }
+        return s;
+      }
+      if ((ctx.injuries ?? 'core') === 'sevens' || !p.injury) {
+        say(`used the Apothecary on ${label(p)}. Apply your rulebook's patch-up, then move them to Reserves by hand if it works.`);
+        return s;
+      }
+      const prof = profileOf(p);
+      const c = d16(), lasting = d6();
+      const total = c + (prof?.niggles ?? 0);
+      const second = casualtyResult(total, lasting);
+      p.apothecary = { first: p.injury, second };
+      say(`used the Apothecary on ${label(p)}: second Casualty roll ${total}: ${second.label}. Choose which result to keep.`, { kind: 'd16', results: [String(total)] });
+      return s;
+    }
+    case 'apothecary_pick': {
+      const p = piece(action.pieceId);
+      if (!p.apothecary) throw new BoardError('There is no Apothecary choice to make for this player.');
+      remember();
+      const chosen = action.pick === 'second' ? p.apothecary.second : p.apothecary.first;
+      p.apothecary = null;
+      if (chosen.code === 'bh') { p.injury = null; p.dugout = 'reserves'; say(`kept Badly Hurt for ${label(p)}: patched up, they go to Reserves.`); }
+      else { p.injury = chosen; say(`kept ${chosen.label} for ${label(p)}.`); }
+      return s;
+    }
+    case 'apothecaries': {
+      const d = Math.trunc(action.delta);
+      if (d !== 1 && d !== -1) throw new BoardError('Change Apothecaries one at a time.');
+      if (action.side !== side) throw new BoardError("You can only change your own team's Apothecaries.");
+      remember();
+      s.apothecaries[side] = Math.max(0, Math.min(3, s.apothecaries[side] + d));
+      say(`${d > 0 ? 'added an' : 'removed an'} Apothecary (${s.apothecaries[side]} left).`);
+      return s;
+    }
+    case 'ko_recovery': {
+      const kod = s.pieces.filter((p) => p.dugout === 'ko');
+      if (!kod.length) throw new BoardError("Nobody is in a KO'd box.");
+      remember();
+      const parts: string[] = [];
+      const results: string[] = [];
+      for (const p of kod) {
+        const bonus = Math.max(0, Math.min(2, Math.trunc(action.bonus?.[p.side] ?? 0)));
+        const r = d6();
+        const ok = r + bonus >= 4;
+        if (ok) p.dugout = 'reserves';
+        parts.push(`${label(p)} ${r}${bonus ? `+${bonus}` : ''} ${ok ? 'recovers' : 'stays out'}`);
+        results.push(String(r));
+      }
+      say(`rolled KO recovery (4+): ${parts.join('; ')}.`, { kind: 'd6', results });
+      return s;
+    }
+    case 'block': {
+      const a = piece(action.pieceId, false);
+      const t = piece(action.targetId, false);
+      if (a.side === t.side) throw new BoardError('Block a player from the other team.');
+      if (a.dugout || t.dugout || a.x == null || t.x == null || Math.max(Math.abs(a.x - t.x!), Math.abs(a.y! - t.y!)) !== 1) throw new BoardError('The two players must be next to each other on the pitch.');
+      if (a.status !== 'standing') throw new BoardError('The blocking player must be standing.');
+      if (t.status !== 'standing') throw new BoardError('You can only block a standing player.');
+      const profiles = Object.fromEntries(s.pieces.filter((x) => x.playerId).map((x) => [x.playerId!, profileOf(x)]));
+      const plan = planBlock(s.pieces, a, t, profiles, {
+        attacker: Math.max(-3, Math.min(3, Math.trunc(action.extra?.attacker ?? 0))), defender: Math.max(-3, Math.min(3, Math.trunc(action.extra?.defender ?? 0))),
+      });
+      remember();
+      const results = rollDice('block', plan.dice, rng);
+      const chooser = plan.chooser === 'attacker' ? `${a.side} coach` : `${t.side} coach`;
+      const assists = (ids: string[]) => (ids.length ? ` (${ids.length} assist${ids.length > 1 ? 's' : ''})` : '');
+      say(`${label(a)} blocks ${label(t)}: ST ${plan.attackerSt}${assists(plan.offensive)} against ${plan.defenderSt}${assists(plan.defensive)}, ${plan.dice} ${plan.dice > 1 ? 'dice' : 'die'}${plan.dice > 1 ? `, the ${chooser} chooses` : ''}: ${results.join(', ')}.`, { kind: 'block', results });
       return s;
     }
     case 'undo': {

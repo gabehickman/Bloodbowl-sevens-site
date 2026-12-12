@@ -7,6 +7,7 @@ import {
 import type { Player, Team, TeamRoster } from '../shared/types.ts';
 import {
   RuleError, buildNewTeam, applyTeamAction, teamValue, pendingAdvancements, positionFor, compositionErrors, type TeamAction, type NewTeamRequest,
+  playerProfile,
 } from '../shared/engine.ts';
 import { DEFAULT_TIER_LISTS, cleanTierLists, entryRefusal, setTierLists, tierLists } from '../shared/tiers.ts';
 import { changeProblems, checkRuleset, competitionEntryProblems } from '../shared/rulesetCheck.ts';
@@ -27,6 +28,7 @@ import {
 import { getRoster, setCustomRosters } from '../shared/rules.ts';
 import { CUSTOM_PREFIX, cleanCustomRoster, customRosterErrors } from '../shared/customRoster.ts';
 import { GameNightError, applyGameNight, budgets, parseGameNight, type GameNightAction } from '../shared/gamenight.ts';
+import type { PitchProfile } from '../shared/pitchRules.ts';
 import { BoardError, applyBoardAction, expireTurn, newBoard, normalizeBoard, pitchTally, type BoardAction, type BoardState, type Side } from '../shared/board.ts';
 import { DEFAULT_DISCORD_EVENTS, DEFAULT_LEAGUE_SETTINGS, DISCORD_KINDS, EMAIL_KINDS, type DiscordKind, type EmailKind, type LeagueSettings } from '../shared/config.ts';
 import { BackupError, createBackup, isBackupName, listBackups, restoreBackup } from './backup.ts';
@@ -1763,13 +1765,22 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     if (canEditTeam(req, getTeamRow(m.away_team_id)!)) sides.push('away');
     return sides;
   };
+  const teamApothecaries = (homeId: number, awayId: number) => ({ home: parseTeam(getTeamRow(homeId)!).apothecary ? 1 : 0, away: parseTeam(getTeamRow(awayId)!).apothecary ? 1 : 0 });
   const freshBoard = (rules: Ruleset, homeId: number, awayId: number) =>
-    newBoard(rules.playersOnPitch, { home: parseTeam(getTeamRow(homeId)!).rerolls, away: parseTeam(getTeamRow(awayId)!).rerolls });
+    newBoard(rules.playersOnPitch, { home: parseTeam(getTeamRow(homeId)!).rerolls, away: parseTeam(getTeamRow(awayId)!).rerolls }, teamApothecaries(homeId, awayId));
+  /** Boards saved before Apothecaries were tracked start with the teams' own. */
+  const loadBoard = (json: string, homeId: number, awayId: number) => {
+    const raw = JSON.parse(json) as BoardState;
+    const known = raw.apothecaries != null;
+    const state = normalizeBoard(raw);
+    if (!known) state.apothecaries = teamApothecaries(homeId, awayId);
+    return state;
+  };
   const matchBoard = (req: Request, m: MatchRow): BoardSource => {
     const row = db.prepare('SELECT state, version FROM boards WHERE match_id = ?').get(m.id) as { state: string; version: number } | undefined;
     const rules = matchRules(m);
     let state: BoardState, version = 1;
-    if (row) { state = normalizeBoard(JSON.parse(row.state)); version = row.version; } else {
+    if (row) { state = loadBoard(row.state, m.home_team_id, m.away_team_id); version = row.version; } else {
       state = freshBoard(rules, m.home_team_id, m.away_team_id);
       db.prepare('INSERT OR IGNORE INTO boards (match_id, state) VALUES (?, ?)').run(m.id, JSON.stringify(state));
     }
@@ -1786,7 +1797,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     homeId: row.home_team_id, awayId: row.away_team_id,
     sides: row.coach_id === req.coach!.id || req.coach!.is_admin === 1 ? ['home', 'away'] : [], readOnly: false,
     rules: rulesFor(getTeamRow(row.home_team_id)!), match: null, practice: { id: row.id, ownerId: row.coach_id },
-    state: normalizeBoard(JSON.parse(row.state)), version: row.version,
+    state: loadBoard(row.state, row.home_team_id, row.away_team_id), version: row.version,
     save: (next) => {
       db.prepare(`UPDATE practice_boards SET state = ?, version = version + 1, updated_at = datetime('now') WHERE id = ?`).run(JSON.stringify(next), row.id);
       return (db.prepare('SELECT version FROM practice_boards WHERE id = ?').get(row.id) as { version: number }).version;
@@ -1799,7 +1810,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
       match: b.match, practice: b.practice,
       homeTeam: parseTeam(getTeamRow(b.homeId)!), awayTeam: parseTeam(getTeamRow(b.awayId)!),
       sides: b.sides, readOnly: b.readOnly,
-      rules: { name: b.rules.name, playersOnPitch: b.rules.playersOnPitch, sppAwards: b.rules.sppAwards },
+      rules: { name: b.rules.name, playersOnPitch: b.rules.playersOnPitch, sppAwards: b.rules.sppAwards, injuries: b.rules.injuries },
     };
   };
   /** A forced turn clock that ran out ends the turn the next time anyone looks at the pitch. */
@@ -1826,10 +1837,19 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     // players due to miss this game (Seriously Hurt etc.) cannot be put on the pitch, except for practice
     const roster = (id: number) => parseTeam(getTeamRow(id)!).players.filter((p) => p.status === 'active' && (first.practice || !p.missNextGame))
       .map((p) => ({ id: p.id, label: `#${p.number} ${p.name}` }));
+    const profiles: Record<string, PitchProfile> = {};
+    for (const id of [first.homeId, first.awayId]) {
+      const team = parseTeam(getTeamRow(id)!);
+      for (const p of team.players.filter((x) => x.status === 'active')) {
+        const pr = playerProfile(team, p);
+        profiles[p.id] = { ma: pr.ma, st: pr.st, ag: pr.ag, pa: pr.pa, av: pr.av, skills: pr.skills.map((x) => x.name), niggles: p.injuries.filter((i) => i.kind === 'niggling').length };
+      }
+    }
     const result = tx(() => {
       const b = withClock(get());
       const next = applyBoardAction(b.state, action, {
         side, who: req.coach!.name, roster: { home: roster(b.homeId), away: roster(b.awayId) },
+        profiles, injuries: b.rules.injuries === 'sevens' ? 'sevens' : 'core',
       });
       return { ...b, state: next, version: b.save(next) };
     });
