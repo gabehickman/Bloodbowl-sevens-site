@@ -139,6 +139,8 @@ export function createApp(db: DB, opts: AppOptions = {}) {
   };
   const log = (teamId: number, coachId: number | null, kind: string, text: string) =>
     db.prepare('INSERT INTO team_log (team_id, coach_id, kind, text) VALUES (?, ?, ?, ?)').run(teamId, coachId, kind, text);
+  /** A team's colours and designed crest, for match and fixture lists. */
+  const livery = (row: TeamRow) => { const t = parseTeam(row); return { colors: t.colors ?? null, crest: t.crest ?? null }; };
   const teamImageUrl = (row: Pick<TeamRow, 'id' | 'image_v'>) => (row.image_v ? `/api/teams/${row.id}/image?v=${row.image_v}` : null);
   const teamSummary = (row: TeamRow) => {
     const t = parseTeam(row);
@@ -149,7 +151,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
       coachId: row.coach_id, coachName: row.coach_name, status: row.status, tv: v.tv, ctv: v.ctv,
       record: t.record, treasury: t.treasury, players: t.players.filter((p) => p.status === 'active').length,
       rulesetId: row.ruleset_id, rulesetName: rules.name, pending: row.status === 'active' ? pendingAdvancements(t, rules) : 0,
-      colors: t.colors ?? null, image: teamImageUrl(row),
+      colors: t.colors ?? null, crest: t.crest ?? null, image: teamImageUrl(row),
     };
   };
   const canEditTeam = (req: Request, row: TeamRow) => req.coach!.is_admin === 1 || row.coach_id === req.coach!.id;
@@ -162,8 +164,8 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     const playBy = comp && m.round ? compSettings(comp.settings).deadlines[m.round] ?? null : null;
     return {
       id: m.id, competitionId: m.competition_id, competitionName: comp?.name ?? null, round: m.round, status: m.status, playBy,
-      home: home ? { id: home.id, name: home.name, coachId: home.coach_id, coachName: home.coach_name, rosterId: home.roster_id, colors: parseTeam(home).colors ?? null, image: teamImageUrl(home) } : null,
-      away: away ? { id: away.id, name: away.name, coachId: away.coach_id, coachName: away.coach_name, rosterId: away.roster_id, colors: parseTeam(away).colors ?? null, image: teamImageUrl(away) } : null,
+      home: home ? { id: home.id, name: home.name, coachId: home.coach_id, coachName: home.coach_name, rosterId: home.roster_id, ...livery(home), image: teamImageUrl(home) } : null,
+      away: away ? { id: away.id, name: away.name, coachId: away.coach_id, coachName: away.coach_name, rosterId: away.roster_id, ...livery(away), image: teamImageUrl(away) } : null,
       score: outcome ? outcome.score : null, cas: outcome ? outcome.cas : null, winnerId: outcome ? outcome.winner : null, playedAt: m.played_at, submittedBy: m.submitted_by,
       stage: m.stage ?? null, grp: m.grp ?? 0, tie: m.tie ?? null, game: m.game ?? 1,
       walkover: !!outcome?.walkover, bothLose: !!outcome?.bothLose,
@@ -633,7 +635,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     const teams = new Map(rows.map((r) => [r.id, parseTeam(r)]));
     const info = (id: number) => {
       const r = byId.get(id)!;
-      return { id: r.id, name: r.name, coachId: r.coach_id, coachName: r.coach_name, rosterId: r.roster_id, colors: teams.get(id)!.colors ?? null, image: teamImageUrl(r) };
+      return { id: r.id, name: r.name, coachId: r.coach_id, coachName: r.coach_name, rosterId: r.roster_id, colors: teams.get(id)!.colors ?? null, crest: teams.get(id)!.crest ?? null, image: teamImageUrl(r) };
     };
 
     // Champions of finished competitions, newest first
@@ -825,7 +827,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
       return res.json({ ok: true });
     }
     const pending = db.prepare(`SELECT COUNT(*) AS n FROM matches WHERE status = 'submitted' AND (home_team_id = ? OR away_team_id = ?)`).get(row.id, row.id) as { n: number };
-    if (pending.n > 0 && !['rename_player', 'edit_player', 'notes', 'set_colors', 'rename_team'].includes(action.type)) {
+    if (pending.n > 0 && !['rename_player', 'edit_player', 'notes', 'set_colors', 'set_crest', 'rename_team'].includes(action.type)) {
       return res.status(409).json({ error: 'A match report for this team is awaiting confirmation. Confirm or reject it before changing the roster.' });
     }
     const rules = rulesFor(row);

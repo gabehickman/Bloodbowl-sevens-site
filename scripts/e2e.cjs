@@ -350,6 +350,28 @@ let browser;
   await a.waitForTimeout(300);
   await snap(a, 'team-final');
 
+  // ---------------------------------------------------------- crest builder
+  const teamUrl = a.url();
+  await a.click('.page-head a.crest-edit');
+  await a.waitForSelector('.cb-stage');
+  await a.click('.cb-opt[title="Round"]');
+  await a.click('.cb-opt[title="Plain"]');
+  await a.click('button[aria-label="Field: Black"]');
+  await a.click('button[aria-label="Emblem colour: Black"]');
+  await a.waitForSelector('.cb-controls .alert:has-text("hard to see")');
+  await a.click('button:has-text("Pick a clearer colour")');
+  await a.waitForSelector('.cb-controls .alert:has-text("hard to see")', { state: 'detached' });
+  await a.click('button:has-text("Surprise me")');
+  await a.click('.cb-opt[title="Saltire"]');
+  await a.click('.cb-opt[title="Skull"]');
+  await a.fill('.cb-sliders input[type=range] >> nth=0', '120');
+  await a.locator('.cb-swatch.custom input').first().fill('#3a6b8c');
+  await snap(a, 'crest-builder');
+  await a.click('button:has-text("Save crest")');
+  await a.waitForURL(teamUrl);
+  await a.waitForSelector('.page-head a.crest-edit svg');
+  await snap(a, 'team-with-crest', false);
+
   // ---------------------------------------------------------- team image upload
   const img = S + 'upload-src.png';
   await a.screenshot({ path: img, clip: { x: 40, y: 60, width: 320, height: 240 } });

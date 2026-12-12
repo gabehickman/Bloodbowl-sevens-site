@@ -130,7 +130,7 @@ export function CompetitionPage() {
       {champion && (
         <div className="champion-banner">
           <IconTrophy size={46} />
-          <TeamCrest rosterId={champion.rosterId} colors={champion.colors} image={champion.image} size={54} />
+          <TeamCrest rosterId={champion.rosterId} colors={champion.colors} image={champion.image} crest={champion.crest} size={54} />
           <div style={{ minWidth: 0 }}>
             <div className="kicker">Champions</div>
             <Link to={`/teams/${champion.id}`} className="champ-name">{champion.name}</Link>
@@ -438,7 +438,7 @@ function StandingsTable({ rows, data, myId, qualify = 0 }: { rows: Standing[]; d
                 <td className="num">{i + 1}</td>
                 <td style={{ minWidth: 180 }}>
                   <div className="row" style={{ flexWrap: 'nowrap', gap: '0.55rem' }}>
-                    {t && <TeamCrest rosterId={t.rosterId} colors={t.colors} image={t.image} size={30} />}
+                    {t && <TeamCrest rosterId={t.rosterId} colors={t.colors} image={t.image} crest={t.crest} size={30} />}
                     <div style={{ minWidth: 0 }}>
                       <Link to={`/teams/${s.teamId}`} className="pname">{t?.name}</Link>
                       <div className="ppos">{t?.rosterName} · {t?.coachName}{out.has(s.teamId) ? ' · withdrawn' : ''}</div>
@@ -552,7 +552,7 @@ function LadderView({ order, data, myId, cfg, matches, active, onChallenge }: {
         return (
           <li key={tid} className={`${t?.coachId === myId ? 'mine' : ''}${out.has(tid) ? ' withdrawn' : ''}`}>
             <span className="rank">{i + 1}</span>
-            {t && <TeamCrest rosterId={t.rosterId} colors={t.colors} image={t.image} size={28} />}
+            {t && <TeamCrest rosterId={t.rosterId} colors={t.colors} image={t.image} crest={t.crest} size={28} />}
             <Link to={`/teams/${tid}`} className="who-l"><b>{t?.name}</b><small className="muted">{t?.coachName}{busy(tid) ? ' · challenge pending' : ''}{out.has(tid) ? ' · withdrawn' : ''}</small></Link>
             {active && !out.has(tid) && !busy(tid) && challengers.map((c) => (
               <button key={c.id} className="small" onClick={() => onChallenge(c.id, tid)}>{challengers.length > 1 ? `Challenge with ${c.name}` : 'Challenge'}</button>

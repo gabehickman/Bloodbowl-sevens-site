@@ -527,7 +527,7 @@ function ScoreSide({ side, value, away }: { side: MatchSide | null; value: numbe
   if (!side) return <div className="sb-side" />;
   return (
     <Link to={`/teams/${side.id}`} className={`sb-side${away ? ' away' : ''}`}>
-      <TeamCrest rosterId={side.rosterId} colors={side.colors} image={side.image} size={64} />
+      <TeamCrest rosterId={side.rosterId} colors={side.colors} image={side.image} crest={side.crest} size={64} />
       <div style={{ minWidth: 0 }}>
         <div className="sb-name">{side.name}</div>
         <div className="sb-coach">coach {side.coachName} · CTV {gp(value)}</div>

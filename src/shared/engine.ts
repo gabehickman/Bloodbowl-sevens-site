@@ -4,6 +4,7 @@ import {
   STAT_LIMITS, VALUE_INCREASE,
 } from './config.ts';
 import { DEFAULT_RULESET, type Ruleset } from './ruleset.ts';
+import { cleanCrest } from './crest.ts';
 import { baseSkillName, categoryName, getPosition, getRoster, SKILLS } from './rules.ts';
 import { emptyCareer, STATS, type Advancement, type Player, type Position, type SkillDef, type StatKey, type Team, type TeamRoster } from './types.ts';
 
@@ -375,6 +376,7 @@ export type TeamAction =
   | { type: 'rename_player'; playerId: string; name?: string; number?: number }
   | { type: 'rename_team'; name: string }
   | { type: 'set_colors'; primary: string; secondary: string }
+  | { type: 'set_crest'; crest: unknown }
   | { type: 'notes'; notes: string }
   | { type: 'offseason_rolls' }
   | { type: 'redraft'; keep: string[]; rerolls: number; apothecary: boolean; assistantCoaches: number; cheerleaders: number }
@@ -702,6 +704,16 @@ export function applyTeamAction(
       if (!hex.test(String(action.primary)) || !hex.test(String(action.secondary))) throw new RuleError('Colours must be #rrggbb values.');
       team.colors = { primary: action.primary, secondary: action.secondary };
       return { team, message: '' };
+    }
+    case 'set_crest': {
+      if (action.crest === null) {
+        delete team.crest;
+        return { team, message: 'Crest reset to the standard one.' };
+      }
+      const crest = cleanCrest(action.crest);
+      if (typeof crest === 'string') throw new RuleError(crest);
+      team.crest = crest;
+      return { team, message: 'Crest saved.' };
     }
     case 'notes': {
       team.notes = String(action.notes ?? '').slice(0, 4000);

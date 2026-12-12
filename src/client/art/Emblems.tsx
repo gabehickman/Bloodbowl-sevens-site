@@ -654,6 +654,56 @@ const generic: Draw = () => (
   </g>
 );
 
+
+/* Heraldic charges for designed crests (not tied to a race). */
+const star: Draw = () => (
+  <>
+    <path d={starPath(32, 33, 27, 11.5, 5)} />
+    <Hi d={starPath(32, 33, 12, 5, 5)} o={0.25} />
+  </>
+);
+const crown: Draw = (c) => (
+  <>
+    <path d="M9 44L5 16L19.5 29L32 9L44.5 29L59 16L55 44Z" />
+    <path d="M9 44H55V54H9Z" />
+    <Sh d="M9 49H55V54H9Z" o={0.3} />
+    <circle cx={5} cy={16} r={3.6} /><circle cx={32} cy={9} r={3.6} /><circle cx={59} cy={16} r={3.6} />
+    <circle cx={20} cy={49} r={2.6} fill={c.ac('#b71c1c')} strokeWidth={1.2} />
+    <circle cx={32} cy={49} r={2.6} fill={c.ac('#2a5fae')} strokeWidth={1.2} />
+    <circle cx={44} cy={49} r={2.6} fill={c.ac('#b71c1c')} strokeWidth={1.2} />
+  </>
+);
+const skull: Draw = () => (
+  <>
+    <path d="M32 7C17 7 9 17.5 9 30C9 37.6 12.8 42.4 18 44.6V52C18 55.4 20.6 58 24 58H40C43.4 58 46 55.4 46 52V44.6C51.2 42.4 55 37.6 55 30C55 17.5 47 7 32 7Z" />
+    <Hi d="M16 24C18 15 26 11 33 11C25 13 19 18 16 24Z" o={0.4} />
+    <ellipse cx={22.5} cy={30.5} rx={6.2} ry={6.8} fill={K} stroke="none" />
+    <ellipse cx={41.5} cy={30.5} rx={6.2} ry={6.8} fill={K} stroke="none" />
+    <path d="M32 37L27.6 45H36.4Z" fill={K} stroke="none" />
+    <Line d="M25.5 50.5V58M32 50.5V58M38.5 50.5V58" w={1.8} />
+  </>
+);
+const axe = (c: EmblemCtx) => (
+  <>
+    <Bar d="M13 59L47 11" w={4.2} color={c.f} />
+    <path d="M37.6 7.8C45.6 1.6 58.4 5 61 17.4C57.4 15 53.4 15.6 50.6 19.8C48.6 15.4 43.6 11.4 37.6 7.8Z" />
+    <Sh d="M50.6 19.8C53.4 15.6 57.4 15 61 17.4C57 17.4 54 18.4 50.6 19.8Z" o={0.35} />
+  </>
+);
+const axes: Draw = (c) => (
+  <>
+    <g>{axe(c)}</g>
+    <g transform={mirror}>{axe(c)}</g>
+  </>
+);
+const bolt: Draw = () => (
+  <>
+    <path d="M39 3L13 36.5H29.5L22.5 61L51 25.5H34.5L43.5 3Z" />
+    <Hi d="M39 3L16.5 32.5H21L41 5.5Z" o={0.35} />
+  </>
+);
+const none: Draw = () => null;
+
 export const EMBLEMS: Record<string, Draw> = {
   amazon,
   'black-orc': blackOrc,
@@ -688,12 +738,15 @@ export const EMBLEMS: Record<string, Draw> = {
   slann,
 };
 
+/** Every emblem a designed crest can carry: race emblems first, then the heraldic extras. */
+export const CHARGES: Record<string, Draw> = { ...EMBLEMS, ball: generic, star, crown, skull, axes, bolt, none };
+
 /**
  * The emblem with a soft drop shadow, as SVG children for a 64x64 box.
  * `sw` is the outline width (thicker reads better at small sizes).
  */
 export function EmblemLayers({ rosterId, color, id, sw = 2.4, shadow = true }: { rosterId: string; color: string; id: string; sw?: number; shadow?: boolean }) {
-  const draw = EMBLEMS[rosterId] ?? generic;
+  const draw = CHARGES[rosterId] ?? generic;
   const main: EmblemCtx = { f: color, ac: (x) => x, id, shadow: false };
   const shade: EmblemCtx = { f: K, ac: () => K, id, shadow: true };
   return (

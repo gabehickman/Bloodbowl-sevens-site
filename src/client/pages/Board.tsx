@@ -444,7 +444,7 @@ function BoardHeader({ data, colors, me, act, canAct, skew }: {
     const team = s === 'home' ? data.homeTeam : data.awayTeam;
     return (
       <div className={`bh-side ${s}${state.active === s ? ' active' : ''}`}>
-        <TeamCrest rosterId={team.rosterId} colors={team.colors} image={t?.image} size={44} />
+        <TeamCrest rosterId={team.rosterId} colors={team.colors} image={t?.image} crest={team.crest} size={44} />
         <div style={{ minWidth: 0 }}>
           <div className="bh-name"><span className="dot" style={{ background: colors[s].fill, borderColor: colors[s].ring }} />{team.name}</div>
           <div className="bh-meta">

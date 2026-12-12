@@ -16,6 +16,7 @@ import { Dashboard } from './pages/Dashboard.tsx';
 import { TeamsPage } from './pages/Teams.tsx';
 import { TeamBuilder } from './pages/TeamBuilder.tsx';
 import { TeamPage } from './pages/Team.tsx';
+import { CrestBuilderPage } from './pages/CrestBuilder.tsx';
 import { CompetitionsPage } from './pages/Competitions.tsx';
 import { CompetitionPage } from './pages/Competition.tsx';
 import { MatchPage } from './pages/Match.tsx';
@@ -128,6 +129,7 @@ function App() {
             <Route path="/teams" element={<RequireAuth><TeamsPage /></RequireAuth>} />
             <Route path="/teams/new" element={<RequireAuth><TeamBuilder /></RequireAuth>} />
             <Route path="/teams/:id" element={<RequireAuth><TeamPage /></RequireAuth>} />
+            <Route path="/teams/:id/crest" element={<RequireAuth><CrestBuilderPage /></RequireAuth>} />
             <Route path="/competitions" element={<RequireAuth><CompetitionsPage /></RequireAuth>} />
             <Route path="/competitions/:id" element={<RequireAuth><CompetitionPage /></RequireAuth>} />
             <Route path="/matches/:id" element={<RequireAuth><MatchPage /></RequireAuth>} />

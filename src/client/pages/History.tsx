@@ -42,7 +42,7 @@ export function HistoryPage() {
             {data.champions.map((c) => (
               <div className="card champ-card" key={c.id}>
                 {c.champion
-                  ? <TeamCrest rosterId={c.champion.rosterId} colors={c.champion.colors} image={c.champion.image} size={46} />
+                  ? <TeamCrest rosterId={c.champion.rosterId} colors={c.champion.colors} image={c.champion.image} crest={c.champion.crest} size={46} />
                   : <IconTrophy size={40} />}
                 <div style={{ minWidth: 0 }}>
                   <Link to={`/competitions/${c.id}`} className="kicker">{c.name}</Link>

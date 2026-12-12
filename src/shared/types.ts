@@ -1,3 +1,5 @@
+import type { CrestDesign } from './crest.ts';
+
 export type SkillCat = string; // 'G' | 'A' | 'S' | 'P' | 'M' | 'D' ... (see rules data)
 export type StatKey = 'MA' | 'ST' | 'AG' | 'PA' | 'AV';
 export const STATS: StatKey[] = ['MA', 'ST', 'AG', 'PA', 'AV'];
@@ -139,6 +141,8 @@ export interface Team {
   rulesetId?: number;
   /** Team colours for the crest and roster sheet. */
   colors?: { primary: string; secondary: string };
+  /** A crest the coach designed (an uploaded team picture still takes its place). */
+  crest?: CrestDesign;
   /** Season whose off-season rolls (Emergency Call-ups, injury recovery) have been made. */
   offseasonRolled?: number;
 }

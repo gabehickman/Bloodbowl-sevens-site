@@ -348,6 +348,30 @@ describe('4. Roster management follows the rules', () => {
     expect(after.team.colors).toEqual({ primary: '#1b5e20', secondary: '#f5f5f5' });
     expect(after.team.notes).toBe('Bring the troll snacks.');
   });
+
+  it('designs a crest: saved on the team, shown in team lists, only by the coach, reset on request', async () => {
+    const crest = { shape: 'kite', division: 'chequy', field: '#2A4F9C', pattern: '#f5f1e6', metal: 'silver', charge: 'crown', chargeColor: '#efe2c0', chargeSize: 300, chargeY: -40 };
+    refused(await bob.act(ids.anaOrcs, { type: 'set_crest', crest }), 403);
+    refused(await ana.act(ids.anaOrcs, { type: 'set_crest', crest: { ...crest, shape: 'triangle' } }), 400, 'shield shape');
+    refused(await ana.act(ids.anaOrcs, { type: 'set_crest', crest: { ...crest, division: 'tartan' } }), 400, 'pattern');
+    refused(await ana.act(ids.anaOrcs, { type: 'set_crest', crest: { ...crest, metal: 'gold' } }), 400, 'rim');
+    refused(await ana.act(ids.anaOrcs, { type: 'set_crest', crest: { ...crest, field: 'blue' } }), 400, '#rrggbb');
+    refused(await ana.act(ids.anaOrcs, { type: 'set_crest', crest: { ...crest, charge: '<script>' } }), 400, 'emblem');
+    refused(await ana.act(ids.anaOrcs, { type: 'set_crest', crest: { ...crest, chargeSize: 'big' } }), 400, 'numbers');
+    refused(await ana.act(ids.anaOrcs, { type: 'set_crest', crest: 'shiny' }), 400, 'crest design');
+    await ana.ok('POST', `/teams/${ids.anaOrcs}/action`, { type: 'set_crest', crest });
+    const saved = { ...crest, field: '#2a4f9c', chargeSize: 140, chargeY: -20 };
+    expect((await ana.team(ids.anaOrcs)).team.crest).toEqual(saved);
+    expect((await ana.team(ids.anaOrcs)).summary.crest).toEqual(saved);
+    const listed = ((await bob.ok('GET', '/teams')) as { id: number; crest: unknown }[]).find((t) => t.id === ids.anaOrcs);
+    expect(listed?.crest).toEqual(saved);
+    // changing the team colours keeps the crest
+    await ana.ok('POST', `/teams/${ids.anaOrcs}/action`, { type: 'set_colors', primary: '#1b5e20', secondary: '#f5f5f5' });
+    expect((await ana.team(ids.anaOrcs)).team.crest).toEqual(saved);
+    await ana.ok('POST', `/teams/${ids.anaOrcs}/action`, { type: 'set_crest', crest: null });
+    expect((await ana.team(ids.anaOrcs)).team.crest).toBeUndefined();
+    expect((await ana.team(ids.anaOrcs)).summary.crest).toBeNull();
+  });
 });
 
 // ================================================================== 5. team images

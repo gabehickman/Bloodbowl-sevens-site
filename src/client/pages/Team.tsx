@@ -82,7 +82,9 @@ export function TeamPage() {
   return (
     <div className="team-page" style={{ '--team-primary': colors.primary, '--team-secondary': colors.secondary } as CSSProperties}>
       <PageHeader
-        crest={<TeamCrest rosterId={team.rosterId} colors={team.colors} image={summary.image} size={84} title={`${team.name} crest`} />}
+        crest={editable
+          ? <Link to={`/teams/${id}/crest`} className="crest-edit" title="Design your crest"><TeamCrest rosterId={team.rosterId} colors={team.colors} image={summary.image} crest={team.crest} size={84} title={`${team.name} crest`} /><span className="crest-edit-label">Edit crest</span></Link>
+          : <TeamCrest rosterId={team.rosterId} colors={team.colors} image={summary.image} crest={team.crest} size={84} title={`${team.name} crest`} />}
         kicker={<>{roster.name} · <Link to={`/rulesets/${summary.rulesetId ?? ''}`}>{summary.rulesetName}</Link>{team.season && team.season > 1 ? ` · season ${team.season}` : ''}</>}
         title={team.name}
         sub={
@@ -554,7 +556,7 @@ function PlayerCard({ team, rules, player, image, onClose }: { team: Team; rules
   return (
     <Modal title="Player card" onClose={onClose} wide>
       <div className="player-head">
-        <TeamCrest rosterId={team.rosterId} colors={team.colors} image={image} size={54} />
+        <TeamCrest rosterId={team.rosterId} colors={team.colors} image={image} crest={team.crest} size={54} />
         <span className="num-big">{player.number}</span>
         <div style={{ minWidth: 0, flex: '1 1 200px' }}>
           <div className="pname" style={{ fontSize: '1.4rem' }}>{player.name}</div>
@@ -646,7 +648,7 @@ function IdentityModal({ team, teamId, image, onImage, onClose, act }: { team: T
   return (
     <Modal title="Team name & colours" onClose={onClose}>
       <div className="row" style={{ alignItems: 'center', gap: '1rem', flexWrap: 'nowrap' }}>
-        <TeamCrest rosterId={team.rosterId} colors={{ primary, secondary }} image={preview ?? image} size={76} />
+        <TeamCrest rosterId={team.rosterId} colors={{ primary, secondary }} image={preview ?? image} crest={team.crest} size={76} />
         <div style={{ flex: 1, minWidth: 0 }}>
           <div className="field"><label>Team name</label><input value={name} onChange={(e) => setName(e.target.value)} maxLength={60} /></div>
           <div className="color-row">
@@ -656,8 +658,13 @@ function IdentityModal({ team, teamId, image, onImage, onClose, act }: { team: T
         </div>
       </div>
       <div className="card" style={{ marginTop: '0.9rem' }}>
+        <div className="section-mini">Crest</div>
+        <p className="muted" style={{ margin: '0 0 0.5rem' }}>{team.crest ? 'This team has its own crest. The colours above still set the pitch pieces and the team stripe.' : 'Pick a shield, pattern, colours and emblem for a crest of your own.'}</p>
+        <Link className="btn small" to={`/teams/${teamId}/crest`}>{team.crest ? 'Change the crest' : 'Design a crest'}</Link>
+      </div>
+      <div className="card" style={{ marginTop: '0.9rem' }}>
         <div className="section-mini">Team image</div>
-        <p className="muted" style={{ margin: '0 0 0.5rem' }}>Replaces the crest everywhere on the site. Any picture works; it is cropped to a square and shrunk to 256 px.</p>
+        <p className="muted" style={{ margin: '0 0 0.5rem' }}>Shows instead of the crest everywhere on the site. Any picture works; it is cropped to a square and shrunk to 256 px.</p>
         <div className="btn-row">
           <label className="btn small">
             {image ? 'Replace image' : 'Upload image'}
