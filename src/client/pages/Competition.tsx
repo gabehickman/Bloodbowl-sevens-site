@@ -10,6 +10,7 @@ import type { Ruleset } from '../../shared/ruleset.ts';
 import { Empty, Fixture, PageHeader, TeamCrest, fmtDay, localToday, type MatchSummary, type TeamSummary } from '../components/Ui.tsx';
 import { CompetitionForm, FORMAT_LABEL, STATUS_LABEL } from './Competitions.tsx';
 import { IconBall, IconCalendar, IconScroll, IconShield, IconSkull, IconStar, IconSwords, IconTrophy } from '../art/Icons.tsx';
+import { plural } from '../../shared/stages.ts';
 
 interface Leader { teamId: number; teamName: string; playerId: string; name: string; number: number; td: number; cas: number; cmp: number; int: number; mvp: number; kills: number; spp: number }
 interface GroupView { teams: number[]; ranking: number[]; table: Standing[] | null; champion: number | null; complete: boolean }
@@ -93,7 +94,7 @@ export function CompetitionPage() {
         sub={
           <>
             <span className={`badge ${data.status === 'signup' ? 'green' : data.status === 'active' ? 'gold' : 'dark'}`}>{STATUS_LABEL[data.status] ?? data.status}</span>
-            <span className="badge">{data.teams.length}{data.settings.maxTeams ? `/${data.settings.maxTeams}` : ''} teams</span>
+            <span className="badge">{data.settings.maxTeams ? `${data.teams.length}/${data.settings.maxTeams} teams` : plural(data.teams.length, 'team')}</span>
             <span className="badge">W/D/L {data.settings.points.win}/{data.settings.points.draw}/{data.settings.points.loss} pts</span>
             {data.settings.maxTeamValue ? <span className="badge">TV cap {gp(data.settings.maxTeamValue)}</span> : null}
             {data.settings.minTeamValue ? <span className="badge">TV at least {gp(data.settings.minTeamValue)}</span> : null}

@@ -161,7 +161,7 @@ export function ResetPinPage() {
           <button className="primary" disabled={busy} style={{ width: '100%' }}>Save PIN and log in</button>
         </form>
       )}
-      <p className="muted small" style={{ marginTop: 10 }}><a href="/login">Back to the log-in page</a></p>
+      <p className="muted small" style={{ marginTop: 10 }}><a className="back-link" href="/login">Back to the log-in page</a></p>
     </div>
   );
 }

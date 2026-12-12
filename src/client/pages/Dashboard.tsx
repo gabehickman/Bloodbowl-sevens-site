@@ -1,9 +1,10 @@
 import { Link } from 'react-router-dom';
 import { useAuth } from '../main.tsx';
-import { Loading, useApi, useLeague } from '../util.tsx';
+import { Loading, useApi } from '../util.tsx';
 import { HeroArt } from '../art/HeroArt.tsx';
 import { IconCalendar, IconHelmet, IconPlus, IconTrophy, IconLevelUp, IconPitch } from '../art/Icons.tsx';
 import { Empty, Fixture, TeamCard, type MatchSummary, type TeamSummary } from '../components/Ui.tsx';
+import { plural } from '../../shared/stages.ts';
 
 export type { MatchSummary, TeamSummary };
 
@@ -11,22 +12,23 @@ interface CompLite { id: number; name: string; format: string; status: string; r
 
 export function Dashboard() {
   const { me } = useAuth();
-  const league = useLeague();
   const { data, error } = useApi<{ myTeams: TeamSummary[]; myMatches: MatchSummary[]; recent: MatchSummary[]; competitions: CompLite[] }>('/dashboard');
   if (!data) return <Loading error={error} />;
   const levelUps = data.myTeams.reduce((s, t) => s + t.pending, 0);
-  const toConfirm = data.myMatches.filter((m) => m.status === 'submitted' && m.submittedBy !== me?.id).length;
+  const confirmList = data.myMatches.filter((m) => m.status === 'submitted' && m.submittedBy !== me?.id);
+  const toConfirm = confirmList.length;
+  const levelTeams = data.myTeams.filter((t) => t.pending > 0);
   return (
     <>
       <section className="hero">
         <div className="hero-art"><HeroArt /></div>
         <div className="hero-body row between" style={{ alignItems: 'flex-end' }}>
           <div style={{ minWidth: 0, flex: '1 1 320px' }}>
-            <div className="kicker">{league?.leagueName ?? 'Sevens League'}</div>
             <h1>Welcome back, coach {me?.name}</h1>
-            <p>
-              {levelUps > 0 ? `${levelUps} level-up${levelUps > 1 ? 's' : ''} waiting in your locker room. ` : ''}
-              {toConfirm > 0 ? `${toConfirm} result${toConfirm > 1 ? 's' : ''} need${toConfirm > 1 ? '' : 's'} your confirmation.` : ''}
+            <p className="hero-todo">
+              {/* each thing waiting on you goes straight to where it is done */}
+              {levelUps > 0 && <Link to={levelTeams.length === 1 ? `/teams/${levelTeams[0].id}` : '/teams'}>{levelUps} level-up{levelUps > 1 ? 's' : ''} waiting in your locker room</Link>}
+              {toConfirm > 0 && <Link to={`/matches/${confirmList[0].id}`}>{toConfirm} result{toConfirm > 1 ? 's' : ''} need{toConfirm > 1 ? '' : 's'} your confirmation</Link>}
               {!levelUps && !toConfirm ? 'The crowd is restless. Time to get some blood on the pitch.' : ''}
             </p>
           </div>
@@ -39,7 +41,7 @@ export function Dashboard() {
 
       <div className="grid cols-2">
         <section className="panel">
-          <h2><IconHelmet size={20} /> My teams {levelUps > 0 && <span className="badge green pulse"><IconLevelUp size={14} /> {levelUps}</span>}</h2>
+          <h2><IconHelmet size={20} /> My teams {levelUps > 0 && <span className="badge green pulse" title={`${levelUps} level-up${levelUps > 1 ? 's' : ''} to spend`}><IconLevelUp size={14} /> {levelUps}</span>}</h2>
           {data.myTeams.length === 0 ? (
             <Empty icon={<IconHelmet size={48} />} action={<Link className="btn primary" to="/teams/new">Draft your first team</Link>}>
               No teams yet. Every legend starts with seven nobodies and a bag of gold.
@@ -69,7 +71,7 @@ export function Dashboard() {
                   </div>
                   <div className="row" style={{ marginTop: '0.35rem', gap: '0.3rem' }}>
                     <span className="badge">{c.format}</span>
-                    <span className="badge">{c.teams} teams</span>
+                    <span className="badge">{plural(c.teams, 'team')}</span>
                     {c.rulesetName && <span className="badge dark">{c.rulesetName}</span>}
                   </div>
                 </Link>

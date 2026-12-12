@@ -103,7 +103,7 @@ export function TeamPage() {
       />
 
       <div className="stat-tiles">
-        <Tile label="Team value" icon={<IconTrophy size={16} />} value={gp(value.tv)}><small className="muted">Current {gp(value.ctv)}</small></Tile>
+        <Tile label="Team value" icon={<IconTrophy size={16} />} value={gp(value.tv)}>{value.ctv !== value.tv && <small className="muted">Current {gp(value.ctv)}</small>}</Tile>
         <Tile label="Treasury" icon={<IconCoin size={16} />} value={gp(team.treasury)} />
         <Tile label="Record" icon={<IconBall size={16} />} value={<>{team.record.w}<small>W</small> {team.record.d}<small>D</small> {team.record.l}<small>L</small></>} />
         <Tile label="Players" icon={<IconHelmet size={16} />} value={<>{active.length}<small> / {rules.maxPlayers}</small></>} />

@@ -13,6 +13,7 @@ import { ScoringEditor, StageEditor, TemplatePicker, templateOf } from '../compo
 import { Empty, PageHeader, TeamCrest } from '../components/Ui.tsx';
 import { SeriesList } from './Series.tsx';
 import { IconCalendar, IconFlag, IconPlus, IconScroll, IconSwords, IconTrophy } from '../art/Icons.tsx';
+import { plural } from '../../shared/stages.ts';
 
 interface CompListItem {
   id: number; name: string; format: string; status: string; settings: CompetitionSettings; teams: number;
@@ -79,7 +80,7 @@ export function CompetitionsPage() {
                 <div className="sub">{FORMAT_SHORT[c.format] ?? c.format} · {c.rulesetName ?? 'No ruleset'}</div>
                 <div className="meta">
                   <span className={`badge ${c.status === 'signup' ? 'green' : c.status === 'active' ? 'gold' : 'dark'}`}>{STATUS_LABEL[c.status] ?? c.status}</span>
-                  <span className="badge">{c.teams}{c.settings.maxTeams ? `/${c.settings.maxTeams}` : ''} teams</span>
+                  <span className="badge">{c.settings.maxTeams ? `${c.teams}/${c.settings.maxTeams} teams` : plural(c.teams, 'team')}</span>
                   {c.settings.maxTeamValue ? <span className="badge">TV ≤ {gp(c.settings.maxTeamValue)}</span> : null}
                   {c.settings.minTeamValue ? <span className="badge">TV ≥ {gp(c.settings.minTeamValue)}</span> : null}
                   {c.settings.allowedTiers?.length ? <span className="badge">Some tiers only</span> : null}

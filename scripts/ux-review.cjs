@@ -21,6 +21,8 @@ async function review(page, label, { touch = false } = {}, ux) {
     for (const el of document.querySelectorAll('button, a, select, input, summary, [role=menuitem]')) {
       if (!visible(el) || el.closest('.pitch') && el.classList.contains('sq')) continue;
       if (el.matches('input[type=checkbox], input[type=radio]')) continue; // their label is the target
+      // a link inside a sentence is exempt (WCAG 2.5.8 "inline"): its size is set by the line of text
+      if (el.tagName === 'A' && getComputedStyle(el).display === 'inline' && (el.parentElement?.textContent ?? '').trim().length > (el.textContent ?? '').trim().length + 15) continue;
       const r = el.getBoundingClientRect();
       if (r.bottom < 0 || r.top > innerHeight * 3) continue;
       // players and the ball fill a square of the pitch grid: on the narrowest phones 28 px is all there is
@@ -32,11 +34,12 @@ async function review(page, label, { touch = false } = {}, ux) {
     const lum = ({ r, g, b }) => { const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b); };
     const bgOf = (el) => {
       for (let e = el; e; e = e.parentElement) {
+        // parchment is drawn with an image the browser cannot report a colour for: its mid tone
+        if (e.matches('.panel, .card.paper, .modal, .sheet') && getComputedStyle(e).backgroundImage.includes('url(')) return { r: 236, g: 220, b: 178, a: 1 };
         const cs = getComputedStyle(e);
         if (cs.backgroundImage && cs.backgroundImage !== 'none' && !cs.backgroundImage.startsWith('url')) {
-          // a gradient: take its first colour
-          const c = parse(cs.backgroundImage.match(/rgba?\([^)]+\)/)?.[0] ?? '');
-          if (c && c.a > 0.5) return c;
+          // a gradient (or several layered): take its first solid colour
+          for (const m of cs.backgroundImage.match(/rgba?\([^)]+\)/g) ?? []) { const c = parse(m); if (c && c.a > 0.5) return c; }
         }
         const c = parse(cs.backgroundColor);
         if (c && c.a > 0.5) return c;

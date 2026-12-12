@@ -111,7 +111,8 @@ export interface MatchSummary {
 export const localToday = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 export const fmtDay = (s: string) => new Date(`${s}T12:00:00`).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
 
-const STATUS_LABEL: Record<string, string> = { scheduled: 'vs', submitted: 'awaiting confirmation', confirmed: 'full time', void: 'void', forfeit: 'walkover' };
+// a scheduled game already shows a big "vs": nothing to add
+const STATUS_LABEL: Record<string, string> = { scheduled: '', submitted: 'awaiting confirmation', confirmed: 'full time', void: 'void', forfeit: 'walkover' };
 
 export function Fixture({ m, showComp = false, label }: { m: MatchSummary; showComp?: boolean; label?: string }) {
   const side = (s: MatchSide | null, away = false) => (
@@ -129,9 +130,9 @@ export function Fixture({ m, showComp = false, label }: { m: MatchSummary; showC
       {side(m.home)}
       <div className="mid">
         {m.score ? `${m.score[0]} – ${m.score[1]}` : <span style={{ fontSize: '0.9rem' }}>VS</span>}
-        <small className={m.status === 'submitted' ? '' : 'muted'} style={m.status === 'submitted' ? { color: 'var(--warn)' } : undefined}>
+        <small className={m.status === 'submitted' ? '' : 'muted'} style={m.status === 'submitted' ? { color: 'var(--warn-ink, var(--warn))' } : undefined}>
           {label ?? (showComp && m.competitionName ? `${m.competitionName}${m.round ? ` · R${m.round}` : ''}` : m.round ? `Round ${m.round}` : m.competitionName ? '' : 'Friendly')}
-          {m.status !== 'confirmed' ? ` ${m.bothLose ? 'not played' : STATUS_LABEL[m.status] ?? m.status}` : ''}
+          {m.status !== 'confirmed' && (m.bothLose || STATUS_LABEL[m.status] !== '') ? ` ${m.bothLose ? 'not played' : STATUS_LABEL[m.status] ?? m.status}` : ''}
         </small>
         {m.playBy && m.status === 'scheduled' && (
           <small className={localToday() > m.playBy ? 'overdue' : 'muted'}>{localToday() > m.playBy ? 'overdue · ' : ''}play by {fmtDay(m.playBy)}</small>

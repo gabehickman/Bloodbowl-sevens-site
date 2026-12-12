@@ -8,6 +8,7 @@ import { PRESETS, PRESET_IDS, type PresetId, type RulesetData } from '../../shar
 import { changeProblems, checkRuleset } from '../../shared/rulesetCheck.ts';
 import { IconPlus, IconScroll } from '../art/Icons.tsx';
 import { Empty, PageHeader, TeamCrest } from '../components/Ui.tsx';
+import { plural } from '../../shared/stages.ts';
 
 const PROGRESSION_LABEL = { spp: 'BB2025 Star Player Points', sevens: 'Sevens: one skill per team per game', none: 'No advancement' };
 const INJURY_LABEL = { sevens: 'Sevens (Badly Hurt / Seriously Hurt / Dead)', core: 'Core casualty table (Niggling & Lasting Injuries)' };
@@ -70,8 +71,8 @@ function RulesetCard({ r }: { r: RulesetInfo }) {
       <p className="muted" style={{ margin: '0.3rem 0 0', fontSize: '0.9rem' }}>{r.description || PRESETS[r.base]?.description}</p>
       <RulesetFacts r={r} />
       <div className="row" style={{ marginTop: '0.6rem', gap: '0.3rem' }}>
-        <span className="badge">{r.usage.teams} teams</span>
-        <span className="badge">{r.usage.competitions} competitions</span>
+        <span className="badge">{plural(r.usage.teams, 'team')}</span>
+        <span className="badge">{plural(r.usage.competitions, 'competition')}</span>
         {r.archived && <span className="badge red">Archived</span>}
       </div>
     </Link>
@@ -180,7 +181,7 @@ export function RulesetPage() {
       <PageHeader
         kicker={<Link to="/rulesets" style={{ color: 'inherit' }}>Rulesets</Link>}
         title={r.name}
-        sub={<><span>Based on {PRESETS[data.base]?.name ?? data.base}</span><span className="badge">{data.usage.teams} teams</span><span className="badge">{data.usage.competitions} competitions</span>{data.archived && <span className="badge red">Archived</span>}</>}
+        sub={<><span>Based on {PRESETS[data.base]?.name ?? data.base}</span><span className="badge">{plural(data.usage.teams, 'team')}</span><span className="badge">{plural(data.usage.competitions, 'competition')}</span>{data.archived && <span className="badge red">Archived</span>}</>}
         actions={admin ? (
           editing ? <><button className="primary" onClick={save} disabled={liveErrors.length > 0} title={liveErrors[0] ?? ''}>Save ruleset</button><button onClick={() => { setDraft(structuredClone(data)); setEditing(false); setErrors([]); }}>Cancel</button></>
             : <><button className="primary" onClick={() => setEditing(true)}>Edit</button>

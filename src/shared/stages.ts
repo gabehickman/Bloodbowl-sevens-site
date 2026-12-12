@@ -207,7 +207,7 @@ export function formatOf(stages: StageConfig[]): string {
 
 export const stageName = (s: StageConfig, i: number) => s.name || `Stage ${i + 1}: ${STAGE_LABEL[s.type]}`;
 
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const LEGS = ['', 'once', 'twice', 'three times', 'four times'];
 const seriesText = (games: number, type: SeriesType) =>
   games === 1 ? 'one game' : type === 'aggregate' ? `${games} legs, most touchdowns on aggregate` : `best of ${games}`;
