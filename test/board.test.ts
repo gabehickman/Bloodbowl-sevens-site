@@ -262,18 +262,31 @@ describe('virtual pitch', () => {
     b = applyBoardAction(b, { type: 'scatter', mode: 'scatter' }, { ...H, rng: dice(2, 2, 4) });
     expect(b.ball).toEqual({ x: 10, y: 3 });
     expect(b.log.at(-1)!.text).toMatch(/The pass scattered: 2 ↑, 2 ↑, 4 ←\. It lands in square 11-4/);
-    // a kick deviates D8 direction, D6 squares: 7 (down) for 6 squares runs off the pitch at the bottom edge
-    b = applyBoardAction(b, { type: 'scatter', mode: 'deviate' }, { ...H, rng: (() => { const f = [(7 - 0.5) / 8, (6 - 0.5) / 6]; let i = 0; return () => f[i++]; })() });
+    // a Sevens kick deviates D8 direction, the lower of 2D6 squares: 7 (down), 6 and 6 runs off the pitch at the bottom edge
+    b = applyBoardAction(b, { type: 'scatter', mode: 'deviate' }, { ...H, rng: (() => { const f = [(7 - 0.5) / 8, (6 - 0.5) / 6, (6 - 0.5) / 6]; let i = 0; return () => f[i++]; })() });
     expect(b.ball).toEqual({ x: 10, y: 9 });
+    expect(b.log.at(-1)!.text).toMatch(/Sevens: the lower of 6 and 6/);
+    // with 11 players a side the kick goes one D6: 7 for 2 squares
+    const core = applyBoardAction({ ...b, ball: { x: 10, y: 3 } }, { type: 'scatter', mode: 'deviate' }, { ...H, playersOnPitch: 11, rng: (() => { const f = [(7 - 0.5) / 8, (2 - 0.5) / 6]; let i = 0; return () => f[i++]; })() });
+    expect(core.ball).toEqual({ x: 10, y: 5 });
+    expect(core.log.at(-1)!.dice!.results).toEqual(['7 ↓', '2']);
+    // Sevens: the lower die wins
+    const low = applyBoardAction({ ...b, ball: { x: 10, y: 3 } }, { type: 'scatter', mode: 'deviate' }, { ...H, rng: (() => { const f = [(7 - 0.5) / 8, (5 - 0.5) / 6, (2 - 0.5) / 6]; let i = 0; return () => f[i++]; })() });
+    expect(low.ball).toEqual({ x: 10, y: 5 });
     b = applyBoardAction(b, { type: 'scatter', mode: 'bounce' }, { ...H, rng: dice(7) });
     expect(b.ball).toEqual({ x: 10, y: 10 });
     b = applyBoardAction(b, { type: 'scatter', mode: 'bounce' }, { ...H, rng: dice(7) });
     expect(b.ball).toEqual({ x: 10, y: 10 });
     expect(b.log.at(-1)!.text).toMatch(/out of bounds: throw it in from square 11-11/);
-    // throw-in from the bottom edge: 3-4 straight back in (up), 2D6 squares
-    b = applyBoardAction(b, { type: 'throw_in' }, { ...H, rng: d6(3, 2, 1) });
+    // throw-in from the bottom edge, 11 a side: 3-4 straight back in (up), 2D6 squares
+    const thrown = applyBoardAction(b, { type: 'throw_in' }, { ...H, playersOnPitch: 11, rng: d6(3, 2, 1) });
+    expect(thrown.ball).toEqual({ x: 10, y: 7 });
+    expect(thrown.log.at(-1)!.dice!.results).toEqual(['3 ↑', '2', '1', '= 3']);
+    // Sevens: D6 + 2 squares
+    b = applyBoardAction(b, { type: 'throw_in' }, { ...H, rng: d6(3, 1) });
     expect(b.ball).toEqual({ x: 10, y: 7 });
-    expect(b.log.at(-1)!.dice!.results).toEqual(['3 ↑', '2', '1', '= 3']);
+    expect(b.log.at(-1)!.dice!.results).toEqual(['3 ↑', '1', '+2 = 3']);
+    expect(b.log.at(-1)!.text).toMatch(/Sevens: D6\+2/);
     // a ball landing on a player says so
     const h1 = at(b, 'h1');
     b = applyBoardAction(b, { type: 'ball', x: h1.x! - 1, y: h1.y! }, H);
@@ -286,7 +299,7 @@ describe('virtual pitch', () => {
     // every edge: top (1-2 diagonal), left end, right end
     const edge = (x: number, y: number, faces: number[]) => {
       let e = applyBoardAction(ready(), { type: 'ball', x, y }, H);
-      e = applyBoardAction(e, { type: 'throw_in' }, { ...H, rng: d6(...faces) });
+      e = applyBoardAction(e, { type: 'throw_in' }, { ...H, playersOnPitch: 11, rng: d6(...faces) });
       return e.ball;
     };
     expect(edge(5, 0, [1, 1, 1])).toEqual({ x: 3, y: 2 });

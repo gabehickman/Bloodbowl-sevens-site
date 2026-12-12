@@ -80,7 +80,10 @@ export function statIncreases(p: Player, stat: StatKey) {
 /** What the virtual pitch needs to know about a player to work out target numbers and injuries. */
 export function pitchProfile(team: Team, player: Player): PitchProfile {
   const pr = playerProfile(team, player);
-  return { ma: pr.ma, st: pr.st, ag: pr.ag, pa: pr.pa, av: pr.av, skills: pr.skills.map((x) => x.name), niggles: player.injuries.filter((i) => i.kind === 'niggling').length };
+  return {
+    ma: pr.ma, st: pr.st, ag: pr.ag, pa: pr.pa, av: pr.av, skills: pr.skills.map((x) => x.name), niggles: player.injuries.filter((i) => i.kind === 'niggling').length,
+    ...(team.veteranId === player.id ? { veteran: true } : {}),
+  };
 }
 
 export function playerProfile(team: Team, player: Player): PlayerProfile {

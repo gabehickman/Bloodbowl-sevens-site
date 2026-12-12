@@ -139,6 +139,7 @@ function migrate(db: DB) {
   addColumn(db, 'matches', 'tie', 'TEXT');
   addColumn(db, 'matches', 'game', 'INTEGER NOT NULL DEFAULT 1');
   addColumn(db, 'matches', 'decided_at', 'TEXT');
+  addColumn(db, 'practice_boards', 'ruleset_id', 'INTEGER');
   db.exec(`
     CREATE TABLE IF NOT EXISTS pin_resets (
       token_hash TEXT PRIMARY KEY,

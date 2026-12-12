@@ -4,10 +4,13 @@ import { api } from '../api.ts';
 import { Loading, Modal } from '../util.tsx';
 import { getRoster } from '../../shared/rules.ts';
 import { activePlayers, pitchProfile, playerProfile } from '../../shared/engine.ts';
-import { has, planBlock, planFoul, planTest, profileKey, SKILLS_APPLIED, TEST_LABEL, turnsPerHalf, type PitchProfile, type TestKind } from '../../shared/pitchRules.ts';
 import {
-  AWARDS, BLOCK_FACES, DICE_LABEL, PASS_BANDS, passRange, pieceColors, squaresUnder, tackleZones,
-  type BoardAction, type BoardState, type DiceKind, type DugoutBox, type Piece, type Side, type Square,
+  activationPlan, activationTraits, CATCH_SOURCE_LABEL, has, hasZone, lonerTarget, planBlock, planFoul, planTest, profileKey, SKILLS_APPLIED, SPECIAL_LABEL, specialsFor,
+  TEST_LABEL, turnsPerHalf, type CatchSource, type PitchProfile, type TestKind,
+} from '../../shared/pitchRules.ts';
+import {
+  AWARDS, BLOCK_FACES, DICE_LABEL, PASS_BANDS, REROLL_LABEL, passRange, pieceColors, squaresUnder, tackleZones,
+  type BoardAction, type RerollSource, type BoardState, type DiceKind, type DugoutBox, type Piece, type Side, type Square,
 } from '../../shared/board.ts';
 import type { Player, Team } from '../../shared/types.ts';
 import { Skill, Skills, StatTable } from '../components/Bits.tsx';
@@ -27,7 +30,9 @@ interface BoardResp {
   homeTeam: Team; awayTeam: Team;
   sides: Side[];
   readOnly: boolean;
-  rules: { name: string; playersOnPitch: number; sppAwards: Record<string, number>; injuries?: string };
+  rules: { name: string; playersOnPitch: number; sppAwards: Record<string, number>; injuries?: string; from?: string };
+  /** Set when the pitch's size does not match the ruleset's players-a-side. */
+  mismatch?: string | null;
 }
 type Sel = { kind: 'piece'; id: string } | { kind: 'ball' } | null;
 type Act = (a: BoardAction, as?: Side | null) => Promise<boolean>;
@@ -283,7 +288,8 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
     </>
   );
   const panels = {
-    dice: <DiceTray state={state} canAct={canAct} act={act} me={me} />,
+    dice: <DiceTray state={state} canAct={canAct} act={act} me={me}
+      reroll={<RerollOffer state={state} profiles={profiles} sides={canAct ? data.sides : []} act={act} labelOf={(p) => { const pl = playerOf(p); return pl ? `#${pl.number} ${pl.name}` : 'Unassigned'; }} />} />,
     team: selected ? (
       <PiecePanel piece={selected} team={teams[selected.side]} state={state} mine={canAct && data.sides.includes(selected.side)}
         canAct={canAct} act={(a) => act(a, sideFor(selected))} onClose={() => setSel(null)} color={colors[selected.side].fill}
@@ -312,6 +318,12 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
       {data.readOnly && <div className="alert plain">This match is finished, so the pitch is read-only.</div>}
       {!data.sides.length && <div className="alert plain">You are watching. {data.practice ? 'Only the coach who set up this practice pitch can play on it.' : 'Only the two coaches can move pieces.'}</div>}
       {data.practice && data.sides.length > 0 && <div className="alert plain">Practice only: nothing on this pitch reaches a match report or a team.</div>}
+      {data.mismatch && (
+        <div className="alert plain board-mismatch" role="status">
+          {data.mismatch}
+          {canAct && <button className="small" onClick={() => { if (confirm('Switch the pitch to the ruleset\'s size? Players on the pitch line up again; score, turns and the log stay.')) void act({ type: 'refit' }); }}>Switch the pitch</button>}
+        </div>
+      )}
       {flash && <div className="alert error board-flash" role="alert">{flash}<button className="tiny ghost" aria-label="Dismiss" onClick={() => setFlash('')}>✕</button></div>}
 
       <div className="board-layout">
@@ -374,24 +386,30 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
           measure={() => { setRuler({ from: { x: p.x!, y: p.y! } }); setSel(null); }} /> : null;
       })()}
       {help && <ShortcutHelp close={() => setHelp(false)} />}
-      {rulesInfo === 'counts' && <RulesCounted close={() => setRulesInfo(null)} report={() => setRulesInfo('report')} />}
+      {rulesInfo === 'counts' && <RulesCounted rules={data.rules} close={() => setRulesInfo(null)} report={() => setRulesInfo('report')} />}
       {rulesInfo === 'report' && <RulesReport base={base} log={state.log} close={() => setRulesInfo(null)} />}
     </div>
   );
 }
 
-function RulesCounted({ close, report }: { close: () => void; report: () => void }) {
+function RulesCounted({ rules, close, report }: { rules: BoardResp['rules']; close: () => void; report: () => void }) {
+  const sevens = rules.playersOnPitch <= 7;
   return (
     <Modal title="What the pitch counts" onClose={close} wide>
       <p style={{ marginTop: 0 }}>
         The pitch works out target numbers, block dice, fouls and the injury tables, and never stops you: if it gets a rule wrong,
         add a modifier, roll the plain dice in the dice tray, move the pieces by hand, and fix the match report afterwards.
       </p>
-      <p><b>Counted for you:</b> Strength and assists (players marked by another opponent don't assist), marking, weather, pass ranges and these skills:</p>
+      <p className="rules-source">
+        <b>Ruleset:</b> {rules.name}, from {rules.from ?? 'the match'}. {sevens
+          ? 'Sevens rules (Spike! Journal 22): 6 turns a half, the Sevens kick-off table and set-up check, kick-offs deviate the lower of 2D6, throw-ins go D6+2 squares, the Sevens Argue the Call table'
+          : `${rules.playersOnPitch}-a-side rules: 8 turns a half, the core kick-off table and set-up check, kick-offs deviate D6, throw-ins go 2D6 squares, the core Argue the Call table`}
+        {rules.injuries === 'sevens' ? ', and the Sevens injury tables (no Casualty roll).' : ', and the core injury and Casualty tables.'}
+      </p>
+      <p><b>Counted for you:</b> Strength and assists (players marked by another opponent don't assist), marking, Distracted players losing their tackle zone, weather, pass ranges and these skills:</p>
       <table className="rules-counted"><tbody>{SKILLS_APPLIED.map((r) => <tr key={r.skill}><th>{r.skill}</th><td>{r.how}</td></tr>)}</tbody></table>
-      <p><b>Left to you</b> (use the modifier boxes, or the dice tray): interceptions, Throw Team-mate, special actions such as Stab, Chainsaw or Projectile Vomit,
-        Bone Head and other activation rolls, Multiple Block (−2 Blocker ST), Diving Catch, Leap over any square, losing tackle zones, Pro, Loner and Brawler re-rolls,
-        and pushes and follow-ups.</p>
+      <p><b>Left to you</b> (use the modifier boxes, or the dice tray): Throw Team-mate and Kick Team-mate, Multiple Block (−2 Blocker ST), Frenzy's second block,
+        pushes, follow-ups and crowd surfs, Stand Firm, Fend, Wrestle and Sidestep, Bribes, and skills not in the list above.</p>
       <div className="btn-row"><button className="small" onClick={report}>Report a rules problem</button></div>
     </Modal>
   );
@@ -568,8 +586,9 @@ function BoardHeader({ data, colors, me, act, canAct, skew }: {
           {canAct && <button className="tiny ghost" aria-label="Away touchdown" title="Touchdown, away" onClick={() => act({ type: 'score', side: 'away', delta: 1 })}>+</button>}
         </div>
         <div className="bh-turn">
-          {state.half > 2 ? 'Overtime' : `Half ${state.half}`} · Turn {Math.min(state.turns[state.active] + 1, turnsPerHalf(state.length))} of {turnsPerHalf(state.length)} · <b>{activeName}</b>
+          {state.half > 2 ? 'Overtime' : `Half ${state.half}`} · Turn {Math.min(state.turns[state.active] + 1, turnsPerHalf(data.rules.playersOnPitch))} of {turnsPerHalf(data.rules.playersOnPitch)} · <b>{activeName}</b>
         </div>
+        <div className="bh-rules muted" title={`The pitch follows ${data.rules.from ?? 'the match ruleset'}.`}>{data.rules.name} · {data.rules.playersOnPitch <= 7 ? 'Sevens' : `${data.rules.playersOnPitch}-a-side`}</div>
         {state.weather && <div className="bh-weather" title={`Weather roll ${state.weather.roll}`}>{state.weather.name}</div>}
         <div className="bh-controls">
           <TurnClock state={state} canAct={canAct} act={act} skew={skew} />
@@ -711,6 +730,7 @@ function Pitch({ size, state, colors, sel, me, hover, setHover, playerOf, teams,
               onMouseEnter={() => { setHover(p.id); setHoverSq({ x: p.x!, y: p.y! }); }} onMouseLeave={() => setHover(null)} onFocus={() => setHover(p.id)} onBlur={() => setHover(null)}>
               <span className="disc">{pl ? pl.number : '?'}</span>
               {p.status !== 'standing' && <span className="st">{p.status === 'prone' ? 'P' : 'S'}</span>}
+              {(p.distracted || p.rooted) && <span className="cond" title={[p.distracted ? 'Distracted: no tackle zone' : '', p.rooted ? 'Rooted' : ''].filter(Boolean).join(', ')}>{p.distracted ? 'D' : ''}{p.rooted ? 'R' : ''}</span>}
               {state.carrier === p.id && <span className="carry" onClick={(e) => { e.stopPropagation(); onBall(); }}><SpikedBall size={Math.round(sq * 0.42)} /></span>}
             </button>
           );
@@ -744,7 +764,7 @@ function PlayerInfo({ player, team, piece, compact = false }: { player: Player |
   return (
     <div>
       <div className="pi-name">#{player.number} {player.name}</div>
-      <div className="muted pi-pos">{pos?.name} · {team.name}{piece.status !== 'standing' ? ` · ${piece.status === 'prone' ? 'Prone' : 'Stunned'}` : ''}</div>
+      <div className="muted pi-pos">{pos?.name} · {team.name}{piece.status !== 'standing' ? ` · ${piece.status === 'prone' ? 'Prone' : 'Stunned'}` : ''}{piece.distracted ? ' · Distracted' : ''}{piece.rooted ? ' · Rooted' : ''}</div>
       <StatTable ma={prof.ma} st={prof.st} ag={prof.ag} pa={prof.pa} av={prof.av} delta={prof.delta} className="pi-stats" />
       <div className="pi-skills">
         {prof.skills.map((s, i) => <Skill key={i} name={s.name} kind={s.source === 'gained' ? 'gained' : undefined} />)}
@@ -911,7 +931,7 @@ function Dugout({ side, team, state, colors, sel, setSel, playerOf }: {
   );
 }
 
-function DiceTray({ state, canAct, act, me }: { state: BoardResp['state']; canAct: boolean; act: Act; me: Side | null }) {
+function DiceTray({ state, canAct, act, me, reroll }: { state: BoardResp['state']; canAct: boolean; act: Act; me: Side | null; reroll?: ReactNode }) {
   const last = [...state.log].reverse().find((l) => l.dice);
   const [kegs, setKegs] = useState(0);
   const kod = state.pieces.filter((p) => p.dugout === 'ko').length;
@@ -928,6 +948,7 @@ function DiceTray({ state, canAct, act, me }: { state: BoardResp['state']; canAc
           </div>
         </div>
       )}
+      {reroll}
       {canAct ? (
         <div className="dice-buttons">
           {DICE.map((d) => <button key={d.label} className="small" title={d.key ? `Shortcut: ${d.key}` : undefined} onClick={() => act({ type: 'roll', kind: d.kind, count: d.count })}>{d.label}{d.key && <> {kbd(d.key)}</>}</button>)}
@@ -1226,15 +1247,20 @@ function PitchTools({ state, canAct, act, showZones, setShowZones, ruler, setRul
 // ---------------------------------------------------------------- rules-aware rolls
 
 /** The tests a player on the pitch might take now, with their target numbers. */
-function testsFor(piece: Piece, prof: PitchProfile, state: BoardResp['state'], profiles: Profiles, extra = 0, breakTackle = false): { kind: TestKind; plan: ReturnType<typeof planTest> }[] {
+function testsFor(piece: Piece, prof: PitchProfile, state: BoardResp['state'], profiles: Profiles, extra = 0, breakTackle = false, source?: CatchSource, accurate = true): { kind: TestKind; plan: ReturnType<typeof planTest> }[] {
   if (piece.x == null || piece.y == null) return [];
   const at = { x: piece.x, y: piece.y };
   const from = piece.from ?? undefined;
   const jumped = from && Math.max(Math.abs(from.x - at.x), Math.abs(from.y - at.y)) === 2;
+  // Secure the Ball: the ball loose in the player's square and no Standing, non-Distracted opponent within 2 squares
+  const loose = !state.carrier && state.ball && state.ball.x === at.x && state.ball.y === at.y;
+  const secure = loose && !state.pieces.some((o) => o.side !== piece.side && hasZone(o) && Math.max(Math.abs(o.x! - at.x), Math.abs(o.y! - at.y)) <= 2);
+  // an interception: an opponent with a tackle zone while a pass is measured
+  const intercept = state.ruler && state.ruler.side !== piece.side && hasZone(piece);
   const kinds: TestKind[] = piece.status === 'standing'
-    ? ['dodge', ...(jumped ? ['jump' as const] : []), 'rush', 'pickup', 'catch', ...(state.carrier === piece.id ? ['secure' as const] : [])]
+    ? ['dodge', ...(jumped ? [has(prof, 'Leap') ? 'leap' as const : 'jump' as const] : []), 'rush', 'pickup', 'catch', ...(secure ? ['secure' as const] : []), ...(intercept ? ['intercept' as const] : [])]
     : prof.ma < 3 ? ['standup'] : [];
-  const ctx = { pieces: state.pieces, side: piece.side, at, weather: state.weather?.name, extra, from, profiles, breakTackle };
+  const ctx = { pieces: state.pieces, side: piece.side, at, weather: state.weather?.name, extra, from, profiles, breakTackle, source, accurate };
   const out = kinds.map((kind) => ({ kind, plan: planTest(kind, prof, ctx) }));
   const r = state.ruler;
   if (piece.status === 'standing' && r && r.from.x === piece.x && r.from.y === piece.y) {
@@ -1276,6 +1302,11 @@ function PlayerRolls({ piece, state, profiles, canAct, me, mine, act, labelOf, m
   const [breakTackle, setBreakTackle] = useState(false);
   const [blk, setBlk] = useState({ attacker: 0, defender: 0, blitz: false });
   const [armourMod, setArmourMod] = useState(0);
+  const [source, setSource] = useState<CatchSource>('pass');
+  const [accurate, setAccurate] = useState(true);
+  const [declared, setDeclared] = useState(false);
+  const [lashAt, setLashAt] = useState('');
+  const [chainsaw, setChainsaw] = useState(false);
   // Mighty Blow and Claws start ticked for the target of the last block when the blocker has them; a coach can change that
   const lb = state.lastBlock;
   const hitter = lb && lb.defender === piece.id ? lb.attacker : null;
@@ -1313,7 +1344,7 @@ function PlayerRolls({ piece, state, profiles, canAct, me, mine, act, labelOf, m
     );
   }
   if (piece.dugout !== null || !prof) return null;
-  const tests = mine ? testsFor(piece, prof, state, profiles, extra, breakTackle) : [];
+  const tests = mine ? testsFor(piece, prof, state, profiles, extra, breakTackle, source, accurate) : [];
   const blocks = blockOptions(piece, state, profiles, me, blk);
   const fouls = foulOptions(piece, state, profiles, me);
   const passReady = tests.some((t) => t.kind === 'pass');
@@ -1321,6 +1352,15 @@ function PlayerRolls({ piece, state, profiles, canAct, me, mine, act, labelOf, m
   const moveFirst = dodge?.plan.notes?.some((n) => n.startsWith('move the player')) && state.pieces.some((o) => o.side !== piece.side && o.dugout === null && o.status === 'standing' && near(o, piece));
   const blockTitle = (b: (typeof blocks)[number]) => [`ST ${b.plan.attackerSt} against ${b.plan.defenderSt}, assists included`, ...b.plan.notes].join('; ');
   const blocker = blocks.find((b) => b.attacker.id === piece.id) ? piece : blocks[0]?.attacker;
+  const traits = activationTraits(prof);
+  const mates = state.pieces.filter((m) => m.side === piece.side && m.id !== piece.id && m.dugout === null && m.status === 'standing' && near(m, piece));
+  // special actions on the player's own turn, against a Standing opponent next to them
+  const specials = mine && me === state.active && piece.status === 'standing' && !piece.distracted
+    ? specialsFor(prof).flatMap((kind) => state.pieces.filter((o) => o.side !== piece.side && o.dugout === null && o.status === 'standing' && near(o, piece)).map((target) => ({ kind, target })))
+    : [];
+  const fouler = fouls.find((f) => f.fouler.id === piece.id)?.fouler ?? fouls[0]?.fouler;
+  const foulerProf = fouler?.playerId ? profiles[profileKey(fouler)] : undefined;
+  const sentOff = mine && state.log.slice(-6).some((l) => l.text.includes(`the referee sends ${labelOf(piece)} off`));
   const blockerProf = blocker?.playerId ? profiles[profileKey(blocker)] : undefined;
   return (
     <div className="rolls">
@@ -1330,7 +1370,10 @@ function PlayerRolls({ piece, state, profiles, canAct, me, mine, act, labelOf, m
           <div className="btn-row">
             {tests.map((t) => (
               <button key={t.kind} className="small" title={[...t.plan.mods, ...(t.plan.notes ?? []), t.plan.reroll ? `Skill re-roll: ${t.plan.reroll}` : ''].filter(Boolean).join('; ') || 'No modifiers'}
-                onClick={() => act({ type: 'test', pieceId: piece.id, kind: t.kind, extra, breakTackle: t.kind === 'dodge' ? breakTackle : undefined }, own)}>
+                onClick={() => act({
+                  type: 'test', pieceId: piece.id, kind: t.kind, extra, breakTackle: t.kind === 'dodge' ? breakTackle : undefined,
+                  source: t.kind === 'catch' ? source : undefined, accurate: t.kind === 'intercept' ? accurate : undefined,
+                }, own)}>
                 {TEST_LABEL[t.kind]} <b>{t.plan.need}+</b>
               </button>
             ))}
@@ -1344,8 +1387,53 @@ function PlayerRolls({ piece, state, profiles, canAct, me, mine, act, labelOf, m
               </select>
             </label>
             {has(prof, 'Break Tackle') && <label className="check"><input type="checkbox" checked={breakTackle} onChange={(e) => setBreakTackle(e.target.checked)} /> Use Break Tackle</label>}
+            <label className="rolls-mod" title="A bounce or a throw-in is −1 to catch; Diving Catch is +1 in a pass's target square">Catching
+              <select value={source} onChange={(e) => setSource(e.target.value as CatchSource)}>
+                {(Object.keys(CATCH_SOURCE_LABEL) as CatchSource[]).map((k) => <option key={k} value={k}>{CATCH_SOURCE_LABEL[k]}</option>)}
+              </select>
+            </label>
+            {tests.some((t) => t.kind === 'intercept') && (
+              <label className="rolls-mod" title="Intercepting an Accurate pass is −3, an Inaccurate one −2">The pass is
+                <select value={accurate ? 'a' : 'i'} onChange={(e) => setAccurate(e.target.value === 'a')}><option value="a">Accurate</option><option value="i">Inaccurate</option></select>
+              </label>
+            )}
           </div>
         </>
+      )}
+      {mine && traits.length > 0 && piece.status !== 'stunned' && (
+        <div className="rolls-activation" role="group" aria-label="Activation roll">
+          <div className="btn-row">
+            {traits.map((t) => {
+              const plan = activationPlan(t, state.pieces, piece, profiles, declared);
+              return (
+                <button key={t} className="small" title={`Roll when the player is activated, after declaring the action${plan.why ? `; ${plan.why}` : ''}`}
+                  onClick={() => act({ type: 'activation', pieceId: piece.id, trait: t, blockDeclared: declared, targetId: lashAt || undefined }, own)}>
+                  {t} <b>{Math.max(2, plan.need - plan.bonus)}+</b>
+                </button>
+              );
+            })}
+          </div>
+          <div className="row rolls-opts">
+            {traits.some((t) => t === 'Unchannelled Fury' || t === 'Animal Savagery') && (
+              <label className="check"><input type="checkbox" checked={declared} onChange={(e) => setDeclared(e.target.checked)} /> Block or Blitz declared (+2)</label>
+            )}
+            {traits.includes('Animal Savagery') && mates.length > 1 && (
+              <label className="rolls-mod">On a fail, lash out at
+                <select value={lashAt} onChange={(e) => setLashAt(e.target.value)}>{mates.map((m) => <option key={m.id} value={m.id}>{labelOf(m)}</option>)}</select>
+              </label>
+            )}
+          </div>
+        </div>
+      )}
+      {specials.length > 0 && (
+        <div className="btn-row rolls-special">
+          {specials.map(({ kind, target }) => (
+            <button key={kind + target.id} className="small" onClick={() => act({ type: 'special', pieceId: piece.id, targetId: target.id, kind }, own)}
+              title={SPECIAL_HELP[kind]}>
+              {SPECIAL_LABEL[kind]}: {labelOf(target)}
+            </button>
+          ))}
+        </div>
       )}
       {blocks.length > 0 && (
         <>
@@ -1374,10 +1462,16 @@ function PlayerRolls({ piece, state, profiles, canAct, me, mine, act, labelOf, m
         <div className="btn-row">
           {fouls.map((f) => (
             <button key={f.fouler.id + f.victim.id} className="small" title={`Armour ${signed(f.plan.mod)} from ${f.plan.offensive.length} offensive and ${f.plan.defensive.length} defensive assists${f.plan.dirtyPlayer ? '; Dirty Player +1' : ''}. A double on either roll gets the fouler sent off${f.plan.sneakyGit ? ' (Sneaky Git: not for an armour double that does not break)' : ''}.`}
-              onClick={() => act({ type: 'foul', pieceId: f.fouler.id, targetId: f.victim.id }, me)}>
+              onClick={() => act({ type: 'foul', pieceId: f.fouler.id, targetId: f.victim.id, chainsaw: chainsaw && has(profiles[profileKey(f.fouler)], 'Chainsaw') }, me)}>
               {f.fouler.id === piece.id ? `Foul ${labelOf(f.victim)}` : `Fouled by ${labelOf(f.fouler)}`}: <b>armour {signed(f.plan.mod) === 'none' ? '±0' : signed(f.plan.mod)}</b>
             </button>
           ))}
+          {has(foulerProf, 'Chainsaw') && <label className="check" title="+3 to the Armour roll, after a kick-back roll (a 1 knocks the fouler down)"><input type="checkbox" checked={chainsaw} onChange={(e) => setChainsaw(e.target.checked)} /> Use the chainsaw (+3)</label>}
+        </div>
+      )}
+      {sentOff && (
+        <div className="btn-row">
+          <button className="small" onClick={() => act({ type: 'argue', pieceId: piece.id }, own)} title="D6 on the Argue the Call table for this ruleset">Argue the Call</button>
         </div>
       )}
       <div className="btn-row rolls-armour">
@@ -1389,6 +1483,55 @@ function PlayerRolls({ piece, state, profiles, canAct, me, mine, act, labelOf, m
         <label className="rolls-mod">Armour modifier
           <select value={armourMod} onChange={(e) => setArmourMod(Number(e.target.value))}>{MODS.map((n) => <option key={n} value={n}>{signed(n)}</option>)}</select>
         </label>
+      </div>
+      <div className="row rolls-opts rolls-cond" role="group" aria-label="Conditions">
+        <label className="check" title="No tackle zone: does not mark or assist, and fails any catch. Ends when the player is next activated or at the next kick-off.">
+          <input type="checkbox" checked={!!piece.distracted} onChange={(e) => act({ type: 'condition', pieceId: piece.id, condition: 'distracted', on: e.target.checked }, own ?? me)} /> Distracted
+        </label>
+        {(piece.rooted || has(prof, 'Take Root')) && (
+          <label className="check" title="Cannot move or be pushed until Knocked Down, Placed Prone or the drive ends">
+            <input type="checkbox" checked={!!piece.rooted} onChange={(e) => act({ type: 'condition', pieceId: piece.id, condition: 'rooted', on: e.target.checked }, own ?? me)} /> Rooted
+          </label>
+        )}
+      </div>
+    </div>
+  );
+}
+
+const SPECIAL_HELP: Record<string, string> = {
+  stab: 'An unmodified Armour roll against them; an Injury roll if it breaks',
+  chainsaw: 'D6: 2+ an Armour roll +3 against them; a 1 is kick-back and knocks your player down',
+  vomit: 'D6: 2+ an unmodified Armour roll against them; a 1 is an unmodified Armour roll against your player',
+  fire: 'D6 (−1 against ST 5+): 1 your player is Knocked Down, 2–3 nothing, 4+ they are Placed Prone, a natural 6 Knocked Down',
+  gaze: 'D6: 3+ makes them Distracted (no tackle zone)',
+};
+
+/** Re-rolls for the last test or block, when they could still help. */
+function RerollOffer({ state, profiles, sides, act, labelOf }: { state: BoardResp['state']; profiles: Profiles; sides: Side[]; act: Act; labelOf: (p: Piece) => string }) {
+  const last = state.lastRoll;
+  if (!last || last.rerolled || !sides.includes(last.side)) return null;
+  if (last.kind === 'test' && last.ok) return null;
+  const piece = state.pieces.find((p) => p.id === last.pieceId);
+  if (!piece) return null;
+  const prof = piece.playerId ? profiles[profileKey(piece)] : undefined;
+  const used = piece.used ?? [];
+  const opts: { source: RerollSource; label: string; title?: string }[] = [];
+  if (state.active === last.side && state.rerolls[last.side] > 0) {
+    const loner = lonerTarget(prof);
+    opts.push({ source: 'team', label: `Team re-roll (${state.rerolls[last.side]} left)`, title: loner ? `Loner: roll ${loner}+ first or the re-roll is lost` : undefined });
+  }
+  if (last.kind === 'test' && last.plan.reroll && !((last.plan.reroll === 'Dodge' || last.plan.reroll === 'Sure Feet') && used.includes(last.plan.reroll))) {
+    opts.push({ source: 'skill', label: `${last.plan.reroll} re-roll` });
+  }
+  if (has(prof, 'Pro') && !used.includes('Pro')) opts.push({ source: 'pro', label: 'Pro (3+)', title: last.kind === 'block' ? 'Re-rolls one die: a Player Down, else a Both Down' : undefined });
+  if (prof?.veteran && !state.veteranUsed?.[last.side] && (last.kind === 'block' || ['pickup', 'catch', 'pass'].includes(last.test))) opts.push({ source: 'veteran', label: 'Veteran (once a game)' });
+  if (last.kind === 'block' && !last.blitz && has(prof, 'Brawler') && last.results.includes('Both Down')) opts.push({ source: 'brawler', label: 'Brawler: re-roll a Both Down' });
+  if (!opts.length) return null;
+  return (
+    <div className="reroll-offer" role="group" aria-label="Re-roll">
+      <span>Re-roll {labelOf(piece)}'s {last.kind === 'block' ? 'block' : TEST_LABEL[last.test]}?</span>
+      <div className="btn-row">
+        {opts.map((o) => <button key={o.source} className="small" title={o.title ?? REROLL_LABEL[o.source]} onClick={() => act({ type: 'reroll_last', source: o.source }, last.side)}>{o.label}</button>)}
       </div>
     </div>
   );

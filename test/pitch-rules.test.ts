@@ -59,9 +59,11 @@ describe('target numbers', () => {
     expect(planTest('pass', prof({ pa: 3, skills: ['Accurate', 'Nerves of Steel'] }), { pieces, side: 'home', at: { x: 5, y: 5 }, band: short }).need).toBe(3);
     expect(testOutcome(plan, 1, prof({ pa: 3 })).text).toMatch(/Fumbled/);
     expect(testOutcome(plan, 6, prof({ pa: 3 })).text).toMatch(/Accurate/);
-    expect(testOutcome(plan, 4, prof({ pa: 3 })).text).toMatch(/^Wildly Inaccurate/); // 4 − 3 = 1 after modifiers
+    // BB2025 has no Wildly Inaccurate: 1 after modifiers is still Inaccurate; below 1 is Fumbled (FAQ)
+    expect(testOutcome(plan, 4, prof({ pa: 3 })).text).toMatch(/^Inaccurate/); // 4 − 3 = 1 after modifiers
     expect(testOutcome(plan, 5, prof({ pa: 3 })).text).toMatch(/^Inaccurate/);
-    expect(testOutcome({ ...plan, mod: -3 }, 3, prof({ pa: 3 })).text).toMatch(/Wildly Inaccurate/);
+    expect(testOutcome({ ...plan, mod: -3 }, 2, prof({ pa: 3 })).text).toMatch(/^Fumbled \(below 1/);
+    expect(testOutcome({ ...plan, mod: -3 }, 2, prof({ pa: 3, skills: ['Safe Pass'] })).text).toMatch(/Safe Pass/);
     expect(testOutcome(plan, 3, prof({ pa: null })).text).toMatch(/no Passing Ability/);
   });
   it('natural 1s fail and 6s pass', () => {
@@ -138,8 +140,8 @@ describe('blocks and set-up', () => {
     expect(out).toMatch(/only 1 on the Line of Scrimmage/);
     expect(out).toMatch(/2 in the top wide zone \(at most 1\)/);
     expect(setupProblems(Array.from({ length: 8 }, (_, i) => mk(String(i), 9, i + 2)), 'home', pitch, 7).join(' ')).toMatch(/8 players on the pitch/);
-    expect(turnsPerHalf(20)).toBe(6);
-    expect(turnsPerHalf(26)).toBe(8);
+    expect(turnsPerHalf(7)).toBe(6);
+    expect(turnsPerHalf(11)).toBe(8);
   });
 });
 
@@ -543,13 +545,14 @@ describe('the pitch engine: fouls, blocks, armour, Regeneration and Decay', () =
     let b = board();
     put(b, 'a1', 6, 5);
     const ihs = withProfiles(b, { 'a1': prof({ av: 8, skills: ['Iron Hard Skin', 'Decay', 'Regeneration'] }) });
-    // armour 4+4 = 8 breaks AV 8; injury 4+5+1 = 10 casualty; D16 face 8 +1 Decay = 9 Seriously Hurt; Lasting D6; Regeneration 2: no luck
-    let r = applyBoardAction(b, { type: 'armour', pieceId: 'a1', plusOne: true }, ctx('home', dice(face(4), face(4), face(4), face(5), face(8, 16), face(1), face(2)).rng, { profiles: ihs }));
-    expect(lastLog(r)).toMatch(/Injury roll 4\+5\+1 = 10: Casualty\. Casualty roll D16 8\+1 \(Decay\) = 9: Seriously Hurt.*Regeneration 2: no luck/);
+    // armour 4+4 = 8 breaks AV 8; injury 4+5+1 = 10 casualty; Regeneration 2 (rolled first): no luck; D16 face 8 +1 Decay = 9 Seriously Hurt
+    let r = applyBoardAction(b, { type: 'armour', pieceId: 'a1', plusOne: true }, ctx('home', dice(face(4), face(4), face(4), face(5), face(2), face(8, 16), face(1)).rng, { profiles: ihs }));
+    expect(lastLog(r)).toMatch(/Injury roll 4\+5\+1 = 10: Casualty\. Regeneration 2: no luck\. Casualty roll D16 8\+1 \(Decay\) = 9: Seriously Hurt/);
     expect(pc(r, 'a1').dugout).toBe('cas');
-    // Regeneration 5: back to Reserves
-    r = applyBoardAction(b, { type: 'armour', pieceId: 'a1' }, ctx('home', dice(face(4), face(4), face(5), face(5), face(3, 16), face(1), face(5)).rng, { profiles: ihs }));
-    expect(lastLog(r)).toMatch(/Regeneration 5: they recover and go to Reserves/);
+    // Regeneration 5: back to Reserves, and no Casualty roll is made
+    r = applyBoardAction(b, { type: 'armour', pieceId: 'a1' }, ctx('home', dice(face(4), face(4), face(5), face(5), face(5)).rng, { profiles: ihs }));
+    expect(lastLog(r)).toMatch(/Regeneration 5: they regenerate and go to Reserves\.$/);
+    expect(lastLog(r)).not.toMatch(/Casualty roll/);
     expect(pc(r, 'a1').dugout).toBe('reserves');
     expect(pc(r, 'a1').injury).toBeNull();
   });

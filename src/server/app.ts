@@ -29,7 +29,7 @@ import { getRoster, setCustomRosters } from '../shared/rules.ts';
 import { CUSTOM_PREFIX, cleanCustomRoster, customRosterErrors } from '../shared/customRoster.ts';
 import { GameNightError, applyGameNight, budgets, parseGameNight, type GameNightAction } from '../shared/gamenight.ts';
 import { profileKey, type PitchProfile } from '../shared/pitchRules.ts';
-import { BoardError, applyBoardAction, expireTurn, newBoard, normalizeBoard, pitchTally, type BoardAction, type BoardState, type Side } from '../shared/board.ts';
+import { BoardError, applyBoardAction, expireTurn, newBoard, normalizeBoard, pitchFor, pitchTally, type BoardAction, type BoardState, type Side } from '../shared/board.ts';
 import { DEFAULT_DISCORD_EVENTS, DEFAULT_LEAGUE_SETTINGS, DISCORD_KINDS, EMAIL_KINDS, type DiscordKind, type EmailKind, type LeagueSettings } from '../shared/config.ts';
 import { BackupError, createBackup, isBackupName, listBackups, restoreBackup } from './backup.ts';
 import { validEmail, type Mailer } from './mail.ts';
@@ -1404,6 +1404,11 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     if (m.competition_id) { const c = getComp(m.competition_id); if (c?.ruleset_id) return rulesFor(c); }
     return rulesFor(getTeamRow(m.home_team_id)!);
   }
+  /** Where a match's ruleset comes from, in words, for the pitch. */
+  function matchRulesFrom(m: MatchRow): string {
+    if (m.competition_id) { const c = getComp(m.competition_id); if (c?.ruleset_id) return `the ruleset of ${c.name}`; }
+    return "the home team's ruleset (a friendly)";
+  }
   const applyConfirmed = (m: MatchRow, report: MatchReport, coachId: number) => {
     const homeRow = getTeamRow(m.home_team_id)!;
     const awayRow = getTeamRow(m.away_team_id)!;
@@ -1813,12 +1818,12 @@ export function createApp(db: DB, opts: AppOptions = {}) {
   // ---------- virtual pitch ----------
   // A board belongs to a match, or is a practice pitch where one coach plays both teams.
   interface BoardSource {
-    homeId: number; awayId: number; sides: Side[]; readOnly: boolean; rules: Ruleset;
+    homeId: number; awayId: number; sides: Side[]; readOnly: boolean; rules: Ruleset; rulesFrom: string;
     match: ReturnType<typeof matchSummary> | null; practice: { id: number; ownerId: number } | null;
     state: BoardState; version: number;
     save: (state: BoardState) => number;
   }
-  type PracticeRow = { id: number; coach_id: number; home_team_id: number; away_team_id: number; state: string; version: number; updated_at: string };
+  type PracticeRow = { id: number; coach_id: number; home_team_id: number; away_team_id: number; ruleset_id: number | null; state: string; version: number; updated_at: string };
   const boardSides = (req: Request, m: MatchRow): Side[] => {
     const sides: Side[] = [];
     if (canPlay(req, m, 'home')) sides.push('home');
@@ -1839,24 +1844,35 @@ export function createApp(db: DB, opts: AppOptions = {}) {
   const matchBoard = (req: Request, m: MatchRow): BoardSource => {
     const row = db.prepare('SELECT state, version FROM boards WHERE match_id = ?').get(m.id) as { state: string; version: number } | undefined;
     const rules = matchRules(m);
+    const readOnly = m.status === 'confirmed' || m.status === 'void';
     let state: BoardState, version = 1;
-    if (row) { state = loadBoard(row.state, m.home_team_id, m.away_team_id); version = row.version; } else {
+    if (row) {
+      state = loadBoard(row.state, m.home_team_id, m.away_team_id); version = row.version;
+      // the ruleset changed (e.g. the match joined a competition) before anyone touched the pitch: start it again at the right size
+      if (state.seq === 0 && !readOnly && state.length !== pitchFor(rules.playersOnPitch).length) {
+        state = freshBoard(rules, m.home_team_id, m.away_team_id);
+        db.prepare(`UPDATE boards SET state = ?, version = version + 1 WHERE match_id = ?`).run(JSON.stringify(state), m.id);
+        version = (db.prepare('SELECT version FROM boards WHERE match_id = ?').get(m.id) as { version: number }).version;
+      }
+    } else {
       state = freshBoard(rules, m.home_team_id, m.away_team_id);
       db.prepare('INSERT OR IGNORE INTO boards (match_id, state) VALUES (?, ?)').run(m.id, JSON.stringify(state));
     }
     return {
-      homeId: m.home_team_id, awayId: m.away_team_id, sides: boardSides(req, m), readOnly: m.status === 'confirmed' || m.status === 'void',
-      rules, match: matchSummary(m), practice: null, state, version,
+      homeId: m.home_team_id, awayId: m.away_team_id, sides: boardSides(req, m), readOnly,
+      rules, rulesFrom: matchRulesFrom(m), match: matchSummary(m), practice: null, state, version,
       save: (next) => {
         db.prepare(`UPDATE boards SET state = ?, version = version + 1, updated_at = datetime('now') WHERE match_id = ?`).run(JSON.stringify(next), m.id);
         return (db.prepare('SELECT version FROM boards WHERE match_id = ?').get(m.id) as { version: number }).version;
       },
     };
   };
+  const practiceRules = (row: PracticeRow): Ruleset => (row.ruleset_id ? getRuleset(row.ruleset_id) : null) ?? rulesFor(getTeamRow(row.home_team_id)!);
   const practiceBoard = (req: Request, row: PracticeRow): BoardSource => ({
     homeId: row.home_team_id, awayId: row.away_team_id,
     sides: row.coach_id === req.coach!.id || req.coach!.is_admin === 1 ? ['home', 'away'] : [], readOnly: false,
-    rules: rulesFor(getTeamRow(row.home_team_id)!), match: null, practice: { id: row.id, ownerId: row.coach_id },
+    rules: practiceRules(row), rulesFrom: row.ruleset_id && getRuleset(row.ruleset_id) ? 'the ruleset picked for this practice pitch' : "the home team's ruleset",
+    match: null, practice: { id: row.id, ownerId: row.coach_id },
     state: loadBoard(row.state, row.home_team_id, row.away_team_id), version: row.version,
     save: (next) => {
       db.prepare(`UPDATE practice_boards SET state = ?, version = version + 1, updated_at = datetime('now') WHERE id = ?`).run(JSON.stringify(next), row.id);
@@ -1870,7 +1886,11 @@ export function createApp(db: DB, opts: AppOptions = {}) {
       match: b.match, practice: b.practice,
       homeTeam: parseTeam(getTeamRow(b.homeId)!), awayTeam: parseTeam(getTeamRow(b.awayId)!),
       sides: b.sides, readOnly: b.readOnly,
-      rules: { name: b.rules.name, playersOnPitch: b.rules.playersOnPitch, sppAwards: b.rules.sppAwards, injuries: b.rules.injuries },
+      rules: { name: b.rules.name, playersOnPitch: b.rules.playersOnPitch, sppAwards: b.rules.sppAwards, injuries: b.rules.injuries, from: b.rulesFrom },
+      // the pitch was set up for a different number of players than the ruleset now says
+      mismatch: b.state.length !== pitchFor(b.rules.playersOnPitch).length
+        ? `This pitch is ${b.state.length} x ${b.state.width}, but ${b.rules.name} is played ${b.rules.playersOnPitch}-a-side. The rolls follow the ruleset; switch the pitch to match it when you are ready.`
+        : null,
     };
   };
   /** A forced turn clock that ran out ends the turn the next time anyone looks at the pitch. */
@@ -1908,7 +1928,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
       const b = withClock(get());
       const next = applyBoardAction(b.state, action, {
         side, who: req.coach!.name, roster: { home: roster(b.homeId), away: roster(b.awayId) },
-        profiles, injuries: b.rules.injuries === 'sevens' ? 'sevens' : 'core',
+        profiles, injuries: b.rules.injuries === 'sevens' ? 'sevens' : 'core', playersOnPitch: b.rules.playersOnPitch,
       });
       return { ...b, state: next, version: b.save(next) };
     });
@@ -1933,15 +1953,19 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     res.json(rows.map((r) => ({
       id: r.id, updatedAt: r.updated_at,
       home: { id: r.home_team_id, name: getTeamRow(r.home_team_id)!.name }, away: { id: r.away_team_id, name: getTeamRow(r.away_team_id)!.name },
+      ruleset: practiceRules(r).name,
     })));
   }));
   api.post('/practice', wrap((req, res) => {
     const home = getTeamRow(Number(req.body.homeTeamId));
     const away = getTeamRow(Number(req.body.awayTeamId));
     if (!home || !away) return res.status(400).json({ error: 'Pick two teams.' });
-    const state = freshBoard(rulesFor(home), home.id, away.id);
-    const r = db.prepare('INSERT INTO practice_boards (coach_id, home_team_id, away_team_id, state) VALUES (?, ?, ?, ?)')
-      .run(req.coach!.id, home.id, away.id, JSON.stringify(state));
+    const rulesetId = req.body.rulesetId == null || req.body.rulesetId === '' ? null : Number(req.body.rulesetId);
+    const picked = rulesetId != null ? getRuleset(rulesetId) : null;
+    if (rulesetId != null && !picked) return res.status(400).json({ error: 'That ruleset does not exist.' });
+    const state = freshBoard(picked ?? rulesFor(home), home.id, away.id);
+    const r = db.prepare('INSERT INTO practice_boards (coach_id, home_team_id, away_team_id, ruleset_id, state) VALUES (?, ?, ?, ?, ?)')
+      .run(req.coach!.id, home.id, away.id, picked ? rulesetId : null, JSON.stringify(state));
     res.json({ id: Number(r.lastInsertRowid) });
   }));
   api.get('/practice/:id', wrap((req, res) => {
@@ -1978,7 +2002,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     const snapshot = {
       line, recentLog: log.slice(-20), state, profiles,
       teams: { home: { name: teams.home.name, rosterId: teams.home.rosterId }, away: { name: teams.away.name, rosterId: teams.away.rosterId } },
-      rules: { name: b.rules.name, playersOnPitch: b.rules.playersOnPitch, injuries: b.rules.injuries },
+      rules: { name: b.rules.name, playersOnPitch: b.rules.playersOnPitch, injuries: b.rules.injuries, from: b.rulesFrom },
     };
     const r = db.prepare('INSERT INTO rules_reports (coach_id, coach_name, match_id, practice_id, message, snapshot) VALUES (?, ?, ?, ?, ?, ?)')
       .run(req.coach!.id, req.coach!.name, ids.match, ids.practice, message, JSON.stringify(snapshot));

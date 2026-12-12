@@ -438,6 +438,47 @@ async function inView(page, locator, what) {
     check(reports?.[0]?.message === 'The foul should have had one more assist.' && reports[0].line, 'the report (with the roll flagged) does not reach the commissioner');
   });
 
+  await step('ruleset, Distracted and the re-roll offer', async () => {
+    check(/Sevens/.test(await h.locator('.bh-rules').innerText()), 'the header does not name the ruleset');
+    let r = await board('hana', M);
+    const turn = r.state.active;
+    const coach = turn === 'home' ? h : a;
+    const who = turn === 'home' ? 'hana' : 'ari';
+    const mine = r.state.pieces.find((p) => p.side === turn && p.dugout === null && p.status === 'standing' && p.playerId && !p.moved);
+    await coach.keyboard.press('Escape');
+    await pick(coach, turn, numberOf(r, mine));
+    const rolls = coach.locator('.piece-panel .rolls');
+    await rolls.locator('label.check', { hasText: 'Distracted' }).locator('input').click();
+    await until(async () => (await board(who, M)).state.pieces.find((p) => p.id === mine.id).distracted, 'the Distracted tick marks the player');
+    await coach.waitForSelector('.piece .cond');
+    await rolls.locator('label.check', { hasText: 'Distracted' }).locator('input').click();
+    await until(async () => !(await board(who, M)).state.pieces.find((p) => p.id === mine.id).distracted, 'unticking Distracted clears it');
+    // fail a Rush, then the re-roll offer in the dice tray uses a team re-roll
+    await API[who].call('POST', `/boards/${M}/action`, { action: { type: 'reroll', side: turn, delta: 1 }, as: turn });
+    for (let i = 0; i < 40; i++) {
+      await API[who].call('POST', `/boards/${M}/action`, { action: { type: 'test', pieceId: mine.id, kind: 'rush', extra: -3 }, as: turn });
+      r = await board(who, M);
+      if (r.state.lastRoll && !r.state.lastRoll.ok) break;
+    }
+    check(r.state.lastRoll && !r.state.lastRoll.ok, 'forty Rushes at 5+ never failed');
+    const offer = coach.locator('.reroll-offer');
+    await offer.waitFor();
+    await review(coach, 'laptop: re-roll offer');
+    await snap(coach, 'reroll-offer');
+    const before = r.state.rerolls[turn];
+    await offer.locator('button', { hasText: 'Team re-roll' }).click();
+    await until(async () => (await board(who, M)).state.lastRoll?.rerolled, 'the Team re-roll button re-rolls the Rush');
+    check((await board(who, M)).state.rerolls[turn] === before - 1, 'the team re-roll was not used up');
+    await coach.waitForSelector('.reroll-offer', { state: 'detached' });
+    // the practice page offers every ruleset
+    await coach.goto(`${B}/practice`);
+    await coach.waitForSelector('#pr-rules');
+    check((await coach.locator('#pr-rules option').count()) >= 3, 'the practice page does not list the rulesets');
+    await review(coach, 'laptop: practice page');
+    await coach.goto(url(M));
+    await coach.waitForSelector('.pitch .piece');
+  });
+
   await step('right-click menu, dugout boxes, putting players back', async () => {
     const r = await board('hana', M);
     const target = r.state.pieces.filter((p) => p.side === 'home' && p.dugout === null)[1];

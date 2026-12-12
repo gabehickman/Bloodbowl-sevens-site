@@ -18,9 +18,15 @@ export interface PitchProfile {
   skills: string[];
   /** Niggling Injuries: +1 each to Casualty rolls against the player. */
   niggles: number;
+  /** The team's Sevens Veteran: one re-roll per game on a failed pick-up, catch, pass or own block. */
+  veteran?: boolean;
 }
 
-export interface PitchPiece { id: string; side: Side; x: number | null; y: number | null; status: string; dugout: string | null; playerId: string | null }
+export interface PitchPiece {
+  id: string; side: Side; x: number | null; y: number | null; status: string; dugout: string | null; playerId: string | null;
+  /** Distracted players have lost their tackle zone: they do not mark, assist or use Active skills. */
+  distracted?: boolean;
+}
 
 /** Profiles are keyed by side and player id: player ids are only unique within a team. */
 export const profileKey = (p: { side: Side; playerId: string | null }) => `${p.side}:${p.playerId}`;
@@ -31,17 +37,25 @@ export type Weather = 'Sweltering Heat' | 'Very Sunny' | 'Perfect Conditions' | 
 
 export const ADJ: [number, number][] = [[-1, -1], [0, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [0, 1], [1, 1]];
 const standingOnPitch = (p: PitchPiece) => p.dugout === null && p.x != null && p.y != null && p.status === 'standing';
+/** Standing and not Distracted: the player has a tackle zone. */
+export const hasZone = (p: PitchPiece) => standingOnPitch(p) && !p.distracted;
 const adjacent = (a: Sq, b: Sq) => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y)) === 1;
 
-/** Standing opponents of `side` marking (adjacent to) the square. */
+/** Standing, non-Distracted opponents of `side` marking (adjacent to) the square. */
 export function markers(pieces: PitchPiece[], side: Side, at: Sq, except: string[] = []): PitchPiece[] {
-  return pieces.filter((p) => p.side !== side && standingOnPitch(p) && !except.includes(p.id) && adjacent(p as Sq, at));
+  return pieces.filter((p) => p.side !== side && hasZone(p) && !except.includes(p.id) && adjacent(p as Sq, at));
 }
 
-export type TestKind = 'dodge' | 'rush' | 'pickup' | 'secure' | 'catch' | 'pass' | 'standup' | 'jump';
+export type TestKind = 'dodge' | 'rush' | 'pickup' | 'secure' | 'catch' | 'pass' | 'standup' | 'jump' | 'leap' | 'intercept';
 
 export const TEST_LABEL: Record<TestKind, string> = {
   dodge: 'Dodge', rush: 'Rush', pickup: 'Pick up', secure: 'Secure the ball', catch: 'Catch', pass: 'Pass', standup: 'Stand up', jump: 'Jump',
+  leap: 'Leap', intercept: 'Interception',
+};
+/** Where the ball came from, for a catch: a bounce or throw-in is −1; Diving Catch is +1 in a pass's target square. */
+export type CatchSource = 'pass' | 'handoff' | 'kick' | 'bounce' | 'throwin';
+export const CATCH_SOURCE_LABEL: Record<CatchSource, string> = {
+  pass: 'a pass (target square)', handoff: 'a hand-off', kick: 'the kick-off', bounce: 'a bounce', throwin: 'a throw-in',
 };
 /** Skills that give a re-roll for each test (pointed out after a failed roll). */
 const REROLL_SKILL: Partial<Record<TestKind, string>> = { dodge: 'Dodge', rush: 'Sure Feet', pickup: 'Sure Hands', catch: 'Catch', pass: 'Pass' };
@@ -80,6 +94,10 @@ export function planTest(kind: TestKind, profile: PitchProfile, ctx: {
   profiles?: Record<string, PitchProfile | undefined>;
   /** Use Break Tackle on this dodge (once per turn). */
   breakTackle?: boolean;
+  /** Catch: where the ball came from. */
+  source?: CatchSource;
+  /** Interception: the pass is Accurate (−3) or Inaccurate (−2). */
+  accurate?: boolean;
 }): TestPlan {
   const mods: string[] = [];
   const notes: string[] = [];
@@ -92,8 +110,8 @@ export function planTest(kind: TestKind, profile: PitchProfile, ctx: {
   const leavingWith = (skill: string) => leaving.filter((p) => has(theirs(p), skill));
   const names = (ps: PitchPiece[]) => ps.map((p) => p.id);
   // opponents within three squares with Disturbing Presence (passing and catching)
-  const disturbing = () => ctx.pieces.filter((p) => p.side !== ctx.side && p.dugout === null && p.x != null && p.y != null
-    && Math.max(Math.abs(p.x - ctx.at.x), Math.abs(p.y - ctx.at.y)) <= 3 && has(theirs(p), 'Disturbing Presence')).length;
+  const disturbing = () => ctx.pieces.filter((p) => p.side !== ctx.side && hasZone(p)
+    && Math.max(Math.abs(p.x! - ctx.at.x), Math.abs(p.y! - ctx.at.y)) <= 3 && has(theirs(p), 'Disturbing Presence')).length;
   let base: number;
   let reroll = REROLL_SKILL[kind] && has(profile, REROLL_SKILL[kind]!) ? REROLL_SKILL[kind] : undefined;
   let divingTackle: string[] | undefined;
@@ -105,7 +123,8 @@ export function planTest(kind: TestKind, profile: PitchProfile, ctx: {
       // Titchy opponents do not count as marking a player who dodges into their tackle zone
       const into = marking(ctx.at).filter((p) => !has(theirs(p), 'Titchy'));
       if (has(profile, 'Stunty')) { if (into.length) notes.push('Stunty: marking ignored'); } else add(-into.length, plural(into.length, 'opponent marking the square moved into'));
-      add(-leavingWith('Prehensile Tail').length, plural(leavingWith('Prehensile Tail').length, 'opponent with Prehensile Tail marking the square left'));
+      // only one Prehensile Tail counts, however many mark the square left
+      if (leavingWith('Prehensile Tail').length) add(-1, 'Prehensile Tail on the square left');
       if (has(profile, 'Two Heads')) add(1, 'Two Heads');
       if (has(profile, 'Titchy')) add(1, 'Titchy');
       if (ctx.breakTackle && has(profile, 'Break Tackle')) add(profile.st >= 5 ? 3 : profile.st === 4 ? 2 : 1, 'Break Tackle (once per turn)');
@@ -116,26 +135,36 @@ export function planTest(kind: TestKind, profile: PitchProfile, ctx: {
       if (!step) notes.push('move the player one square first: the dodge counts the square moved into');
       break;
     }
-    case 'jump': {
+    case 'jump': case 'leap': {
+      // Jump (over a Prone or Stunned player) or Leap (over any square): −1 per opponent marking the square left or
+      // the square landed in, whichever is more; Leap reduces the negatives by 1, to −1 at best
       base = profile.ag;
-      const n = Math.max(marking(ctx.at).length, ctx.from ? marking(ctx.from).length : 0);
-      let m = -n;
-      const tails = ctx.from ? marking(ctx.from).filter((p) => has(theirs(p), 'Prehensile Tail')).length : 0;
-      m -= tails;
-      if (has(profile, 'Very Long Legs') && m <= -2) { m += 1; notes.push('Very Long Legs: 1 less'); }
-      add(m, `${n} opponent${n === 1 ? '' : 's'} marking (the higher of the two squares)${tails ? `, ${tails} with Prehensile Tail` : ''}`);
-      if (ctx.from) {
-        const left = marking(ctx.from);
-        if (left.some((p) => has(theirs(p), 'Diving Tackle'))) divingTackle = names(left.filter((p) => has(theirs(p), 'Diving Tackle')));
-      }
+      const left = ctx.from ? marking(ctx.from) : [];
+      const n = Math.max(marking(ctx.at).length, left.length);
+      const tail = left.some((p) => has(theirs(p), 'Prehensile Tail'));
+      let m = -n - (tail ? 1 : 0);
+      if (kind === 'leap' && m < -1) { m += 1; notes.push('Leap: 1 less'); }
+      add(m, `${n} opponent${n === 1 ? '' : 's'} marking (the higher of the two squares)${tail ? ', Prehensile Tail' : ''}`);
+      if (has(profile, 'Very Long Legs')) add(1, 'Very Long Legs');
+      if (left.some((p) => has(theirs(p), 'Diving Tackle'))) divingTackle = names(left.filter((p) => has(theirs(p), 'Diving Tackle')));
       break;
     }
+    case 'intercept':
+      base = profile.ag;
+      add(ctx.accurate === false ? -2 : -3, ctx.accurate === false ? 'Inaccurate pass' : 'Accurate pass');
+      add(-marking(ctx.at).length, plural(marking(ctx.at).length, 'opponent marking'));
+      if (ctx.weather === 'Pouring Rain') add(-1, 'Pouring Rain');
+      add(-disturbing(), plural(disturbing(), 'opponent with Disturbing Presence within 3 squares'));
+      if (has(profile, 'Extra Arms')) add(1, 'Extra Arms');
+      if (has(profile, 'Very Long Legs')) add(2, 'Very Long Legs');
+      if (has(profile, 'Stunty')) add(-1, 'Stunty');
+      break;
     case 'rush': base = 2; if (ctx.weather === 'Blizzard') add(-1, 'Blizzard'); break;
     case 'secure': base = 2; break;
     case 'standup': base = 4; break;
     case 'pickup':
       base = profile.ag;
-      if (has(profile, 'Big Hand')) { if (marking(ctx.at).length || ctx.weather === 'Pouring Rain') notes.push('Big Hand: marking and rain ignored'); } else {
+      if (has(profile, 'Big Hand')) { if (marking(ctx.at).length || ctx.weather === 'Pouring Rain') notes.push('Big Hand: negative modifiers ignored'); } else {
         add(-marking(ctx.at).length, plural(marking(ctx.at).length, 'opponent marking'));
         if (ctx.weather === 'Pouring Rain') add(-1, 'Pouring Rain');
       }
@@ -143,6 +172,8 @@ export function planTest(kind: TestKind, profile: PitchProfile, ctx: {
       break;
     case 'catch':
       base = profile.ag;
+      if (ctx.source === 'bounce' || ctx.source === 'throwin') add(-1, ctx.source === 'bounce' ? 'the ball bounced' : 'a throw-in');
+      if (ctx.source === 'pass' && has(profile, 'Diving Catch')) add(1, 'Diving Catch (target square)');
       if (!has(profile, 'Nerves of Steel')) add(-marking(ctx.at).length, plural(marking(ctx.at).length, 'opponent marking'));
       if (ctx.weather === 'Pouring Rain') add(-1, 'Pouring Rain');
       add(-disturbing(), plural(disturbing(), 'opponent with Disturbing Presence within 3 squares'));
@@ -160,7 +191,8 @@ export function planTest(kind: TestKind, profile: PitchProfile, ctx: {
       add(-disturbing(), plural(disturbing(), 'opponent with Disturbing Presence within 3 squares'));
       break;
   }
-  if (ctx.extra) add(ctx.extra, 'your modifier');
+  // Big Hand ignores all negative modifiers on a pick-up, the coach's included
+  if (ctx.extra && !(kind === 'pickup' && has(profile, 'Big Hand') && ctx.extra < 0)) add(ctx.extra, 'your modifier');
   const need = Math.min(6, Math.max(2, base - mod));
   return {
     kind, need, mods, mod, chance: Math.round(((7 - need) / 6) * 100), reroll, band: ctx.band?.label,
@@ -170,9 +202,9 @@ export function planTest(kind: TestKind, profile: PitchProfile, ctx: {
 const plural = (n: number, what: string) => `${n} ${n === 1 ? what : what.replace('opponent', 'opponents')}`;
 
 /**
- * Outcome of a test roll. Natural 1s fail and natural 6s pass. Passes: a natural 1 (or a PA of –) is
- * Fumbled; a pass is Accurate if the test passes, Inaccurate if it fails, and Wildly Inaccurate if the
- * roll is 1 or less after modifiers. `labelOf` names the opponents whose skills are mentioned.
+ * Outcome of a test roll. Natural 1s fail and natural 6s pass. Passes (BB2025 with the FAQ): Fumbled on a
+ * natural 1, a result below 1 after modifiers, or a PA of –; Accurate if the test passes; otherwise
+ * Inaccurate (the ball scatters three times from the target). `labelOf` names opponents whose skills count.
  */
 export function testOutcome(plan: TestPlan, roll: number, profile?: PitchProfile, labelOf: (id: string) => string = (id) => id): { ok: boolean; text: string } {
   const who = (ids: string[]) => ids.map(labelOf).join(' or ');
@@ -180,15 +212,19 @@ export function testOutcome(plan: TestPlan, roll: number, profile?: PitchProfile
     if (profile?.pa == null) return { ok: false, text: `Fumbled: this player has no Passing Ability.${has(profile, 'Safe Pass') ? ' Safe Pass: they keep the ball, no Turnover.' : ' Turnover.'}` };
     if (roll === 1) return { ok: false, text: `Fumbled: ${has(profile, 'Safe Pass') ? 'Safe Pass: they keep the ball, no Turnover.' : 'the ball bounces from the thrower. Turnover.'}` };
     if (roll === 6 || roll >= plan.need) return { ok: true, text: 'Accurate: the ball lands in the target square.' };
-    return roll + plan.mod <= 1
-      ? { ok: false, text: 'Wildly Inaccurate: the ball deviates from the thrower (D8 direction, D6 squares).' }
-      : { ok: false, text: 'Inaccurate: the ball scatters three times from the target square.' };
+    if (roll + plan.mod < 1) return { ok: false, text: `Fumbled (below 1 after modifiers): ${has(profile, 'Safe Pass') ? 'Safe Pass: they keep the ball, no Turnover.' : 'the ball bounces from the thrower. Turnover.'}` };
+    return { ok: false, text: `Inaccurate: the ball scatters three times from the target square.${plan.reroll ? ` (${plan.reroll} gives a re-roll)` : ''}` };
+  }
+  if (plan.kind === 'intercept') {
+    const ok = roll !== 1 && (roll === 6 || roll >= plan.need);
+    return { ok, text: ok ? 'intercepted! They have the ball. Turnover.' : 'missed: the pass carries on.' };
   }
   const ok = roll !== 1 && (roll === 6 || roll >= plan.need);
   const extra: string[] = [];
   if (ok && plan.divingTackle && roll !== 6 && roll - 2 < plan.need) extra.push(`${who(plan.divingTackle)} may use Diving Tackle (placed Prone): −2 makes it ${roll - 2}, a fail`);
   if (ok && plan.shadowing) extra.push(`${who(plan.shadowing)} may use Shadowing: on a 4+ they move into the square left`);
   if (!ok && plan.armBar) extra.push(`Arm Bar (${who(plan.armBar)}): +1 to the Armour or Injury roll`);
+  if (!ok && roll === 1 && (plan.kind === 'jump' || plan.kind === 'leap')) extra.push('a natural 1: they fall over in the square they jumped from');
   const tail = extra.length ? ` ${extra.join('. ')}.` : '';
   return { ok, text: ok ? `success.${tail}` : `failed${plan.reroll ? ` (${plan.reroll} gives a re-roll)` : ''}.${tail}` };
 }
@@ -279,7 +315,7 @@ export const blockDice = (a: number, d: number): { dice: 1 | 2 | 3; chooser: 'at
  */
 function assistsFor(pieces: PitchPiece[], prof: (p: PitchPiece) => PitchProfile | undefined, helperSide: Side, target: PitchPiece, ignore: PitchPiece, defensiveApplies: boolean) {
   return pieces.filter((h) => {
-    if (h.side !== helperSide || h.id === ignore.id || !standingOnPitch(h) || !adjacent(h as Sq, target as Sq)) return false;
+    if (h.side !== helperSide || h.id === ignore.id || !hasZone(h) || !adjacent(h as Sq, target as Sq)) return false;
     const others = markers(pieces, helperSide, h as Sq, [target.id]);
     if (!others.length) return true;
     if (!has(prof(h), 'Guard')) return false;
@@ -307,6 +343,8 @@ export function planBlock(pieces: PitchPiece[], attacker: PitchPiece, defender: 
   const dauntless = has(prof(attacker), 'Dauntless') && aBase < dBase;
   const foulAppearance = has(prof(defender), 'Foul Appearance');
   if (dauntless) notes.push(`Dauntless: roll D6 + ${aBase}, more than ${dBase} makes the blocker ST ${dBase}`);
+  if (extra.blitz && has(prof(attacker), 'Juggernaut')) notes.push('Juggernaut: Both Down counts as Push; the target cannot use Fend, Stand Firm or Wrestle');
+  if (!extra.blitz && has(prof(attacker), 'Brawler')) notes.push('Brawler: may re-roll one Both Down');
   if (foulAppearance) notes.push('Foul Appearance: roll 2+ first or the block is wasted');
   return { attackerBase: aBase, defenderBase: dBase, attackerSt: a, defenderSt: d, offensive: off.map((p) => p.id), defensive: def.map((p) => p.id), ...blockDice(a, d), dauntless, foulAppearance, notes };
 }
@@ -344,36 +382,90 @@ export function setupProblems(pieces: PitchPiece[], side: Side, pitch: { length:
   return out;
 }
 
-export const turnsPerHalf = (length: number) => (length <= 20 ? 6 : 8);
+/** Turns per half: six in Sevens (Spike! Journal 22), eight otherwise. */
+export const turnsPerHalf = (playersOnPitch: number) => (playersOnPitch <= 7 ? 6 : 8);
+
+// ---------------------------------------------------------------- activation rolls and special actions
+
+/** Traits that make a player roll when activated. Each returns the target and the modifier the roll gets. */
+export type ActivationTrait = 'Bone Head' | 'Really Stupid' | 'Unchannelled Fury' | 'Animal Savagery' | 'Take Root';
+export const ACTIVATION_TRAITS: ActivationTrait[] = ['Bone Head', 'Really Stupid', 'Unchannelled Fury', 'Animal Savagery', 'Take Root'];
+
+export function activationTraits(p: PitchProfile | undefined): ActivationTrait[] {
+  return ACTIVATION_TRAITS.filter((t) => has(p, t));
+}
+
+/**
+ * The activation roll for one trait (BB2025): Bone Head and Take Root need 2+; Really Stupid 4+ (+2 with an
+ * adjacent Standing, non-Distracted team-mate without Really Stupid); Unchannelled Fury and Animal Savagery
+ * 4+ (+2 when a Block or Blitz was declared).
+ */
+export function activationPlan(trait: ActivationTrait, pieces: PitchPiece[], who: PitchPiece, profiles: Record<string, PitchProfile | undefined>, blockDeclared: boolean): { need: number; bonus: number; why: string } {
+  if (trait === 'Bone Head' || trait === 'Take Root') return { need: 2, bonus: 0, why: '' };
+  if (trait === 'Really Stupid') {
+    const helper = pieces.some((p) => p.side === who.side && p.id !== who.id && hasZone(p) && adjacent(p as Sq, who as Sq) && !has(p.playerId ? profiles[profileKey(p)] : undefined, 'Really Stupid'));
+    return { need: 4, bonus: helper ? 2 : 0, why: helper ? '+2: a clear-headed team-mate next to them' : '' };
+  }
+  return { need: 4, bonus: blockDeclared ? 2 : 0, why: blockDeclared ? '+2: Block or Blitz declared' : '' };
+}
+
+/** Special actions from skills that the pitch rolls. */
+export type SpecialKind = 'stab' | 'chainsaw' | 'vomit' | 'fire' | 'gaze';
+export const SPECIAL_SKILL: Record<SpecialKind, string> = { stab: 'Stab', chainsaw: 'Chainsaw', vomit: 'Projectile Vomit', fire: 'Breathe Fire', gaze: 'Hypnotic Gaze' };
+export const SPECIAL_LABEL: Record<SpecialKind, string> = { stab: 'Stab', chainsaw: 'Chainsaw Attack', vomit: 'Projectile Vomit', fire: 'Breathe Fire', gaze: 'Hypnotic Gaze' };
+
+export function specialsFor(p: PitchProfile | undefined): SpecialKind[] {
+  return (Object.keys(SPECIAL_SKILL) as SpecialKind[]).filter((k) => has(p, SPECIAL_SKILL[k]));
+}
+
+/** Loner (X+): the roll needed to use a team re-roll, or null. */
+export function lonerTarget(p: PitchProfile | undefined): number | null {
+  const s = p?.skills.find((x) => x === 'Loner' || x.startsWith('Loner ('));
+  if (!s) return null;
+  const m = /(\d)\+?/.exec(s);
+  return m ? Number(m[1]) : 4;
+}
 
 /** Skills the pitch applies by itself, and how. Shown on the pitch so coaches know what is counted. */
 export const SKILLS_APPLIED: { skill: string; how: string }[] = [
   { skill: 'Accurate / Cannoneer', how: '+1 to Quick and Short / Long and Long Bomb passes' },
-  { skill: 'Arm Bar', how: 'pointed out when a dodge or jump away from the player fails' },
-  { skill: 'Big Hand', how: 'pick-ups ignore marking and Pouring Rain' },
+  { skill: 'Animal Savagery / Unchannelled Fury', how: 'activation roll 4+ (+2 when you tick Block or Blitz); Animal Savagery lashes out at a team-mate on a fail' },
+  { skill: 'Arm Bar', how: 'pointed out when a dodge, jump or leap away from the player fails' },
+  { skill: 'Big Hand', how: 'pick-ups ignore every negative modifier' },
+  { skill: 'Bone Head / Really Stupid / Take Root', how: 'activation roll; a fail makes the player Distracted (Take Root: Rooted)' },
+  { skill: 'Brawler', how: 're-roll one Both Down on a block (not a Blitz)' },
   { skill: 'Break Tackle', how: '+1/+2/+3 to a dodge by Strength, when you tick it (once per turn)' },
+  { skill: 'Breathe Fire / Projectile Vomit / Stab', how: 'special actions, rolled for you' },
+  { skill: 'Chainsaw', how: 'Chainsaw Attack (kick-back on a 1), +3 on a foul when ticked, and +3 to armour whenever the chainsaw player goes down' },
   { skill: 'Claws', how: 'armour breaks on 8+ (ticked for the player they just blocked)' },
   { skill: 'Dauntless', how: 'rolled before a block against a stronger player' },
   { skill: 'Decay', how: '+1 to Casualty rolls against the player' },
   { skill: 'Defensive', how: 'stops Guard on the blockers it marks' },
   { skill: 'Dirty Player / Sneaky Git', how: '+1 on a foul / not sent off for an armour double that does not break' },
-  { skill: 'Disturbing Presence', how: '−1 to passes and catches within 3 squares' },
-  { skill: 'Diving Tackle / Shadowing', how: 'pointed out after a dodge that left the player\'s square' },
-  { skill: 'Dodge / Sure Feet / Sure Hands / Catch / Pass', how: 'pointed out as a re-roll after a fail' },
-  { skill: 'Extra Arms', how: '+1 to pick-ups and catches' },
+  { skill: 'Disturbing Presence', how: '−1 to passes, catches and interceptions within 3 squares' },
+  { skill: 'Diving Catch', how: '+1 to catch a pass in the target square' },
+  { skill: 'Diving Tackle / Shadowing', how: 'pointed out after a dodge, jump or leap that left the player\'s square (only one may be used)' },
+  { skill: 'Dodge / Sure Feet / Sure Hands / Catch / Pass', how: 'the re-roll button after a fail (Dodge and Sure Feet once per turn)' },
+  { skill: 'Extra Arms', how: '+1 to pick-ups, catches and interceptions' },
   { skill: 'Foul Appearance', how: 'the blocker rolls 2+ first' },
   { skill: 'Guard', how: 'assists while marked' },
   { skill: 'Horns', how: '+1 ST on a block when you tick Blitz' },
+  { skill: 'Hypnotic Gaze', how: '3+ makes an adjacent opponent Distracted' },
   { skill: 'Iron Hard Skin', how: 'no modifiers to Armour rolls (Mighty Blow can still go on injury)' },
+  { skill: 'Juggernaut', how: 'pointed out on a Blitz' },
+  { skill: 'Leap', how: 'a jump over any square, its negative modifiers 1 less (to −1 at best)' },
+  { skill: 'Loner', how: 'rolled when the player uses a team re-roll; a fail loses the re-roll' },
   { skill: 'Mighty Blow', how: '+1 to armour, or injury if armour broke anyway (ticked for the player they just blocked)' },
   { skill: 'Nerves of Steel', how: 'passes and catches ignore marking' },
-  { skill: 'Prehensile Tail', how: '−1 to dodges and jumps out of its tackle zone' },
-  { skill: 'Regeneration', how: '4+ after a Casualty sends the player to Reserves' },
+  { skill: 'Prehensile Tail', how: '−1 to dodges, jumps and leaps out of its tackle zone (only one counts)' },
+  { skill: 'Pro', how: '3+ to re-roll one die (once per turn); no other re-roll after' },
+  { skill: 'Regeneration', how: 'rolled before the Casualty roll: 4+ sends the player to Reserves' },
   { skill: 'Safe Pass', how: 'a fumble keeps the ball' },
-  { skill: 'Stunty', how: 'dodges ignore marking; the Stunty injury table' },
+  { skill: 'Stunty', how: 'dodges ignore marking; −1 to interceptions; the Stunty injury table' },
   { skill: 'Tackle', how: 'no Dodge re-roll when leaving its tackle zone' },
   { skill: 'Thick Skull', how: 'the injury table' },
   { skill: 'Titchy', how: '+1 to dodges; does not mark players dodging into its tackle zone' },
   { skill: 'Two Heads', how: '+1 to dodges' },
-  { skill: 'Very Long Legs', how: 'jumps: negative modifiers reduced by 1 (to −1 at best)' },
+  { skill: 'Veteran (Sevens)', how: 'one re-roll per game on a failed pick-up, catch, pass or own block' },
+  { skill: 'Very Long Legs', how: '+1 to jumps and leaps, +2 to interceptions' },
 ];

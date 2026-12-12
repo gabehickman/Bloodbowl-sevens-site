@@ -776,6 +776,7 @@ label.btn { cursor: pointer; }
 .piece.stunned .disc { transform: scaleY(0.62) rotate(180deg); opacity: 0.75; background-image: repeating-linear-gradient(45deg, rgba(0, 0, 0, 0.35) 0 3px, transparent 3px 7px); }
 .piece.stunned .disc { color: transparent; text-shadow: none; }
 .piece .st { position: absolute; right: 2%; top: 2%; font: 700 max(0.82rem, 0.55em)/1 var(--label); background: #14110e; color: var(--gold-light); border-radius: 3px; padding: 0.12em 0.25em; }
+.piece .cond { position: absolute; left: 2%; top: 2%; font: 700 max(0.82rem, 0.55em)/1 var(--label); background: #5b2a86; color: #fff; border-radius: 3px; padding: 0.12em 0.25em; }
 .piece.selected .disc { box-shadow: 0 0 0 3px var(--gold-light), 0 0 14px 4px rgba(241, 205, 107, 0.8); }
 .piece .carry { position: absolute; left: -6%; bottom: -6%; filter: drop-shadow(0 2px 2px #000); }
 .ball-token { position: absolute; padding: 0; margin: 0; border: 0; background: none; box-shadow: none; min-height: 0; display: grid; place-items: center; z-index: 3; cursor: pointer; filter: drop-shadow(0 3px 2px rgba(0, 0, 0, 0.7)); }
@@ -1209,6 +1210,11 @@ button.link.pname { padding-block: 0.2rem; }
 .bh-apo { display: inline-flex; align-items: center; gap: 0.25rem; margin-left: 0.35rem; }
 .bh-apo > span { color: #e7c1b8; }
 .bh-weather { font: 600 0.82rem/1.2 var(--label); color: #cfe0f0; margin: -0.15rem 0 0.3rem; }
+.bh-rules { font: 600 0.85rem/1.2 var(--label); margin: -0.1rem 0 0.3rem; color: #d9cfb8; }
+.board-mismatch { display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap; }
+.reroll-offer { display: grid; gap: 0.35rem; margin: 0.5rem 0; padding: 0.5rem 0.6rem; border: 1px solid var(--gold-light); border-radius: 4px; background: rgba(241, 205, 107, 0.08); font-size: 0.88rem; }
+.rolls-activation, .rolls-special { display: grid; gap: 0.35rem; }
+.rules-source { font-size: 0.92rem; }
 @media (max-width: 480px) { .bh-apo button { display: none; } }
 .rolls { display: grid; gap: 0.4rem; margin-top: 0.7rem; padding-top: 0.6rem; border-top: 1px dashed var(--line); }
 .rolls > label { font: 600 0.82rem/1.2 var(--label); color: var(--muted); }

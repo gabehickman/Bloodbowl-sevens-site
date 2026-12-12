@@ -7,7 +7,8 @@ import { Empty, PageHeader } from '../components/Ui.tsx';
 import { IconPitch } from '../art/Icons.tsx';
 
 interface TeamRow { id: number; name: string; coachId: number; coachName: string; status: string; rosterName: string; rulesetName: string }
-interface PracticeRow { id: number; updatedAt: string; home: { id: number; name: string }; away: { id: number; name: string } }
+interface PracticeRow { id: number; updatedAt: string; home: { id: number; name: string }; away: { id: number; name: string }; ruleset?: string }
+interface RulesetRow { id: number; name: string; playersOnPitch: number; archived?: boolean }
 
 /** Practice pitches: pick any two teams and play both sides, to learn the pitch or try a play. */
 export function PracticePage() {
@@ -15,6 +16,8 @@ export function PracticePage() {
   const nav = useNavigate();
   const teams = useApi<TeamRow[]>('/teams');
   const list = useApi<PracticeRow[]>('/practice');
+  const rulesets = useApi<RulesetRow[]>('/rulesets');
+  const [rulesetId, setRulesetId] = useState('');
   const [home, setHome] = useState('');
   const [away, setAway] = useState('');
   const [err, setErr] = useState('');
@@ -25,7 +28,7 @@ export function PracticePage() {
   const create = async () => {
     setErr('');
     try {
-      const r = await api.post<{ id: number }>('/practice', { homeTeamId: Number(home), awayTeamId: Number(away) });
+      const r = await api.post<{ id: number }>('/practice', { homeTeamId: Number(home), awayTeamId: Number(away), rulesetId: rulesetId ? Number(rulesetId) : null });
       nav(`/practice/${r.id}`);
     } catch (e) { setErr((e as Error).message); }
   };
@@ -57,9 +60,16 @@ export function PracticePage() {
               {usable.map(option)}
             </select>
           </div>
+          <div className="field" style={{ flex: 1, minWidth: 200 }}>
+            <label htmlFor="pr-rules">Rules</label>
+            <select id="pr-rules" value={rulesetId} onChange={(e) => setRulesetId(e.target.value)}>
+              <option value="">The home team's ruleset</option>
+              {(rulesets.data ?? []).filter((r) => !r.archived).map((r) => <option key={r.id} value={r.id}>{r.name} ({r.playersOnPitch <= 7 ? 'Sevens' : `${r.playersOnPitch}-a-side`})</option>)}
+            </select>
+          </div>
           <button className="primary" disabled={!home || !away} onClick={create}>Set up the pitch</button>
         </div>
-        <p className="muted" style={{ marginBottom: 0 }}>The pitch size follows the home team's ruleset. The same team on both sides works too.</p>
+        <p className="muted" style={{ marginBottom: 0 }}>The pitch size, turns, kick-off table and injury tables follow the ruleset you pick (or the home team's). The same team on both sides works too.</p>
       </section>
       <section className="panel">
         <h2>Your practice pitches</h2>
@@ -68,7 +78,7 @@ export function PracticePage() {
             {list.data.map((p) => (
               <li key={p.id}>
                 <Link to={`/practice/${p.id}`}><b>{p.home.name}</b> v <b>{p.away.name}</b></Link>
-                <span className="muted"> · last used {fmtDate(p.updatedAt)}</span>
+                <span className="muted">{p.ruleset ? ` · ${p.ruleset}` : ''} · last used {fmtDate(p.updatedAt)}</span>
                 <button className="tiny ghost danger" onClick={() => remove(p.id)}>Delete</button>
               </li>
             ))}
