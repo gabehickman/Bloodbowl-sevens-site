@@ -198,7 +198,7 @@ export function creationCost(req: NewTeamRequest, rules: Ruleset = DEFAULT_RULES
   return { players, rerolls, staff, fans, total, remaining: rules.budget - total };
 }
 
-function newPlayer(team: Team, positionId: string, name: string | undefined, number: number | undefined, cost: number): Player {
+export function newPlayer(team: Team, positionId: string, name: string | undefined, number: number | undefined, cost: number): Player {
   team.seq += 1;
   const used = new Set(activePlayers(team).map((p) => p.number));
   let n = number && number > 0 && number < 100 && !used.has(number) ? number : 1;

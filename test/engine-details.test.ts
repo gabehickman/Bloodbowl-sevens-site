@@ -276,6 +276,22 @@ describe('post-game details', () => {
     expect(won).toBeGreaterThan(0);
   });
 
+  it('hires Journeymen who played after the game, keeping their SPP, if there is room and gold', () => {
+    const t = humans();
+    const r = applyMatch(t, humans(), base({ home: { players: {}, journeymen: 2, hireJourneymen: [{ spp: 3 }, { spp: 0 }], winningsOverride: 50_000, mistakesRoll: 6, mistakesLoss: 0 } }), HYBRID, 1);
+    const hired = r.home.players.slice(t.players.length);
+    expect(hired).toHaveLength(2);
+    expect(hired.map((p) => p.sppEarned)).toEqual([3, 0]);
+    expect(getRoster('human')!.positions.find((p) => p.id === hired[0].positionId)!.name).toMatch(/Lineman/);
+    expect(r.home.treasury).toBe(t.treasury + 50_000 - 2 * 50_000);
+    expect(r.homeLog.join(' ')).toMatch(/Hired a Journeyman as #\d+ .* keeping 3 SPP/);
+    // not more than played, and not without gold
+    expect(() => applyMatch(t, humans(), base({ home: { players: {}, journeymen: 1, hireJourneymen: [{ spp: 0 }, { spp: 0 }] } }), HYBRID, 1)).toThrow();
+    const poor = { ...humans(), treasury: 0 };
+    const q = applyMatch(poor, humans(), base({ home: { players: {}, journeymen: 1, hireJourneymen: [{ spp: 0 }], winningsOverride: 0, mistakesRoll: 6, mistakesLoss: 0 } }), HYBRID, 1);
+    expect(q.homeLog.join(' ')).toMatch(/Could not hire a Journeyman: the Treasury has only 0k/);
+  });
+
   it('uses a winnings override, counts other casualties and logs journeymen', () => {
     const r = applyMatch(humans(), humans(), base({ home: { players: {}, winningsOverride: 123_000, otherCas: 2, journeymen: 2, mistakesRoll: 6, mistakesLoss: 0 } }), HYBRID, 1);
     expect(r.home.treasury - humans().treasury).toBe(123_000);

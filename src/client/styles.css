@@ -1225,3 +1225,5 @@ button.link.pname { padding-block: 0.2rem; }
 .gr-kegs { font-size: 0.85rem; align-items: center; }
 .admin-apo { display: inline-flex; align-items: center; gap: 0.3rem; font-size: 0.88rem; }
 .admin-apo button { min-width: 1.65rem; min-height: 1.65rem; }
+.mvp-nominate, .journeymen-hire { margin-top: 0.7rem; padding-top: 0.6rem; border-top: 1px dashed var(--line); display: grid; gap: 0.35rem; }
+.mvp-nominate .btn-row { gap: 0.3rem; }

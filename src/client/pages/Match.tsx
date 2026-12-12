@@ -392,12 +392,26 @@ function SideForm({ team, side, setSide, rules, options, title, mvpMax }: {
     setSide({ ...side, players: players2 });
   };
   const playing = players.filter((p) => line(p.id).played !== false && !p.missNextGame);
+  // BB2025: nominate six players who played, number them 1-6 and roll a D6
+  const [nominees, setNominees] = useState<string[]>([]);
+  const [mvpRoll, setMvpRoll] = useState<string>('');
+  const nominate = (pid: string) => setNominees((n) => (n.includes(pid) ? n.filter((x) => x !== pid) : n.length < 6 ? [...n, pid] : n));
   const randomMvp = () => {
-    const open = playing.filter((p) => !line(p.id).mvp);
+    const open = (nominees.length ? playing.filter((p) => nominees.includes(p.id)) : playing).filter((p) => !line(p.id).mvp);
     if (!open.length || !mvpMax) return;
+    if (nominees.length === 6) {
+      const d = 1 + Math.floor(Math.random() * 6);
+      const pick = playing.find((p) => p.id === nominees[d - 1]);
+      setMvpRoll(`Rolled ${d}: #${pick?.number} ${pick?.name}`);
+      if (pick && !line(pick.id).mvp) set(pick.id, { mvp: true });
+      return;
+    }
     const pick = open[Math.floor(Math.random() * open.length)];
+    setMvpRoll(`Picked at random: #${pick.number} ${pick.name}`);
     set(pick.id, { mvp: true });
   };
+  const hires = side.hireJourneymen ?? [];
+  const setHires = (h: { spp: number }[]) => setSide({ ...side, hireJourneymen: h.length ? h : undefined });
   const awards = teamAwards(team.rosterId, rules.sppAwards);
   const sppMode = rules.progression === 'spp';
   const num = (pid: string, k: 'td' | 'cas' | 'cmp' | 'int' | 'ttm' | 'kills') => (
@@ -412,7 +426,7 @@ function SideForm({ team, side, setSide, rules, options, title, mvpMax }: {
           <thead>
             <tr>
               <th className="c" title="Played">✓</th><th>Player</th><th className="c">TD</th><th className="c">CAS</th><th className="c" title="Casualties that were kills">Kill</th>
-              <th className="c">CMP</th><th className="c">INT</th><th className="c" title="Successful Throw Team-mate">TTM</th><th className="c">MVP</th><th>Injury</th>{sppMode && <th className="c">SPP</th>}
+              <th className="c">CMP</th><th className="c">INT</th><th className="c" title="Throw Team-mate: 1 SPP to the thrower of a Superb Throw that lands on its feet, and 1 SPP to any thrown player who lands safely. Enter it for each.">TTM</th><th className="c">MVP</th><th>Injury</th>{sppMode && <th className="c">SPP</th>}
             </tr>
           </thead>
           <tbody>
@@ -451,12 +465,41 @@ function SideForm({ team, side, setSide, rules, options, title, mvpMax }: {
         </table>
       </div>
       <div className="row" style={{ marginTop: '0.6rem' }}>
-        <button className="small" onClick={randomMvp} disabled={!mvpMax}><IconDice size={14} /> Random MVP{mvpMax > 1 ? ` (up to ${mvpMax})` : ''}</button>
+        <button className="small" onClick={randomMvp} disabled={!mvpMax}><IconDice size={14} /> {nominees.length === 6 ? 'Roll D6 for the MVP' : `Random MVP${mvpMax > 1 ? ` (up to ${mvpMax})` : ''}`}</button>
+        {mvpRoll && <span className="badge gold">{mvpRoll}</span>}
         {awards !== rules.sppAwards && sppMode && <small className="muted">Brawlin' Brutes: {awards.td} SPP a touchdown, {awards.cas} a casualty.</small>}
         <label className="row" style={{ margin: 0 }}>Other casualties caused (crowd, fouls…) <input className="num" type="number" min={0} value={side.otherCas ?? 0} onChange={(e) => setSide({ ...side, otherCas: Math.max(0, +e.target.value) })} /></label>
-        <label className="row" style={{ margin: 0 }}>Journeymen used <input className="num" type="number" min={0} max={7} value={side.journeymen ?? 0} onChange={(e) => setSide({ ...side, journeymen: Math.max(0, +e.target.value) })} /></label>
+        <label className="row" style={{ margin: 0 }}>Journeymen used <input className="num" type="number" min={0} max={rules.playersOnPitch} value={side.journeymen ?? 0}
+          onChange={(e) => { const n = Math.max(0, Math.trunc(+e.target.value || 0)); setSide({ ...side, journeymen: n, hireJourneymen: hires.slice(0, n).length ? hires.slice(0, n) : undefined }); }} /></label>
       </div>
-      {playing.length < 7 && <p className="muted" style={{ fontSize: '0.85rem' }}>Fewer than 7 players available: fill up with Journeymen (Lineman with Loner (5+)). Hire them permanently afterwards from the team page if you like.</p>}
+      {mvpMax > 0 && playing.length > 6 && (
+        <div className="mvp-nominate">
+          <small className="muted">MVP the BB2025 way: nominate six players who played (they are numbered 1–6 in the order you pick them), then roll a D6.</small>
+          <div className="btn-row">
+            {playing.map((p) => {
+              const i = nominees.indexOf(p.id);
+              return <button key={p.id} type="button" className={`tiny${i >= 0 ? ' primary' : ' ghost'}`} aria-pressed={i >= 0} onClick={() => nominate(p.id)}>{i >= 0 ? `${i + 1}: ` : ''}#{p.number}</button>;
+            })}
+          </div>
+        </div>
+      )}
+      {(side.journeymen ?? 0) > 0 && (
+        <div className="journeymen-hire">
+          <b>Hire Journeymen after the game</b> <small className="muted">They join for their hiring fee from the Treasury{sppMode ? ' and keep the SPP they earned' : ''}; any not hired leave the team.</small>
+          {Array.from({ length: side.journeymen ?? 0 }, (_, i) => (
+            <div key={i} className="row" style={{ marginTop: '0.3rem' }}>
+              <label className="check" style={{ margin: 0 }}>
+                <input type="checkbox" checked={i < hires.length} onChange={(e) => setHires(e.target.checked ? [...hires, { spp: 0 }] : hires.slice(0, i).concat(hires.slice(i + 1)))} disabled={i > hires.length} /> Journeyman {i + 1}
+              </label>
+              {sppMode && i < hires.length && (
+                <label className="row" style={{ margin: 0 }}>SPP earned <input className="num" type="number" min={0} max={60} value={hires[i].spp}
+                  onChange={(e) => setHires(hires.map((h, j) => (j === i ? { spp: Math.max(0, Math.min(60, Math.trunc(+e.target.value || 0))) } : h)))} /></label>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+      {playing.length < rules.playersOnPitch && <p className="muted" style={{ fontSize: '0.85rem' }}>Fewer than {rules.playersOnPitch} players available: fill up with Journeymen (Linemen with Loner ({rules.playersOnPitch === 7 ? '5' : '4'}+)). You can hire them permanently below.</p>}
     </section>
   );
 }

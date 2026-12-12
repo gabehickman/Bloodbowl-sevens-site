@@ -1,7 +1,8 @@
 /** Match report validation and the post-game sequence. */
 import { LASTING_INJURIES, POSTGAME, expensiveMistake } from './config.ts';
 import { DEFAULT_RULESET, type Ruleset, type SppAwards } from './ruleset.ts';
-import { activePlayers, playerProfile, positionFor, RuleError } from './engine.ts';
+import { activePlayers, newPlayer, playerProfile, positionFor, RuleError } from './engine.ts';
+import { journeymanPosition } from './gamenight.ts';
 import { getRoster } from './rules.ts';
 import type { Player, StatKey, Team } from './types.ts';
 
@@ -61,6 +62,8 @@ export interface SideReport {
   quitRolls?: Record<string, number>;
   /** Journeymen used this game (not tracked on the roster). */
   journeymen?: number;
+  /** Journeymen who played and are hired permanently after the game, with the SPP each earned in it. */
+  hireJourneymen?: { spp: number }[];
   /** Gold taken from the Treasury for inducements before the game (petty cash is not included). */
   inducementSpend?: number;
 }
@@ -171,6 +174,11 @@ function validateSide(team: Team, side: SideReport, label: string, rules: Rulese
   }
   if (side.mistakesLoss != null && (!Number.isFinite(side.mistakesLoss) || side.mistakesLoss < 0)) errors.push(`${label}: invalid Expensive Mistakes amount.`);
   if (side.otherCas != null && (!Number.isInteger(side.otherCas) || side.otherCas < 0)) errors.push(`${label}: invalid other casualties.`);
+  if (side.hireJourneymen != null) {
+    const h = side.hireJourneymen;
+    if (!Array.isArray(h) || h.some((j) => !j || !Number.isInteger(j.spp) || j.spp < 0 || j.spp > 60)) errors.push(`${label}: invalid Journeymen to hire.`);
+    else if (h.length > nn(side.journeymen)) errors.push(`${label}: only Journeymen who played can be hired (${nn(side.journeymen)} played).`);
+  }
   if (side.inducementSpend != null) {
     const v = side.inducementSpend;
     if (!Number.isInteger(v) || v < 0) errors.push(`${label}: invalid Treasury spent on inducements.`);
@@ -292,6 +300,22 @@ function applySide(
       if (roll <= POSTGAME.concessionQuitOn) { p.status = 'retired'; log.push(`#${p.number} ${p.name} quit the team in disgust (rolled ${roll}).`); }
       else log.push(`#${p.number} ${p.name} stays despite the concession (rolled ${roll}).`);
     }
+  }
+
+  // 4. Hiring: Journeymen who played may join for their hiring fee, keeping the SPP they earned.
+  const jpos = side.hireJourneymen?.length ? journeymanPosition(team.rosterId) : null;
+  for (const j of jpos ? side.hireJourneymen! : []) {
+    const sameType = activePlayers(team).filter((p) => p.positionId === jpos!.id).length;
+    const why = activePlayers(team).length >= rules.maxPlayers ? `the roster is full (${rules.maxPlayers})`
+      : sameType >= jpos!.max ? `the team already has ${jpos!.max} ${jpos!.name}s`
+      : team.treasury < jpos!.cost ? `the Treasury has only ${k(team.treasury)} (${k(jpos!.cost)} needed)` : null;
+    if (why) { log.push(`Could not hire a Journeyman: ${why}.`); continue; }
+    team.treasury -= jpos!.cost;
+    const p = newPlayer(team, jpos!.id, undefined, undefined, jpos!.cost);
+    p.career.games = 1;
+    if (rules.progression === 'spp' && !conceded) p.sppEarned = j.spp;
+    team.players.push(p);
+    log.push(`Hired a Journeyman as #${p.number} ${p.name} (${jpos!.name}) for ${k(jpos!.cost)}${p.sppEarned ? `, keeping ${p.sppEarned} SPP` : ''}.`);
   }
 
   // 5. Expensive Mistakes: judged on the treasury at this step (after winnings).
