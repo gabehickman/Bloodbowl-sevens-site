@@ -72,6 +72,8 @@ export interface RulesetData {
   dedicatedFansChange: boolean;
   /** Winnings are multiplied by this (10k in the core rules). */
   winningsPerUnit: number;
+  /** Friendlies run the full post-game sequence. Off: as BB2025 League Play, friendlies leave the teams unchanged. */
+  friendliesCount: boolean;
 }
 
 export interface Ruleset extends RulesetData { id: number }
@@ -127,6 +129,7 @@ export const PRESETS: Record<PresetId, RulesetData> = {
     expensiveMistakes: true,
     dedicatedFansChange: true,
     winningsPerUnit: 10_000,
+    friendliesCount: true,
   },
   'sevens-spp': {
     name: 'Sevens + BB2025 progression',
@@ -143,6 +146,7 @@ export const PRESETS: Record<PresetId, RulesetData> = {
     expensiveMistakes: true,
     dedicatedFansChange: true,
     winningsPerUnit: 10_000,
+    friendliesCount: true,
   },
   'classic-bb2025': {
     name: 'Classic BB2025 (11s)',
@@ -185,6 +189,7 @@ export const PRESETS: Record<PresetId, RulesetData> = {
     expensiveMistakes: true,
     dedicatedFansChange: true,
     winningsPerUnit: 10_000,
+    friendliesCount: true,
   },
 };
 
@@ -260,6 +265,7 @@ export function sanitizeRuleset(input: Partial<RulesetData> | undefined, fallbac
     expensiveMistakes: bool(src.expensiveMistakes, base.expensiveMistakes),
     dedicatedFansChange: bool(src.dedicatedFansChange, base.dedicatedFansChange),
     winningsPerUnit: int(src.winningsPerUnit, 0, 1_000_000, base.winningsPerUnit),
+    friendliesCount: bool(src.friendliesCount, base.friendliesCount ?? true),
   };
   if (data.minPlayers > data.maxPlayers) errors.push('Minimum players cannot be above the maximum.');
   if (data.dedicatedFansStart < 1) errors.push('Dedicated Fans must start at 1 or more.');

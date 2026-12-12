@@ -277,7 +277,7 @@ export function TeamPage() {
       {modal?.kind === 'advance' && <AdvanceModal team={team} rules={rules} player={playerById(modal.playerId)} onClose={() => setModal(null)} act={act} />}
       {modal?.kind === 'edit' && <EditPlayerModal team={team} player={playerById(modal.playerId)} onClose={() => setModal(null)} act={act} canRelease={rules.allowFiring} rulesName={rules.name} coreInjuries={rules.injuries === 'core'} />}
       {modal?.kind === 'player' && <PlayerCard team={team} rules={rules} player={playerById(modal.playerId)} image={summary.image} onClose={() => setModal(null)} />}
-      {modal?.kind === 'friendly' && <FriendlyModal teamId={Number(id)} rulesetId={summary.rulesetId} onClose={() => setModal(null)} />}
+      {modal?.kind === 'friendly' && <FriendlyModal teamId={Number(id)} rulesetId={summary.rulesetId} counts={rules.friendliesCount} onClose={() => setModal(null)} />}
       {modal?.kind === 'adjust' && <AdjustModal team={team} rules={rules} onClose={() => setModal(null)} act={act} />}
       {modal?.kind === 'identity' && <IdentityModal team={team} teamId={Number(id)} image={summary.image} onImage={reload} onClose={() => setModal(null)} act={act} />}
       {modal?.kind === 'redraft' && <RedraftModal team={team} rules={rules} onClose={() => setModal(null)} act={act} />}
@@ -635,7 +635,7 @@ function PlayerCard({ team, rules, player, image, onClose }: { team: Team; rules
   );
 }
 
-function FriendlyModal({ teamId, rulesetId, onClose }: { teamId: number; rulesetId: number | null; onClose: () => void }) {
+function FriendlyModal({ teamId, rulesetId, counts, onClose }: { teamId: number; rulesetId: number | null; counts: boolean; onClose: () => void }) {
   const nav = useNavigate();
   const { data } = useApi<TeamSummary[]>('/teams');
   const [opp, setOpp] = useState('');
@@ -643,7 +643,9 @@ function FriendlyModal({ teamId, rulesetId, onClose }: { teamId: number; ruleset
   const options = (data ?? []).filter((t) => t.id !== teamId && t.status === 'active' && t.rulesetId === rulesetId);
   return (
     <Modal title="Arrange a friendly" onClose={onClose}>
-      <p className="muted">Friendlies don't count for any competition table, but the post-game sequence (SPP, injuries, winnings) still applies. Only teams built under the same ruleset can play each other.</p>
+      <p className="muted">{counts
+        ? "Friendlies don't count for any competition table, but the post-game sequence (SPP, injuries, winnings) still applies."
+        : 'Under this ruleset friendlies follow BB2025: no SPP, winnings or lasting injuries, so neither team changes.'} Only teams built under the same ruleset can play each other.</p>
       {data && options.length === 0 ? <div className="alert warn">No other active teams use this ruleset yet.</div> : (
         <select value={opp} onChange={(e) => setOpp(e.target.value)}>
           <option value="">— opponent —</option>

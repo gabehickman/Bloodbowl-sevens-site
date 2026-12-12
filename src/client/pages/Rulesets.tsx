@@ -309,6 +309,7 @@ export function RulesetPage() {
           ['Injuries', INJURY_LABEL[r.injuries]],
           ['Winnings unit', gp(r.winningsPerUnit)],
           ['Expensive Mistakes', r.expensiveMistakes ? 'on' : 'off'],
+          ['Friendlies', r.friendliesCount ? 'full post-game (SPP, winnings, injuries)' : 'no effect on the teams (BB2025)'],
           ['Releasing players & staff', r.allowFiring ? 'allowed' : 'not allowed'],
           ['Re-draft budget', `${gp(r.redraftBase)} + treasury${r.redraftPerGame ? ` + ${gp(r.redraftPerGame)}/game` : ''}${r.redraftPerWin ? ` + ${gp(r.redraftPerWin)}/win` : ''}${r.redraftPerDraw ? ` + ${gp(r.redraftPerDraw)}/draw` : ''}${r.redraftCap != null ? `, max ${gp(r.redraftCap)}` : ''}`],
           ['Agent\'s fee', `${gp(r.agentFee)} per season played, to keep a player at a re-draft`],
@@ -329,6 +330,7 @@ export function RulesetPage() {
           <Field label="Re-draft bonus per draw (k)"><Money value={draft.redraftPerDraw} onChange={(v) => set('redraftPerDraw', v)} /></Field>
           <Field label="Agent's fee per season (k)" hint="to keep a player at a re-draft"><Money value={draft.agentFee} onChange={(v) => set('agentFee', v)} /></Field>
           <Toggle label="Expensive Mistakes" value={draft.expensiveMistakes} onChange={(v) => set('expensiveMistakes', v)} />
+          <Toggle label="Friendlies count (SPP, winnings, injuries). Off: no effect, as in BB2025" value={draft.friendliesCount} onChange={(v) => set('friendliesCount', v)} />
           <Toggle label="Allow releasing players & staff" value={draft.allowFiring} onChange={(v) => set('allowFiring', v)} />
         </Section>
       </div>

@@ -456,3 +456,20 @@ describe('Getting Even and Temporary Retirement (BB2025 league play)', () => {
     expect(sore.players[0].tempRetired).toBe(false);
   });
 });
+
+describe('friendlies', () => {
+  it('leave both teams unchanged when the ruleset follows BB2025, and run the post-game otherwise', () => {
+    const t = humans();
+    const victim = t.players[0];
+    const report: MatchReport = { fanAttendance: 6, home: { players: { [victim.id]: { played: true, td: 2, injury: 'dead' } } }, away: { players: {} } };
+    const off = applyMatch(t, humans(), report, { ...HYBRID, friendliesCount: false }, 1, Math.random, 1, { friendly: true });
+    expect(off.home).toEqual(t);
+    expect(off.score).toEqual([2, 0]);
+    expect(off.homeLog).toEqual(['Friendly: no SPP, winnings or lasting injuries; the team is unchanged.']);
+    const on = applyMatch(t, humans(), report, HYBRID, 1, Math.random, 1, { friendly: true });
+    expect(on.home.players[0].status).toBe('dead');
+    // competition games are never affected by the option
+    const comp = applyMatch(t, humans(), report, { ...HYBRID, friendliesCount: false }, 1);
+    expect(comp.home.players[0].status).toBe('dead');
+  });
+});

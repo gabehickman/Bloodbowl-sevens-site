@@ -391,6 +391,7 @@ export function applyMatch(
   homeIn: Team, awayIn: Team, report: MatchReport, rules: Ruleset = DEFAULT_RULESET, matchId = 0, rng: () => number = Math.random,
   /** Multiplies computed winnings, e.g. 2 for play-off games (winnings typed in by hand are kept as they are). */
   winningsFactor = 1,
+  opts: { friendly?: boolean } = {},
 ): MatchApplication {
   const errors = validateReport(homeIn, awayIn, report, rules);
   if (errors.length) throw new RuleError('Invalid match report.', errors);
@@ -400,6 +401,12 @@ export function applyMatch(
   const cas: [number, number] = [sideCas(report.home), sideCas(report.away)];
   let winner: 'home' | 'away' | null = score[0] > score[1] ? 'home' : score[1] > score[0] ? 'away' : null;
   if (report.conceded) winner = report.conceded === 'home' ? 'away' : 'home';
+  // BB2025 League Play: a friendly awards no SPP or winnings, every Casualty counts as Badly Hurt and
+  // players due to miss a game still miss the next one, so the teams are left exactly as they were.
+  if (opts.friendly && rules.friendliesCount === false) {
+    const note = 'Friendly: no SPP, winnings or lasting injuries; the team is unchanged.';
+    return { home, away, score, cas, winner, homeLog: [note], awayLog: [note] };
+  }
   const res = (s: 'home' | 'away') => (winner === null ? 'D' : winner === s ? 'W' : 'L') as 'W' | 'D' | 'L';
   const won = (s: 'home' | 'away') => computeWinnings(report, s, rules) * (report[s].winningsOverride != null ? 1 : winningsFactor);
   const homeLog = applySide(home, report.home, res('home'), won('home'), rules, matchId, penalised(report, 'home'), rng);

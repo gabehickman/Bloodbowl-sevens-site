@@ -1390,7 +1390,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     const comp = m.competition_id ? getComp(m.competition_id) : null;
     const compCfg = comp ? compSettings(comp.settings) : null;
     const playoff = !!compCfg && m.stage != null && !!compCfg.stages[m.stage]?.playoff;
-    const result = applyMatch(parseTeam(homeRow), parseTeam(awayRow), report, matchRules(m), m.id, Math.random, playoff ? compCfg!.playoffWinnings : 1);
+    const result = applyMatch(parseTeam(homeRow), parseTeam(awayRow), report, matchRules(m), m.id, Math.random, playoff ? compCfg!.playoffWinnings : 1, { friendly: !m.competition_id });
     delete result.home.rulesetId;
     delete result.away.rulesetId;
     const after = { home: JSON.stringify(result.home), away: JSON.stringify(result.away) };
