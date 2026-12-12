@@ -82,8 +82,9 @@ This runs four steps and prints a summary:
    **Coverage floor:** this step also measures how much of the rules engine and server code the tests run, and fails if that drops below the floor in `vitest.config.ts` (about 98% of statements and 94% of branches are reached today). A new feature without tests makes the run fail. Run just this part with `npm run test:coverage`.
 3. **Production build** of the site.
 4. **Browser click-through**: opens every screen at desktop and phone sizes and presses every button: a whole league and two coaches playing on the virtual pitch, every pitch control (dugouts, ball, dice, re-rolls, undo, turn and half controls), the commissioner page (PIN resets, roles, team transfers, backup), the ruleset editor, editing, withdrawing from, finishing and deleting competitions, rejecting and reverting results, level-ups by choice and by characteristic roll, releasing and returning players, the Sevens Secondary route, re-drafting and retiring. It also checks that refusals (a wrong PIN, for example) appear on screen and that someone whose session ends is sent back to the login screen. It flags any text or panel that spills off the screen. Screenshots go to `e2e-shots/`. This step needs Playwright with Chromium (`npm i -D playwright && npx playwright install chromium`); without it, it is skipped. Add `-- --no-browser` to skip it on purpose.
+5. **Virtual pitch UI/UX** (`scripts/pitch-ux.cjs`): two coaches and a spectator use every feature of the pitch, with the mouse, the keyboard shortcuts and touch, on a laptop (1366×768), a big screen (1920×1080), a tablet, a phone (Pixel 7) and a small phone (360 px wide): line-up, hover cards, selecting and moving (clicks, arrow keys, numpad diagonals, two quick presses, a taken square), statuses, moved markers, the ball (give, drop, bounce, scatter, deviate, throw-in, off the pitch), touchdowns and SPP, every dice button and key, re-rolls, the right-click and long-press menus, dugout boxes, the range ruler, tackle zones, the turn clock, chat (typing never triggers a shortcut), end turn and undo seen by the other coach, pushing an opponent, reserve circles, formation reset, turn and half controls, the practice pitch and the eleven-a-side pitch. On every screen it checks that nothing spills sideways, the pitch fits the window, buttons are big enough to hit (24 px with a mouse, 32 px by touch), text is big enough and has enough contrast against its background, and keyboard focus is visible. Screenshots go to `pitch-shots/`. Run it on its own against a running server with `BASE=http://localhost:3000 node scripts/pitch-ux.cjs` (use an empty database: it registers its own coaches).
 
-It never touches your league database: the browser step runs its own server on port 3999 (`TEST_PORT` to change) with a temporary database.
+It never touches your league database: each browser step runs its own server on port 3999 (`TEST_PORT` to change) with a temporary database.
 
 ### Environment variables
 
@@ -226,7 +227,7 @@ When you can't meet, open any fixture or friendly and press **Play online**. Bot
 
 - **Set-up**: each team starts with one circle per player on the pitch (7 for Sevens, 11 for classic) in a kick-off formation. Use **Your line-up** to assign a roster player to each circle, or **Fill in roster order**. Once assigned, both coaches can hover a circle to see the player's name, position, skills and injuries, with the stats in a small MA / ST / AG / PA / AV table (improved stats in green, injured ones in red).
 - **Moving**: click one of your circles, then an empty square. On your own turn you can also push, knock down and injure your opponent's players. Click the ball, then a square or a player, to place or hand it off. Selected circles can be set Standing, Prone or Stunned, moved to the Reserves, KO'd or Casualties box, or removed.
-- **Right-click a player** (or select them, on a phone) for a menu: Star Player Points, *Mark as moved*, status, dugout boxes, the ball, and *Measure a pass from here*.
+- **Right-click a player** (or hold your finger on them, on a phone) for a menu: Star Player Points, *Mark as moved*, status, dugout boxes, the ball, and *Measure a pass from here*.
 - **Star Player Points**: credit a touchdown (it also scores), casualty, kill, completion, interception or landed team-mate throw to the player who earned it. They are listed beside the pitch, can be removed again, and **fill in the match report**: score and SPP are already entered when you open the fixture. The other coach still confirms the report, and the confirm screen lists anything in the report that differs from the pitch.
 - **Moved this turn**: a moved player is drawn in a lighter shade and locked in place until the turn changes (unlock it by hand for a chain push).
 - **Turn clock**: shown under the score, it restarts whenever the turn changes. Choose the time per turn (default 4 minutes, or no limit to just count up). It is a reminder only unless you tick *Running out ends the turn*.
@@ -239,6 +240,35 @@ When you can't meet, open any fixture or friendly and press **Play online**. Bot
 - If you coach both teams (or are the commissioner), chips let you choose which side you act as, or follow the active turn.
 - **Practice pitch** (button on the home page): pick any two teams and play both sides yourself, to learn the tools or try a play. Nothing on a practice pitch reaches a report or a team.
 - The pitch is read-only once the match result is confirmed. Enter the result as usual from the match page.
+
+### Keyboard shortcuts
+
+Press **?** on the pitch to see them. They work whenever you are not typing in a box; player keys act on the selected player.
+
+| Keys | What they do |
+|---|---|
+| N / Shift+N | Select your next / previous player on the pitch |
+| Arrow keys, Numpad 1–9 | Move the selected player one square (the numpad does diagonals). A taken square or the edge of the pitch gets a message saying what to do instead |
+| U / P / S | Stand up / knock down (Prone) / Stunned |
+| K / C | Send to the KO'd box / the Casualties box |
+| M | Mark as moved this turn (again to unlock) |
+| G | Give the ball to the selected player |
+| T | Touchdown for the selected player (SPP and the score) |
+| 1 / 2 / 3 | Roll 1, 2 or 3 block dice |
+| D / Shift+D | Roll a D6 / 2D6 |
+| B | Bounce the loose ball |
+| R | Use one of your team re-rolls |
+| E | End your turn |
+| Ctrl+Z (Cmd+Z) | Undo your last change |
+| Z | Show or hide tackle zones |
+| L | Range ruler, from the selected player |
+| Esc | Deselect, cancel the ruler, close menus |
+
+The keys are also shown on the buttons they stand for. On a big screen the dice and side panels stay in view while you scroll.
+
+### On a phone
+
+The pitch turns on its side to use the full width. Tap a player to select them: a bar at the bottom shows their stats and buttons for Stand up, Prone, Stunned, KO'd, Casualty and the ball. Tap an empty square to move them, and hold a player for the full menu. A dock along the bottom opens the dice (the last roll is shown on the dock), your team or the selected player, Star Player Points and the log, and has **End turn** when it is your turn.
 
 Colours: each team plays in its primary colour. If the two primaries are too close, the away team switches to its secondary colour.
 
@@ -262,7 +292,7 @@ src/server/     Express API, SQLite, PIN auth
 src/client/     React UI
   art/          original SVG art: team crests, icons, stadium hero, textures (open /art for the gallery)
 test/           Vitest suites (engine, virtual pitch, API, season-long acceptance test, edge cases; helpers.ts runs a throwaway server)
-scripts/        test-all.mjs (npm run test:full), e2e.cjs (browser click-through), demo.ts (npm run demo)
+scripts/        test-all.mjs (npm run test:full), e2e.cjs (browser click-through), pitch-ux.cjs (virtual pitch UI/UX), demo.ts (npm run demo)
 ```
 
 The server always re-validates using the shared engine, so the client cannot submit an illegal roster or report.

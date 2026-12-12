@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // Full test run: type check, rules/API tests (including the season-long acceptance test) with a
-// coverage floor, production build, and a browser click-through of every screen and button on a
-// throwaway database.
+// coverage floor, production build, a browser click-through of every screen and button, and the
+// virtual pitch UI/UX suite (scripts/pitch-ux.cjs), each on a throwaway database.
 //
 //   npm run test:full                  everything
-//   npm run test:full -- --no-browser  skip the browser click-through
+//   npm run test:full -- --no-browser  skip the two browser steps
 //
 // Works on Windows, macOS and Linux, and inside the Docker dev container:
 //   docker compose exec dev npm run test:full
@@ -64,16 +64,16 @@ for (const [label, file, argv] of steps) {
   record(label, r.code === 0 && (coverage || label !== testLabel) ? 'PASS' : 'FAIL', r.secs, note);
 }
 
-// 4: browser click-through against a fresh server
-const label = 'Browser click-through (every screen, desktop and phone)';
+// 4–5: in the browser, each against a fresh server and a throwaway database
 let playwright = true;
 try { require.resolve('playwright', { paths: [root] }); } catch { try { require.resolve('playwright'); } catch { playwright = false; } }
-if (args.has('--no-browser')) record(label, 'SKIP', 0, 'skipped with --no-browser');
-else if (!playwright) record(label, 'SKIP', 0, 'Playwright is not installed here');
-else if (results.some((r) => r.status === 'FAIL' && r.step === 'Production build')) record(label, 'SKIP', 0, 'the build failed');
-else {
+
+async function browserStep(label, script, shotsDir, summarize) {
+  if (args.has('--no-browser')) return record(label, 'SKIP', 0, 'skipped with --no-browser');
+  if (!playwright) return record(label, 'SKIP', 0, 'Playwright is not installed here');
+  if (results.some((r) => r.status === 'FAIL' && r.step === 'Production build')) return record(label, 'SKIP', 0, 'the build failed');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bb7-e2e-'));
-  const shots = path.join(root, 'e2e-shots') + path.sep;
+  const shots = path.join(root, shotsDir) + path.sep;
   fs.rmSync(shots, { recursive: true, force: true });
   const server = spawn(process.execPath, ['--import', 'tsx', 'src/server/index.ts'], {
     cwd: root, stdio: ['ignore', 'pipe', 'pipe'],
@@ -90,20 +90,21 @@ else {
   if (!up) {
     record(label, 'FAIL', 0, `the test server did not start on port ${port} (set TEST_PORT to use another):\n${serverLog}`);
   } else {
-    const r = await run(label, path.join(root, 'scripts/e2e.cjs'), [], { env: { BASE: `http://localhost:${port}`, SHOTS: shots }, capture: true });
+    const r = await run(label, path.join(root, script), [], { env: { BASE: `http://localhost:${port}`, SHOTS: shots }, capture: true });
     let note = `screenshots in ${path.relative(root, shots)}`;
-    const json = r.out.slice(r.out.indexOf('{'));
-    try {
-      const rep = JSON.parse(json);
-      note = `${rep.visited.length} screens, ${rep.errors.length} problems, ${rep.overflow.length} layout overflows, ${rep.refusalsSeen ?? 0} refusals shown on screen; ${note}`;
-      for (const e of rep.errors.slice(0, 10)) note += `\n        - ${e}`;
-    } catch { /* the script failed before printing its report */ }
+    try { note = `${summarize(JSON.parse(r.out.slice(r.out.indexOf('{'))))}; ${note}`; } catch { /* the script failed before printing its report */ }
     record(label, r.code === 0 ? 'PASS' : 'FAIL', r.secs, note);
   }
   server.kill();
   await new Promise((r) => server.once('close', r));
   fs.rmSync(tmp, { recursive: true, force: true });
 }
+const list = (items) => items.slice(0, 10).map((e) => `\n        - ${typeof e === 'string' ? e : `${e.label}: ${e.found.join('; ')}`}`).join('');
+
+await browserStep('Browser click-through (every screen, desktop and phone)', 'scripts/e2e.cjs', 'e2e-shots', (rep) =>
+  `${rep.visited.length} screens, ${rep.errors.length} problems, ${rep.overflow.length} layout overflows, ${rep.refusalsSeen ?? 0} refusals shown on screen${list(rep.errors)}`);
+await browserStep('Virtual pitch UI/UX (mouse, keyboard shortcuts, touch; laptop, desktop, tablet, phones)', 'scripts/pitch-ux.cjs', 'pitch-shots', (rep) =>
+  `${rep.errors.length} problems, ${rep.ux.length} screens with readability or tap-size findings${list(rep.errors)}${list(rep.ux)}`);
 
 // summary
 console.log('\n══════════════════ Summary ══════════════════');

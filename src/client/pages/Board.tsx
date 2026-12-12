@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api } from '../api.ts';
-import { Loading } from '../util.tsx';
+import { Loading, Modal } from '../util.tsx';
 import { getRoster } from '../../shared/rules.ts';
 import { activePlayers, playerProfile } from '../../shared/engine.ts';
 import {
@@ -30,16 +30,61 @@ interface BoardResp {
 }
 type Sel = { kind: 'piece'; id: string } | { kind: 'ball' } | null;
 type Act = (a: BoardAction, as?: Side | null) => Promise<boolean>;
-type Menu = { pieceId: string; x: number; y: number } | null;
+/** touch: opened by holding a finger on the player, which is still on the screen */
+type Menu = { pieceId: string; x: number; y: number; touch?: boolean } | null;
 
 const BOXES: { box: DugoutBox; label: string }[] = [
   { box: 'reserves', label: 'Reserves' }, { box: 'ko', label: "KO'd" }, { box: 'cas', label: 'Casualties' },
 ];
-const DICE: { kind: DiceKind; count?: number; label: string }[] = [
-  { kind: 'd6', label: 'D6' }, { kind: 'd6', count: 2, label: '2 × D6' }, { kind: '2d6', label: '2D6 sum' }, { kind: 'd3', label: 'D3' },
-  { kind: 'd8', label: 'D8' }, { kind: 'd16', label: 'D16' }, { kind: 'scatter', label: 'Scatter' },
-  { kind: 'block', count: 1, label: '1 Block' }, { kind: 'block', count: 2, label: '2 Block' }, { kind: 'block', count: 3, label: '3 Block' },
+const DICE: { kind: DiceKind; count?: number; label: string; key?: string }[] = [
+  { kind: 'block', count: 1, label: '1 Block', key: '1' }, { kind: 'block', count: 2, label: '2 Block', key: '2' }, { kind: 'block', count: 3, label: '3 Block', key: '3' },
+  { kind: 'd6', label: 'D6', key: 'D' }, { kind: '2d6', label: '2D6 sum', key: '⇧D' }, { kind: 'd6', count: 2, label: '2 × D6' },
+  { kind: 'd3', label: 'D3' }, { kind: 'd8', label: 'D8' }, { kind: 'd16', label: 'D16' }, { kind: 'scatter', label: 'Scatter' },
 ];
+
+/** Screens too narrow for the side column: the panels move into a dock and a sheet at the bottom. */
+function useNarrow() {
+  const q = '(max-width: 760px)';
+  const [narrow, setNarrow] = useState(() => window.matchMedia(q).matches);
+  useEffect(() => {
+    const m = window.matchMedia(q);
+    const on = () => setNarrow(m.matches);
+    m.addEventListener('change', on);
+    return () => m.removeEventListener('change', on);
+  }, []);
+  return narrow;
+}
+
+/** Keyboard shortcuts, shown in the help overlay and in button tooltips. */
+export const SHORTCUTS: { keys: string; what: string; group: string }[] = [
+  { group: 'Players', keys: 'N / Shift+N', what: 'Select your next / previous player on the pitch' },
+  { group: 'Players', keys: '← ↑ → ↓', what: 'Move the selected player one square' },
+  { group: 'Players', keys: 'Numpad 1–9', what: 'Move the selected player in any of the eight directions' },
+  { group: 'Players', keys: 'U / P / S', what: 'Stand up / knock down (Prone) / Stunned' },
+  { group: 'Players', keys: 'K / C', what: "Send to the KO'd box / the Casualties box" },
+  { group: 'Players', keys: 'M', what: 'Mark as moved this turn (again to unlock)' },
+  { group: 'Players', keys: 'G', what: 'Give the ball to the selected player' },
+  { group: 'Players', keys: 'T', what: 'Touchdown for the selected player (Star Player Points and the score)' },
+  { group: 'Dice', keys: '1 / 2 / 3', what: 'Roll 1, 2 or 3 block dice' },
+  { group: 'Dice', keys: 'D / Shift+D', what: 'Roll a D6 / 2D6 (armour, injury)' },
+  { group: 'Dice', keys: 'B', what: 'Bounce the loose ball' },
+  { group: 'Dice', keys: 'R', what: 'Use one of your team re-rolls' },
+  { group: 'Turn', keys: 'E', what: 'End your turn' },
+  { group: 'Turn', keys: 'Ctrl+Z', what: 'Undo your last move' },
+  { group: 'Tools', keys: 'Z', what: 'Show or hide tackle zones' },
+  { group: 'Tools', keys: 'L', what: 'Range ruler (from the selected player)' },
+  { group: 'Tools', keys: 'Esc', what: 'Deselect, cancel the ruler, close menus' },
+  { group: 'Tools', keys: '?', what: 'Show these shortcuts' },
+];
+const kbd = (keys: string) => <kbd className="kbd">{keys}</kbd>;
+
+// arrow keys and the numeric keypad move a player in the direction they point on screen
+const SCREEN_STEP: Record<string, [number, number]> = {
+  ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0],
+  Numpad8: [0, -1], Numpad2: [0, 1], Numpad4: [-1, 0], Numpad6: [1, 0],
+  Numpad7: [-1, -1], Numpad9: [1, -1], Numpad1: [-1, 1], Numpad3: [1, 1],
+};
+type Sheet = 'dice' | 'team' | 'log' | 'spp' | null;
 
 export function BoardPage({ practice = false }: { practice?: boolean }) {
   const { id } = useParams();
@@ -54,42 +99,75 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
   const [ruler, setRuler] = useState<{ from: Square | null } | null>(null);
   const [hoverSq, setHoverSq] = useState<Square | null>(null);
   const [menu, setMenu] = useState<Menu>(null);
+  const [help, setHelp] = useState(false);
+  const [sheet, setSheet] = useState<Sheet>(null);
+  const narrow = useNarrow();
+  const size = usePitchSize(data?.state.length ?? 20, data?.state.width ?? 11);
   const version = useRef(0);
   const busy = useRef(false);
+  const inflight = useRef(0);
   /** Server clock minus ours, so the turn clock reads the same for both coaches. */
   const skew = useRef(0);
+  const onKey = useRef<(e: KeyboardEvent) => void>(() => {});
 
   const load = useCallback(async () => {
     if (busy.current) return;
     try {
       const r = await api.get<BoardResp>(`${base}${version.current ? `?v=${version.current}` : ''}`);
-      if (!r.unchanged && !busy.current) { version.current = r.version; skew.current = Date.parse(r.now) - Date.now(); setData(r); }
+      // a poll sent before one of our own changes can come back after it: never go back in time
+      if (!r.unchanged && !busy.current && r.version >= version.current) { version.current = r.version; skew.current = Date.parse(r.now) - Date.now(); setData(r); }
       setError('');
     } catch (e) { setError((e as Error).message); }
   }, [base]);
 
   useEffect(() => {
+    version.current = 0; // another pitch: its versions count from its own start
     void load();
     const t = setInterval(() => { if (!document.hidden) void load(); }, 1500);
     return () => clearInterval(t);
   }, [load]);
+  // the pitch may use the whole width of a big screen
+  useEffect(() => {
+    document.body.classList.add('wide-main');
+    return () => document.body.classList.remove('wide-main');
+  }, []);
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => onKey.current(e);
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, []);
+  // a message about the last action goes away by itself after a while
+  useEffect(() => {
+    if (!flash) return;
+    const t = setTimeout(() => setFlash(''), 9000);
+    return () => clearTimeout(t);
+  }, [flash]);
 
   const me: Side | null = data ? (actingAs && data.sides.includes(actingAs) ? actingAs : data.sides.length === 2 ? data.state.active : data.sides[0] ?? null) : null;
 
   const act: Act = async (action, as) => {
+    inflight.current += 1;
     busy.current = true;
     setFlash('');
+    // a move shows at once, so a second key press moves on from the new square
+    if (action.type === 'move') {
+      setData((d) => d && { ...d, state: { ...d.state, pieces: d.state.pieces.map((p) => (p.id === action.pieceId ? { ...p, x: action.x, y: action.y, dugout: null } : p)) } });
+    }
     try {
       const r = await api.post<BoardResp>(`${base}/action`, { action, as: as ?? me });
-      version.current = r.version;
+      version.current = Math.max(version.current, r.version);
       skew.current = Date.parse(r.now) - Date.now();
-      setData(r);
+      // while later changes are on their way, this answer is already out of date
+      if (inflight.current === 1) setData(r);
       return true;
     } catch (e) {
       setFlash((e as Error).message);
+      version.current = 0; // fetch the whole state again, undoing anything shown ahead of the server
       return false;
     } finally {
-      busy.current = false;
+      inflight.current -= 1;
+      busy.current = inflight.current > 0;
+      if (!busy.current && version.current === 0) void load();
     }
   };
 
@@ -102,6 +180,7 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
   const selected = sel?.kind === 'piece' ? state.pieces.find((p) => p.id === sel.id) ?? null : null;
   /** The side to act as for a piece: its own coach, or the coach whose turn it is (pushing an opponent). */
   const sideFor = (p: Piece): Side | null => (data.readOnly ? null : data.sides.includes(p.side) ? p.side : me === state.active ? me : null);
+  const occupied = (x: number, y: number) => state.pieces.find((p) => p.dugout === null && p.x === x && p.y === y);
 
   const clickSquare = async (x: number, y: number) => {
     if (!canAct) return;
@@ -111,7 +190,7 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
       if (await act({ type: 'ruler', from: ruler.from, to: { x, y } })) setRuler(null);
       return;
     }
-    const occ = state.pieces.find((p) => p.dugout === null && p.x === x && p.y === y);
+    const occ = occupied(x, y);
     if (sel?.kind === 'ball') {
       if (occ) await act({ type: 'carry', pieceId: occ.id }); else await act({ type: 'ball', x, y });
       setSel(null);
@@ -125,36 +204,117 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
     else setSel(null);
   };
 
+  // ---- keyboard shortcuts (not while typing, and not with Ctrl/Alt/Cmd except Ctrl+Z)
+  onKey.current = (e: KeyboardEvent) => {
+    const t = e.target as HTMLElement | null;
+    if (t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return;
+    if (e.key === 'Escape') { setSel(null); setRuler(null); setMenu(null); setHelp(false); setSheet(null); return; }
+    if (e.key === '?') { e.preventDefault(); setHelp((h) => !h); return; }
+    if (menu || help) return;
+    const undo = (e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'z';
+    if ((e.ctrlKey || e.metaKey || e.altKey) && !undo) return;
+    const run = (fn: () => unknown) => { e.preventDefault(); void fn(); };
+    if (e.key.toLowerCase() === 'z' && !undo) return run(() => { setShowZones(!showZones); localStorage.setItem('pitch-zones', showZones ? '0' : '1'); });
+    if (!canAct) return;
+    if (undo) return state.undoSide === me ? run(() => act({ type: 'undo' })) : undefined;
+    const step = SCREEN_STEP[e.code] ?? SCREEN_STEP[e.key];
+    if (step) {
+      if (!selected || selected.dugout !== null || !sideFor(selected)) return;
+      e.preventDefault();
+      const [sx, sy] = step;
+      const [dx, dy] = size.vertical ? [sy, sx] : [sx, sy];
+      const x = selected.x! + dx; const y = selected.y! + dy;
+      if (x < 0 || y < 0 || x >= state.length || y >= state.width) return setFlash('That would take the player off the pitch. To send them to a dugout box, press K or C, or right-click them.');
+      if (occupied(x, y)) return setFlash('That square is taken. Move the other player first, or pick another direction.');
+      void act({ type: 'move', pieceId: selected.id, x, y }, sideFor(selected));
+      return;
+    }
+    if (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3') return run(() => act({ type: 'roll', kind: 'block', count: Number(e.code.slice(5)) }));
+    const k = e.key.toLowerCase();
+    if (k === 'd') return run(() => (e.shiftKey ? act({ type: 'roll', kind: '2d6' }) : act({ type: 'roll', kind: 'd6' })));
+    if (k === 'e') return me === state.active ? run(() => act({ type: 'end_turn' }, state.active)) : undefined;
+    if (k === 'r') return run(() => act({ type: 'reroll', side: me!, delta: -1 }));
+    if (k === 'b') return state.ball && !state.carrier ? run(() => act({ type: 'scatter', mode: 'bounce' })) : undefined;
+    if (k === 'n') {
+      const mine = state.pieces.filter((p) => p.side === me && p.dugout === null)
+        .sort((a, b) => (playerOf(a)?.number ?? 99) - (playerOf(b)?.number ?? 99) || a.id.localeCompare(b.id));
+      if (!mine.length) return;
+      const i = selected ? mine.findIndex((p) => p.id === selected.id) : -1;
+      const next = mine[(i + (e.shiftKey ? -1 : 1) + mine.length + (i < 0 && e.shiftKey ? 1 : 0)) % mine.length];
+      return run(() => setSel({ kind: 'piece', id: next.id }));
+    }
+    if (k === 'l') {
+      if (selected && selected.dugout === null) return run(() => { setRuler({ from: { x: selected.x!, y: selected.y! } }); setSel(null); });
+      return run(() => { setRuler(ruler ? null : { from: null }); setSel(null); });
+    }
+    if (!selected) return;
+    const as = sideFor(selected);
+    if (!as) return;
+    const own = data.sides.includes(selected.side);
+    const onPitch = selected.dugout === null;
+    const status = ({ u: 'standing', p: 'prone', s: 'stunned' } as const)[k as 'u' | 'p' | 's'];
+    if (status && onPitch) return run(() => act({ type: 'status', pieceId: selected.id, status }, as));
+    if (k === 'k') return run(() => act({ type: 'dugout', pieceId: selected.id, box: 'ko' }, as));
+    if (k === 'c') return run(() => act({ type: 'dugout', pieceId: selected.id, box: 'cas' }, as));
+    if (k === 'g' && onPitch) return run(() => act({ type: 'carry', pieceId: selected.id }, as));
+    if (k === 'm' && onPitch && own) return run(() => act({ type: 'moved', pieceId: selected.id, moved: !selected.moved }, as));
+    if (k === 't' && own && selected.playerId) return run(() => act({ type: 'award', pieceId: selected.id, kind: 'td' }, as));
+  };
+
+  const lastRoll = [...state.log].reverse().find((l) => l.dice);
+  const panels = {
+    dice: <DiceTray state={state} canAct={canAct} act={act} />,
+    team: selected ? (
+      <PiecePanel piece={selected} team={teams[selected.side]} state={state} mine={canAct && data.sides.includes(selected.side)}
+        canAct={canAct} act={(a) => act(a, sideFor(selected))} onClose={() => setSel(null)} color={colors[selected.side].fill}
+        spp={data.rules.sppAwards} />
+    ) : canAct ? <LineUp side={me!} team={teams[me!]} state={state} act={act} select={(pid) => setSel({ kind: 'piece', id: pid })} /> : null,
+    spp: <SppPanel state={state} teams={teams} sides={data.readOnly ? [] : data.sides} act={act} spp={data.rules.sppAwards} practice={!!data.practice} />,
+    log: <BoardLog state={state} canAct={canAct} act={act} teams={teams} />,
+  };
+  const ballPanel = sel?.kind === 'ball' && (
+    <section className="panel ball-panel">
+      <h2><SpikedBall size={20} /> The ball</h2>
+      <p style={{ marginTop: 0 }}>{narrow ? 'Tap' : 'Click'} a square to drop it there, or a player to hand it over.</p>
+      <div className="btn-row">
+        <button className="small ghost" onClick={() => setSel(null)}>Cancel</button>
+        {state.ball && <button className="small ghost" onClick={async () => { await act({ type: 'ball_off' }); setSel(null); }}>Take it off the pitch</button>}
+      </div>
+    </section>
+  );
+
   return (
-    <div className="board-page">
+    <div className={`board-page${narrow ? ' narrow' : ''}`}>
       <BoardHeader data={data} colors={colors} me={me} act={act} canAct={canAct} skew={skew.current} />
-      {data.sides.length === 2 && !data.readOnly && (
-        <div className="acting-as">
-          <span>{data.practice ? 'Practice pitch: you play both teams. Acting as:' : 'You coach both teams. Acting as:'}</span>
-          {(['home', 'away'] as const).map((s) => (
-            <button key={s} className={`small${me === s ? ' primary' : ' ghost'}`} onClick={() => setActingAs(s)}>{teams[s].name}</button>
-          ))}
-          <button className={`small${actingAs === null ? ' primary' : ' ghost'}`} onClick={() => setActingAs(null)}>Follow the turn</button>
-        </div>
-      )}
       {data.readOnly && <div className="alert plain">This match is finished, so the pitch is read-only.</div>}
       {!data.sides.length && <div className="alert plain">You are watching. {data.practice ? 'Only the coach who set up this practice pitch can play on it.' : 'Only the two coaches can move pieces.'}</div>}
       {data.practice && data.sides.length > 0 && <div className="alert plain">Practice only: nothing on this pitch reaches a match report or a team.</div>}
-      {flash && <div className="alert error" role="alert">{flash}</div>}
+      {flash && <div className="alert error board-flash" role="alert">{flash}<button className="tiny ghost" aria-label="Dismiss" onClick={() => setFlash('')}>✕</button></div>}
 
       <div className="board-layout">
         <div className="board-main">
-          <PitchTools state={state} canAct={canAct} act={act} showZones={showZones}
-            setShowZones={(v) => { setShowZones(v); localStorage.setItem('pitch-zones', v ? '1' : '0'); }}
-            ruler={ruler} setRuler={(r) => { setRuler(r); setSel(null); }} />
-          <Pitch state={state} colors={colors} sel={sel} me={me} hover={hover} setHover={setHover} showZones={showZones}
+          <div className="board-bar">
+            {data.sides.length === 2 && !data.readOnly && (
+              <div className="acting-as" role="group" aria-label="Acting as">
+                <span>{data.practice ? 'Practice: you play both. Acting as' : 'You coach both teams. Acting as'}</span>
+                {(['home', 'away'] as const).map((s) => (
+                  <button key={s} className={`small${me === s && actingAs ? ' primary' : ' ghost'}`} aria-pressed={me === s && !!actingAs} onClick={() => setActingAs(s)}>{teams[s].name}</button>
+                ))}
+                <button className={`small${actingAs === null ? ' primary' : ' ghost'}`} aria-pressed={actingAs === null} onClick={() => setActingAs(null)}>Follow the turn</button>
+              </div>
+            )}
+            <PitchTools state={state} canAct={canAct} act={act} showZones={showZones}
+              setShowZones={(v) => { setShowZones(v); localStorage.setItem('pitch-zones', v ? '1' : '0'); }}
+              ruler={ruler} setRuler={(r) => { setRuler(r); setSel(null); }} onHelp={narrow ? undefined : () => setHelp(true)} />
+          </div>
+          <Pitch size={size} state={state} colors={colors} sel={sel} me={me} hover={hover} setHover={setHover} showZones={showZones}
             ruler={ruler?.from ? { from: ruler.from, to: hoverSq } : state.ruler ? { from: state.ruler.from, to: state.ruler.to } : null}
-            setHoverSq={setHoverSq} onMenu={(p, x, y) => setMenu({ pieceId: p.id, x, y })}
+            setHoverSq={setHoverSq} onMenu={(p, x, y, touch) => setMenu({ pieceId: p.id, x, y, touch })}
             playerOf={playerOf} teams={teams} onSquare={clickSquare} onBall={() => canAct && !ruler && setSel(sel?.kind === 'ball' ? null : { kind: 'ball' })} />
           <p className="muted board-help">
-            {canAct
-              ? 'Click a circle, then an empty square to move it (on your turn you can push your opponent\'s players too). Right-click a player for Star Player Points, "moved" and more. Click the ball, then a square or a player, to move it.'
-              : 'Hover any circle to see the player.'}
+            {!canAct ? (narrow ? 'Tap any circle to see the player.' : 'Hover any circle to see the player.')
+              : narrow ? 'Tap a circle, then an empty square to move it. Hold a player for Star Player Points, "moved" and more. Tap the ball, then a square or a player, to move it.'
+              : <>Click a circle, then an empty square to move it (on your turn you can push your opponent's players too). Right-click a player for Star Player Points, "moved" and more. Click the ball, then a square or a player, to move it. Press {kbd('?')} for keyboard shortcuts.</>}
           </p>
           <div className="dugouts">
             {(['home', 'away'] as const).map((s) => (
@@ -163,39 +323,113 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
           </div>
         </div>
 
-        <aside className="board-side">
-          {sel?.kind === 'ball' && (
-            <section className="panel">
-              <h2><SpikedBall size={20} /> The ball</h2>
-              <p style={{ marginTop: 0 }}>Click a square to drop it there, or click a player to hand it over.</p>
-              <div className="btn-row">
-                <button className="small ghost" onClick={() => setSel(null)}>Cancel</button>
-                {state.ball && <button className="small ghost" onClick={async () => { await act({ type: 'ball_off' }); setSel(null); }}>Take it off the pitch</button>}
-              </div>
-            </section>
-          )}
-          {selected && (
-            <PiecePanel piece={selected} team={teams[selected.side]} state={state} mine={canAct && data.sides.includes(selected.side)}
-              canAct={canAct} act={(a) => act(a, sideFor(selected))} onClose={() => setSel(null)} color={colors[selected.side].fill}
-              spp={data.rules.sppAwards} />
-          )}
-          {!sel && canAct && <LineUp side={me!} team={teams[me!]} state={state} act={act} select={(pid) => setSel({ kind: 'piece', id: pid })} />}
-          <SppPanel state={state} teams={teams} sides={data.readOnly ? [] : data.sides} act={act} spp={data.rules.sppAwards} practice={!!data.practice} />
-          <DiceTray state={state} canAct={canAct} act={act} />
-          <BoardLog state={state} canAct={canAct} act={act} teams={teams} />
-          <div className="btn-row" style={{ marginTop: '0.4rem' }}>
-            {match ? <Link className="btn small ghost" to={`/matches/${match.id}`}>Match page & result</Link>
-              : <Link className="btn small ghost" to="/practice">All practice pitches</Link>}
-          </div>
-        </aside>
+        {!narrow && (
+          <aside className="board-side">
+            {panels.dice}
+            {ballPanel}
+            {panels.team}
+            {panels.spp}
+            {panels.log}
+            <div className="btn-row" style={{ marginTop: '0.4rem' }}>
+              {match ? <Link className="btn small ghost" to={`/matches/${match.id}`}>Match page & result</Link>
+                : <Link className="btn small ghost" to="/practice">All practice pitches</Link>}
+            </div>
+          </aside>
+        )}
       </div>
+      {narrow && (
+        <PhoneDock sheet={sheet} setSheet={setSheet} canAct={canAct} me={me} state={state} act={act} lastRoll={lastRoll}
+          selected={selected} sel={sel} ballPanel={ballPanel} panels={panels} teams={teams} playerOf={playerOf} sideFor={sideFor}
+          link={match ? <Link className="btn small ghost" to={`/matches/${match.id}`}>Match page & result</Link> : <Link className="btn small ghost" to="/practice">All practice pitches</Link>}
+          clear={() => setSel(null)} />
+      )}
       {menu && (() => {
         const p = state.pieces.find((x) => x.id === menu.pieceId);
         return p ? <PieceMenu menu={menu} piece={p} player={playerOf(p)} team={teams[p.side]} state={state} canAct={canAct} as={sideFor(p)}
           own={!data.readOnly && data.sides.includes(p.side)} spp={data.rules.sppAwards} act={act} close={() => setMenu(null)}
           measure={() => { setRuler({ from: { x: p.x!, y: p.y! } }); setSel(null); }} /> : null;
       })()}
+      {help && <ShortcutHelp close={() => setHelp(false)} />}
     </div>
+  );
+}
+
+function ShortcutHelp({ close }: { close: () => void }) {
+  const groups = [...new Set(SHORTCUTS.map((s) => s.group))];
+  return (
+    <Modal title="Keyboard shortcuts" onClose={close}>
+      <p className="muted" style={{ marginTop: 0 }}>They work whenever you are not typing in a box. Player keys act on the selected player.</p>
+      <div className="shortcut-groups">
+        {groups.map((g) => (
+          <div key={g}>
+            <h3>{g}</h3>
+            <table className="shortcuts">
+              <tbody>
+                {SHORTCUTS.filter((s) => s.group === g).map((s) => <tr key={s.keys}><td>{kbd(s.keys)}</td><td>{s.what}</td></tr>)}
+              </tbody>
+            </table>
+          </div>
+        ))}
+      </div>
+    </Modal>
+  );
+}
+
+/** Phones: a dock at the bottom for the panels, and a bar for the selected player. */
+function PhoneDock({ sheet, setSheet, canAct, me, state, act, lastRoll, selected, sel, ballPanel, panels, teams, playerOf, sideFor, link, clear }: {
+  sheet: Sheet; setSheet: (s: Sheet) => void; canAct: boolean; me: Side | null; state: BoardResp['state']; act: Act;
+  lastRoll: BoardResp['state']['log'][number] | undefined; selected: Piece | null; sel: Sel; ballPanel: ReactNode;
+  panels: Record<'dice' | 'team' | 'spp' | 'log', ReactNode>; teams: Record<Side, Team>; playerOf: (p: Piece) => Player | null;
+  sideFor: (p: Piece) => Side | null; link: ReactNode; clear: () => void;
+}) {
+  const toggle = (s: Sheet) => setSheet(sheet === s ? null : s);
+  const titles: Record<NonNullable<Sheet>, string> = { dice: 'Dice', team: selected ? 'Player' : 'Line-up', spp: 'Star Player Points', log: 'Match log' };
+  const pl = selected ? playerOf(selected) : null;
+  const as = selected ? sideFor(selected) : null;
+  const prof = selected && pl ? playerProfile(teams[selected.side], pl) : null;
+  const roll = lastRoll?.dice ? lastRoll.dice.results.join(' ') : '';
+  return (
+    <>
+      {sheet && (
+        <div className="board-sheet" role="dialog" aria-label={titles[sheet]}>
+          <div className="sheet-head"><b>{titles[sheet]}</b><button className="small ghost" aria-label="Close" onClick={() => setSheet(null)}>✕</button></div>
+          <div className="sheet-body">{panels[sheet] ?? <p className="muted">Nothing to show.</p>}{sheet === 'log' && link}</div>
+        </div>
+      )}
+      {!sheet && sel?.kind === 'ball' && <div className="quick-bar">{ballPanel}</div>}
+      {!sheet && selected && (
+        <div className="quick-bar" aria-label="Selected player">
+          <div className="qb-head">
+            <span className="qb-name">{pl ? `#${pl.number} ${pl.name}` : 'Unassigned circle'}</span>
+            {prof && <span className="qb-stats">MA {prof.ma} · ST {prof.st} · AG {prof.ag}+ · PA {prof.pa ? `${prof.pa}+` : '–'} · AV {prof.av}+</span>}
+            <button className="small ghost" aria-label="Deselect" onClick={clear}>✕</button>
+          </div>
+          {as && selected.dugout === null && (
+            <div className="qb-actions">
+              {selected.status !== 'standing' && <button className="small" onClick={() => act({ type: 'status', pieceId: selected.id, status: 'standing' }, as)}>Stand up</button>}
+              {selected.status !== 'prone' && <button className="small" onClick={() => act({ type: 'status', pieceId: selected.id, status: 'prone' }, as)}>Prone</button>}
+              {selected.status !== 'stunned' && <button className="small" onClick={() => act({ type: 'status', pieceId: selected.id, status: 'stunned' }, as)}>Stunned</button>}
+              <button className="small" onClick={() => act({ type: 'dugout', pieceId: selected.id, box: 'ko' }, as)}>KO'd</button>
+              <button className="small" onClick={() => act({ type: 'dugout', pieceId: selected.id, box: 'cas' }, as)}>Casualty</button>
+              {state.carrier !== selected.id && <button className="small" onClick={() => act({ type: 'carry', pieceId: selected.id }, as)}>Ball</button>}
+              <button className="small primary" onClick={() => setSheet('team')}>More</button>
+            </div>
+          )}
+          {(!as || selected.dugout !== null) && <div className="qb-actions"><button className="small primary" onClick={() => setSheet('team')}>Details</button></div>}
+        </div>
+      )}
+      <nav className="board-dock" aria-label="Pitch panels">
+        <button className={sheet === 'dice' ? 'active' : ''} aria-pressed={sheet === 'dice'} onClick={() => toggle('dice')}>
+          <IconDice size={18} /><span>Dice</span>{roll && <small className="dock-roll">{roll}</small>}
+        </button>
+        <button className={sheet === 'team' ? 'active' : ''} aria-pressed={sheet === 'team'} onClick={() => toggle('team')}><IconUsers size={18} /><span>{selected ? 'Player' : 'Team'}</span></button>
+        <button className={sheet === 'spp' ? 'active' : ''} aria-pressed={sheet === 'spp'} onClick={() => toggle('spp')}><IconStar size={18} /><span>SPP</span></button>
+        <button className={sheet === 'log' ? 'active' : ''} aria-pressed={sheet === 'log'} onClick={() => toggle('log')}><IconFlag size={18} /><span>Log</span></button>
+        {canAct && me === state.active && (
+          <button className="dock-end" onClick={() => act({ type: 'end_turn' }, state.active)}><IconWhistle size={18} /><span>End turn</span></button>
+        )}
+      </nav>
+    </>
   );
 }
 
@@ -217,7 +451,7 @@ function BoardHeader({ data, colors, me, act, canAct, skew }: {
             <span title="Team re-rolls left"><IconReroll size={14} /> {state.rerolls[s]}</span>
             {canAct && (
               <>
-                <button className="tiny ghost" aria-label={`Use a ${s} re-roll`} onClick={() => act({ type: 'reroll', side: s, delta: -1 })}>−</button>
+                <button className="tiny ghost" aria-label={`Use a ${s} re-roll`} title="Use a re-roll (R for your team)" onClick={() => act({ type: 'reroll', side: s, delta: -1 })}>−</button>
                 <button className="tiny ghost" aria-label={`Add a ${s} re-roll`} onClick={() => act({ type: 'reroll', side: s, delta: 1 })}>+</button>
               </>
             )}
@@ -240,14 +474,12 @@ function BoardHeader({ data, colors, me, act, canAct, skew }: {
         <div className="bh-turn">
           {state.half > 2 ? 'Overtime' : `Half ${state.half}`} · Turn {state.turns[state.active] + 1} · <b>{activeName}</b>
         </div>
-        <TurnClock state={state} canAct={canAct} act={act} skew={skew} />
-        {canAct && (
-          <div className="btn-row" style={{ justifyContent: 'center' }}>
-            {me === state.active
-              ? <button className="small primary" onClick={() => act({ type: 'end_turn' }, state.active)}><IconWhistle size={14} /> End turn</button>
-              : <span className="muted bh-wait">Waiting for {activeName}</span>}
-          </div>
-        )}
+        <div className="bh-controls">
+          <TurnClock state={state} canAct={canAct} act={act} skew={skew} />
+          {canAct && (me === state.active
+            ? <button className="small primary" title="End turn (E)" onClick={() => act({ type: 'end_turn' }, state.active)}><IconWhistle size={14} /> End turn {kbd('E')}</button>
+            : <span className="muted bh-wait">Waiting for {activeName}</span>)}
+        </div>
       </div>
       {side('away')}
     </div>
@@ -256,30 +488,53 @@ function BoardHeader({ data, colors, me, act, canAct, skew }: {
 
 // ---------------------------------------------------------------- pitch
 
-function usePitchSize(length: number, width: number) {
-  const ref = useRef<HTMLDivElement>(null);
+type PitchSize = { ref: (el: HTMLDivElement | null) => void; vertical: boolean; sq: number };
+
+/**
+ * Square size: as big as the width allows, and on a wide screen no taller than the window, so
+ * the whole pitch is in view. Narrow screens turn the pitch on its side and scroll down it.
+ */
+function usePitchSize(length: number, width: number): PitchSize {
+  const [el, setEl] = useState<HTMLDivElement | null>(null);
   const [w, setW] = useState(800);
+  const [vh, setVh] = useState(() => window.innerHeight);
   useLayoutEffect(() => {
-    if (!ref.current) return;
+    if (!el) return;
+    setW(el.getBoundingClientRect().width);
     const ro = new ResizeObserver(([e]) => setW(e.contentRect.width));
-    ro.observe(ref.current);
-    return () => ro.disconnect();
-  }, []);
-  const horizontalSq = Math.floor(w / length);
-  const vertical = horizontalSq < 26;
-  const sq = Math.max(16, Math.min(46, Math.floor(w / (vertical ? width : length))));
-  return { ref, vertical, sq };
+    ro.observe(el);
+    const onResize = () => setVh(window.innerHeight);
+    window.addEventListener('resize', onResize);
+    return () => { ro.disconnect(); window.removeEventListener('resize', onResize); };
+  }, [el]);
+  const vertical = Math.floor(w / length) < 26;
+  const across = Math.floor(w / (vertical ? width : length));
+  // room left for the pitch below the site's bar, the score header and the tool row
+  const tall = vertical ? Infinity : Math.max(34, Math.floor((vh - 250) / width));
+  const sq = Math.max(16, Math.min(64, across, tall));
+  return { ref: setEl, vertical, sq };
 }
 
-function Pitch({ state, colors, sel, me, hover, setHover, playerOf, teams, onSquare, onBall, showZones, ruler, setHoverSq, onMenu }: {
-  state: BoardResp['state']; colors: ReturnType<typeof pieceColors>; sel: Sel; me: Side | null; hover: string | null;
+function Pitch({ size, state, colors, sel, me, hover, setHover, playerOf, teams, onSquare, onBall, showZones, ruler, setHoverSq, onMenu }: {
+  size: PitchSize; state: BoardResp['state']; colors: ReturnType<typeof pieceColors>; sel: Sel; me: Side | null; hover: string | null;
   setHover: (id: string | null) => void; playerOf: (p: Piece) => Player | null; teams: Record<Side, Team>;
   onSquare: (x: number, y: number) => void; onBall: () => void;
   showZones: boolean; ruler: { from: Square; to: Square | null } | null; setHoverSq: (s: Square | null) => void;
-  onMenu: (p: Piece, x: number, y: number) => void;
+  onMenu: (p: Piece, x: number, y: number, touch?: boolean) => void;
 }) {
   const { length: L, width: W, wide } = state;
-  const { ref, vertical, sq } = usePitchSize(L, W);
+  const { ref, vertical, sq } = size;
+  // touch: holding a player opens its menu (there is no right-click)
+  const hold = useRef<{ t: number; x: number; y: number; fired: boolean } | null>(null);
+  const startHold = (p: Piece, e: ReactPointerEvent) => {
+    if (e.pointerType === 'mouse') { hold.current = null; return; }
+    const { clientX: x, clientY: y } = e;
+    hold.current = { t: window.setTimeout(() => { if (hold.current) hold.current.fired = true; setHover(null); onMenu(p, x, y, true); navigator.vibrate?.(15); }, 480), x, y, fired: false };
+  };
+  const moveHold = (e: ReactPointerEvent) => {
+    if (hold.current && Math.hypot(e.clientX - hold.current.x, e.clientY - hold.current.y) > 10) { clearTimeout(hold.current.t); hold.current = null; }
+  };
+  const endHold = () => { if (hold.current) clearTimeout(hold.current.t); };
   const cols = vertical ? W : L;
   const rows = vertical ? L : W;
   const pos = (x: number, y: number) => (vertical ? { left: y * sq, top: x * sq } : { left: x * sq, top: y * sq });
@@ -351,10 +606,11 @@ function Pitch({ state, colors, sel, me, hover, setHover, playerOf, teams, onSqu
           const isSel = sel?.kind === 'piece' && sel.id === p.id;
           return (
             <button key={p.id} className={`piece ${p.status}${isSel ? ' selected' : ''}${p.side === me ? ' mine' : ''}${pl ? '' : ' empty'}${p.moved ? ' moved' : ''}${measure?.threats.has(p.id) ? ' threat' : ''}`}
-              style={{ ...pos(p.x!, p.y!), width: sq, height: sq, '--d': `${Math.round(sq * 0.8)}px`, '--fill': c.fill, '--ring': c.ring, fontSize: Math.max(10, sq * 0.38) } as CSSProperties}
+              style={{ ...pos(p.x!, p.y!), width: sq, height: sq, '--d': `${Math.round(sq * 0.8)}px`, '--fill': c.fill, '--ring': c.ring, fontSize: Math.max(13, sq * 0.38) } as CSSProperties}
               aria-label={`${p.side} ${pl ? `#${pl.number} ${pl.name}` : 'unassigned circle'}${p.status !== 'standing' ? ` (${p.status})` : ''}${p.moved ? ' (moved)' : ''}`}
-              onClick={() => onSquare(p.x!, p.y!)}
-              onContextMenu={(e) => { e.preventDefault(); setHover(null); onMenu(p, e.clientX, e.clientY); }}
+              onClick={() => { if (hold.current?.fired) { hold.current = null; return; } onSquare(p.x!, p.y!); }}
+              onPointerDown={(e) => startHold(p, e)} onPointerMove={moveHold} onPointerUp={endHold} onPointerCancel={endHold}
+              onContextMenu={(e) => { e.preventDefault(); if (hold.current) return; setHover(null); onMenu(p, e.clientX, e.clientY); }}
               onMouseEnter={() => { setHover(p.id); setHoverSq({ x: p.x!, y: p.y! }); }} onMouseLeave={() => setHover(null)} onFocus={() => setHover(p.id)} onBlur={() => setHover(null)}>
               <span className="disc">{pl ? pl.number : '?'}</span>
               {p.status !== 'standing' && <span className="st">{p.status === 'prone' ? 'P' : 'S'}</span>}
@@ -431,17 +687,17 @@ function PiecePanel({ piece, team, state, mine, canAct, act, onClose, color, spp
             <>
               <div className="btn-row">
                 {(['standing', 'prone', 'stunned'] as const).map((s) => (
-                  <button key={s} className={`small${piece.status === s ? ' primary' : ' ghost'}`} onClick={() => act({ type: 'status', pieceId: piece.id, status: s })}>
-                    {s === 'standing' ? 'Standing' : s === 'prone' ? 'Prone' : 'Stunned'}
+                  <button key={s} className={`small${piece.status === s ? ' primary' : ' ghost'}`} aria-pressed={piece.status === s} onClick={() => act({ type: 'status', pieceId: piece.id, status: s })}>
+                    {s === 'standing' ? 'Standing' : s === 'prone' ? 'Prone' : 'Stunned'} {kbd(s === 'standing' ? 'U' : s === 'prone' ? 'P' : 'S')}
                   </button>
                 ))}
               </div>
               <div className="btn-row">
-                {state.carrier !== piece.id && <button className="small" onClick={() => act({ type: 'carry', pieceId: piece.id })}><SpikedBall size={14} /> Give ball</button>}
-                {BOXES.map((b) => <button key={b.box} className="small ghost" onClick={() => act({ type: 'dugout', pieceId: piece.id, box: b.box })}>To {b.label}</button>)}
+                {state.carrier !== piece.id && <button className="small" onClick={() => act({ type: 'carry', pieceId: piece.id })}><SpikedBall size={14} /> Give ball {kbd('G')}</button>}
+                {BOXES.map((b) => <button key={b.box} className="small ghost" onClick={() => act({ type: 'dugout', pieceId: piece.id, box: b.box })}>To {b.label}{b.box === 'ko' ? <> {kbd('K')}</> : b.box === 'cas' ? <> {kbd('C')}</> : null}</button>)}
               </div>
               <button className={`small${piece.moved ? ' primary' : ' ghost'}`} aria-pressed={!!piece.moved} onClick={() => act({ type: 'moved', pieceId: piece.id, moved: !piece.moved })}>
-                {piece.moved ? 'Moved this turn (click to unlock)' : 'Mark as moved this turn'}
+                {piece.moved ? 'Moved this turn (click to unlock)' : 'Mark as moved this turn'} {kbd('M')}
               </button>
               <p className="muted" style={{ margin: 0, fontSize: '0.85rem' }}>{piece.moved ? 'Locked in place until the turn changes.' : 'Click an empty square to move this player.'}</p>
             </>
@@ -569,7 +825,7 @@ function DiceTray({ state, canAct, act }: { state: BoardResp['state']; canAct: b
       )}
       {canAct ? (
         <div className="dice-buttons">
-          {DICE.map((d) => <button key={d.label} className="small" onClick={() => act({ type: 'roll', kind: d.kind, count: d.count })}>{d.label}</button>)}
+          {DICE.map((d) => <button key={d.label} className="small" title={d.key ? `Shortcut: ${d.key}` : undefined} onClick={() => act({ type: 'roll', kind: d.kind, count: d.count })}>{d.label}{d.key && <> {kbd(d.key)}</>}</button>)}
         </div>
       ) : <p className="muted" style={{ margin: 0 }}>Coaches roll here; results appear for both of you.</p>}
     </section>
@@ -665,11 +921,20 @@ function PieceMenu({ menu, piece, player, team, state, canAct, as, own, spp, act
   as: Side | null; own: boolean; spp: Record<string, number>; act: Act; close: () => void; measure: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  const [at, setAt] = useState({ left: menu.x, top: menu.y });
+  const [at, setAt] = useState<CSSProperties>({ left: menu.x, top: menu.y });
   useLayoutEffect(() => {
     const r = ref.current!.getBoundingClientRect();
-    setAt({ left: Math.max(4, Math.min(menu.x, window.innerWidth - r.width - 4)), top: Math.max(4, Math.min(menu.y, window.innerHeight - r.height - 4)) });
-  }, [menu.x, menu.y]);
+    const vw = window.innerWidth; const vh = window.innerHeight;
+    if (!menu.touch) {
+      setAt({ left: Math.max(4, Math.min(menu.x, vw - r.width - 4)), top: Math.max(4, Math.min(menu.y, vh - r.height - 4)) });
+      return;
+    }
+    // by touch, never under the finger: in the half of the screen the finger is not in, scrolling if it is long
+    const room = vh / 2 - 24;
+    const h = Math.min(r.height, room);
+    const left = Math.max(6, Math.min(menu.x - r.width / 2, vw - r.width - 6));
+    setAt({ left, maxHeight: room, top: menu.y < vh / 2 ? vh - h - 10 : 10 });
+  }, [menu.x, menu.y, menu.touch]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
     window.addEventListener('keydown', key);
@@ -677,16 +942,22 @@ function PieceMenu({ menu, piece, player, team, state, canAct, as, own, spp, act
   }, [close]);
   const run = async (a: BoardAction) => { close(); await act(a, as); };
   const onPitch = piece.dugout === null;
+  // a long press opens the menu while the finger is still down: the tap and the browser's own
+  // long-press event that follow land on the backdrop and must not close it again
+  const opened = useRef(Date.now());
+  const early = () => !!menu.touch && Date.now() - opened.current < 700;
+  const dismiss = (e: ReactMouseEvent) => { e.preventDefault(); if (!early()) close(); };
   return (
-    <div className="menu-backdrop" onClick={close} onContextMenu={(e) => { e.preventDefault(); close(); }}>
-      <div ref={ref} className="piece-menu" role="menu" style={at} onClick={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}>
+    <div className="menu-backdrop" onClick={dismiss} onContextMenu={dismiss}>
+      <div ref={ref} className={`piece-menu${menu.touch ? ' touch' : ''}`} role="menu" style={at} onClick={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}
+        onClickCapture={(e) => { if (early()) { e.stopPropagation(); e.preventDefault(); } }}>
         <div className="pm-head">{player ? `#${player.number} ${player.name}` : 'Unassigned circle'} <span className="muted">· {team.name}</span></div>
         {own && player && (
           <>
             <div className="pm-label">Star Player Points</div>
             {AWARDS.map((a) => (
               <button key={a.kind} role="menuitem" onClick={() => run({ type: 'award', pieceId: piece.id, kind: a.kind })}>
-                {a.label}<span className="pm-spp">+{spp[a.spp] ?? 0} SPP</span>
+                <span>{a.label}{a.kind === 'td' && <> {kbd('T')}</>}</span><span className="pm-spp">+{spp[a.spp] ?? 0} SPP</span>
               </button>
             ))}
           </>
@@ -694,23 +965,23 @@ function PieceMenu({ menu, piece, player, team, state, canAct, as, own, spp, act
         {own && onPitch && (
           <>
             <div className="pm-label">This turn</div>
-            <button role="menuitem" onClick={() => run({ type: 'moved', pieceId: piece.id, moved: !piece.moved })}>{piece.moved ? 'Unlock (not moved)' : 'Mark as moved'}</button>
+            <button role="menuitem" onClick={() => run({ type: 'moved', pieceId: piece.id, moved: !piece.moved })}>{piece.moved ? 'Unlock (not moved)' : 'Mark as moved'}{kbd('M')}</button>
           </>
         )}
         {as && onPitch && (
           <>
             <div className="pm-label">{own ? 'Status' : 'Block result'}</div>
             {(['standing', 'prone', 'stunned'] as const).filter((st) => st !== piece.status).map((st) => (
-              <button key={st} role="menuitem" onClick={() => run({ type: 'status', pieceId: piece.id, status: st })}>{st === 'standing' ? 'Stand up' : st === 'prone' ? 'Knock down (Prone)' : 'Stunned'}</button>
+              <button key={st} role="menuitem" onClick={() => run({ type: 'status', pieceId: piece.id, status: st })}>{st === 'standing' ? 'Stand up' : st === 'prone' ? 'Knock down (Prone)' : 'Stunned'}{kbd(st === 'standing' ? 'U' : st === 'prone' ? 'P' : 'S')}</button>
             ))}
-            {BOXES.map((b) => <button key={b.box} role="menuitem" onClick={() => run({ type: 'dugout', pieceId: piece.id, box: b.box })}>To {b.label}</button>)}
+            {BOXES.map((b) => <button key={b.box} role="menuitem" onClick={() => run({ type: 'dugout', pieceId: piece.id, box: b.box })}>To {b.label}{b.box === 'ko' ? kbd('K') : b.box === 'cas' ? kbd('C') : null}</button>)}
           </>
         )}
         {canAct && onPitch && (
           <>
             <div className="pm-label">Ball</div>
-            {state.carrier !== piece.id && <button role="menuitem" onClick={() => run({ type: 'carry', pieceId: piece.id })}>Give the ball</button>}
-            <button role="menuitem" onClick={() => { close(); measure(); }}>Measure a pass from here</button>
+            {state.carrier !== piece.id && <button role="menuitem" onClick={() => run({ type: 'carry', pieceId: piece.id })}>Give the ball{kbd('G')}</button>}
+            <button role="menuitem" onClick={() => { close(); measure(); }}>Measure a pass from here{kbd('L')}</button>
           </>
         )}
         {!canAct && <div className="pm-label">You are watching.</div>}
@@ -765,23 +1036,24 @@ function TurnClock({ state, canAct, act, skew }: { state: BoardResp['state']; ca
   );
 }
 
-function PitchTools({ state, canAct, act, showZones, setShowZones, ruler, setRuler }: {
+function PitchTools({ state, canAct, act, showZones, setShowZones, ruler, setRuler, onHelp }: {
   state: BoardResp['state']; canAct: boolean; act: Act; showZones: boolean; setShowZones: (v: boolean) => void;
-  ruler: { from: Square | null } | null; setRuler: (r: { from: Square | null } | null) => void;
+  ruler: { from: Square | null } | null; setRuler: (r: { from: Square | null } | null) => void; onHelp?: () => void;
 }) {
   const loose = !!state.ball && !state.carrier;
   const edge = loose && (state.ball!.x === 0 || state.ball!.y === 0 || state.ball!.x === state.length - 1 || state.ball!.y === state.width - 1);
   return (
     <div className="pitch-tools">
       <div className="btn-row">
-        <button className={`small${showZones ? ' primary' : ' ghost'}`} aria-pressed={showZones} onClick={() => setShowZones(!showZones)}>Tackle zones</button>
-        {canAct && <button className={`small${ruler ? ' primary' : ' ghost'}`} aria-pressed={!!ruler} onClick={() => setRuler(ruler ? null : { from: null })}>Range ruler</button>}
+        <button className={`small${showZones ? ' primary' : ' ghost'}`} aria-pressed={showZones} title="Tackle zones (Z)" onClick={() => setShowZones(!showZones)}>Tackle zones {kbd('Z')}</button>
+        {canAct && <button className={`small${ruler ? ' primary' : ' ghost'}`} aria-pressed={!!ruler} title="Range ruler (L)" onClick={() => setRuler(ruler ? null : { from: null })}>Range ruler {kbd('L')}</button>}
         {canAct && state.ruler && !ruler && <button className="small ghost" onClick={() => act({ type: 'ruler_clear' })}>Clear ruler</button>}
+        {onHelp && <button className="small ghost" title="Keyboard shortcuts (?)" onClick={onHelp}>Shortcuts {kbd('?')}</button>}
       </div>
       {canAct && loose && (
         <div className="btn-row">
           <span className="muted pt-label"><SpikedBall size={14} /> Loose ball:</span>
-          <button className="small" onClick={() => act({ type: 'scatter', mode: 'bounce' })} title="D8, one square (a bounce)">Bounce</button>
+          <button className="small" onClick={() => act({ type: 'scatter', mode: 'bounce' })} title="D8, one square (a bounce). Shortcut: B">Bounce {kbd('B')}</button>
           <button className="small" onClick={() => act({ type: 'scatter', mode: 'scatter' })} title="D8 three times, one square each (an inaccurate pass)">Scatter ×3</button>
           <button className="small" onClick={() => act({ type: 'scatter', mode: 'deviate' })} title="D8 direction, D6 squares (a kick-off, or a wildly inaccurate pass)">Deviate</button>
           {edge && <button className="small" onClick={() => act({ type: 'throw_in' })} title="Throw-in template: D6 direction, 2D6 squares">Throw-in</button>}

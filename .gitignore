@@ -6,3 +6,4 @@ dist/
 .env
 e2e-shots/
 coverage
+pitch-shots/
