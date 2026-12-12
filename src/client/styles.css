@@ -984,3 +984,8 @@ tr.withdrawn td { opacity: 0.5; }
 .ladder-list .who-l b, .ladder-list .who-l small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .adjust-list { list-style: none; padding: 0; margin: 0.5rem 0 0; }
 .adjust-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; padding: 0.2rem 0; }
+
+/* tournament series */
+.series-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.35rem; }
+.series-list a { font-weight: 700; }
+.seed-list li span { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }

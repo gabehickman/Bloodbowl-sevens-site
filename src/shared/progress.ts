@@ -104,6 +104,43 @@ export function bracketOrder(size: number): number[] {
 export const nextPow2 = (n: number) => { let s = 1; while (s < n) s *= 2; return s; };
 
 /**
+ * Every team's final place in a competition: the last stage's ranking first (group winners, then
+ * runners-up…), then the teams knocked out in each earlier stage in their order there; teams that
+ * withdrew come last.
+ */
+export function finalOrder(stages: number[][][], withdrawn: number[] = []): number[] {
+  const out = new Set(withdrawn);
+  const seen = new Set<number>();
+  const order: number[] = [];
+  for (let i = stages.length - 1; i >= 0; i--) {
+    const groups = stages[i];
+    const longest = Math.max(0, ...groups.map((g) => g.length));
+    for (let place = 0; place < longest; place++) {
+      for (const g of groups) {
+        const t = g[place];
+        if (t != null && !seen.has(t) && !out.has(t)) { seen.add(t); order.push(t); }
+      }
+    }
+  }
+  for (const t of withdrawn) if (!seen.has(t)) order.push(t);
+  return order;
+}
+
+/**
+ * Divisions for the next season: the bottom `move` teams of each division go down one, the top
+ * `move` of each go up one (division 0 is the top). Each list is a final ranking, best first.
+ */
+export function promoteRelegate(rankings: number[][], move: number): number[][] {
+  if (move <= 0) return rankings.map((r) => [...r]);
+  return rankings.map((r, d) => {
+    const stay = r.slice(d > 0 ? move : 0, d < rankings.length - 1 ? r.length - move : r.length);
+    const down = d > 0 ? rankings[d - 1].slice(-move) : [];
+    const up = d < rankings.length - 1 ? rankings[d + 1].slice(0, move) : [];
+    return [...down, ...stay, ...up];
+  });
+}
+
+/**
  * Rearranges a seed list so that teams which should not meet early (from the same group, or of the
  * same coach) sit in different parts of the bracket, as the World Cup draw keeps group-mates apart
  * until the final. Only teams of the same tier swap places (a group winner with another group

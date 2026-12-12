@@ -28,6 +28,7 @@ import ArtGallery from './art/ArtGallery.tsx';
 import { RulesetsPage, RulesetPage } from './pages/Rulesets.tsx';
 import { SpikedBall } from './art/Football.tsx';
 import { IconBook, IconCog, IconHelmet, IconPitch, IconScroll, IconStar, IconTrophy } from './art/Icons.tsx';
+import { SeriesPage } from './pages/Series.tsx';
 import { useLeague } from './util.tsx';
 
 export interface Me { id: number; name: string; is_admin: number }
@@ -123,6 +124,7 @@ function App() {
             <Route path="/matches/:id/board" element={<RequireAuth><BoardPage /></RequireAuth>} />
             <Route path="/practice" element={<RequireAuth><PracticePage /></RequireAuth>} />
             <Route path="/practice/:id" element={<RequireAuth><BoardPage key="practice" practice /></RequireAuth>} />
+            <Route path="/series/:id" element={<RequireAuth><SeriesPage /></RequireAuth>} />
             <Route path="/history" element={<RequireAuth><HistoryPage /></RequireAuth>} />
             <Route path="/rules" element={<RequireAuth><RulesPage /></RequireAuth>} />
             <Route path="/rules/:tab" element={<RequireAuth><RulesPage /></RequireAuth>} />

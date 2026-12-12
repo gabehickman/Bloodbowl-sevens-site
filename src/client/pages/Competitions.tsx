@@ -8,6 +8,7 @@ import { DEFAULT_SETTINGS, cleanSettings, teamsPerCoachLimit, type CompetitionSe
 import { formatOf } from '../../shared/stages.ts';
 import { ScoringEditor, StageEditor, TemplatePicker, templateOf } from '../components/StageEditor.tsx';
 import { Empty, PageHeader, TeamCrest } from '../components/Ui.tsx';
+import { SeriesList } from './Series.tsx';
 import { IconCalendar, IconFlag, IconPlus, IconScroll, IconSwords, IconTrophy } from '../art/Icons.tsx';
 
 interface CompListItem {
@@ -84,6 +85,7 @@ export function CompetitionsPage() {
           );
         })}
       </div>
+      <SeriesList />
       {creating && <CompetitionForm onClose={() => setCreating(false)} />}
     </>
   );
@@ -178,6 +180,20 @@ export function CompetitionForm({ onClose, existing, teamsJoined = 0 }: {
         <label className="check"><input type="checkbox" checked={s.requireConfirmation} onChange={(e) => setS({ ...s, requireConfirmation: e.target.checked })} /> <span>Opponent must confirm submitted results</span></label>
         <details style={{ marginTop: '0.4rem' }}>
           <summary><IconFlag size={14} /> Restrict team types ({s.allowedRosters.length ? `${s.allowedRosters.length} allowed` : `all ${rosterChoices.length} the ruleset allows`})</summary>
+          <div className="row" style={{ marginTop: '0.6rem', flexWrap: 'wrap' }}>
+            <span className="muted">Pick by league:</span>
+            {[...new Set(rosterChoices.flatMap((r) => r.leagues))].sort().map((lg) => {
+              const ids = rosterChoices.filter((r) => r.leagues.includes(lg)).map((r) => r.id);
+              const all = ids.every((x) => s.allowedRosters.includes(x));
+              return (
+                <button type="button" key={lg} className={`small${all ? '' : ' ghost'}`} aria-pressed={all}
+                  onClick={() => setS({ ...s, allowedRosters: all ? s.allowedRosters.filter((x) => !ids.includes(x)) : [...new Set([...s.allowedRosters, ...ids])] })}>
+                  {lg} ({ids.length})
+                </button>
+              );
+            })}
+            {s.allowedRosters.length > 0 && <button type="button" className="small ghost" onClick={() => setS({ ...s, allowedRosters: [] })}>Allow all</button>}
+          </div>
           <div className="pick-grid" style={{ marginTop: '0.6rem' }}>
             {rosterChoices.map((r) => {
               const on = s.allowedRosters.includes(r.id);

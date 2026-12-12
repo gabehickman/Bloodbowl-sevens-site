@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ApiError, api } from '../api.ts';
 import { useAuth } from '../main.tsx';
 import { Loading, gp, useApi } from '../util.tsx';
-import { teamsPerCoachLimit, type CompetitionSettings, type Standing } from '../../shared/competition.ts';
+import { teamsPerCoachLimit, type CompetitionSettings, type Squad, type SquadStanding, type Standing } from '../../shared/competition.ts';
 import { describeStage, isElimination, isFreePlay, stageName, type StageConfig } from '../../shared/stages.ts';
 import type { Ruleset } from '../../shared/ruleset.ts';
 import { Empty, Fixture, PageHeader, TeamCrest, fmtDay, localToday, type MatchSummary, type TeamSummary } from '../components/Ui.tsx';
@@ -18,10 +18,12 @@ interface StageView {
 }
 interface CompDetail {
   id: number; name: string; format: string; status: string; settings: CompetitionSettings; rulesetId: number | null; rules: Ruleset;
-  teams: TeamSummary[]; matches: MatchSummary[]; standings: Standing[];
+  teams: TeamSummary[]; matches: MatchSummary[]; standings: Standing[]; squads: SquadStanding[];
   leaders: Record<'td' | 'cas' | 'cmp' | 'int' | 'mvp' | 'spp', Leader[]>;
   stage: number; stages: StageView[]; withdrawn: number[]; champion: number | null; validation: string[];
   nextStage: { index: number; name: string; ready: boolean; entrants: number[] | null } | null;
+  /** A new season's divisions after promotion and relegation, in order. */
+  presetOrder: number[] | null;
 }
 /** A one-stage competition's stage is just its table, bracket or ladder. */
 const plainName = (cfg: StageConfig) => (cfg.type === 'ladder' ? 'Ladder' : isElimination(cfg.type) ? 'Bracket' : 'Table');
@@ -38,7 +40,10 @@ export function CompetitionPage() {
   const [editing, setEditing] = useState(false);
   const [opp, setOpp] = useState({ mine: '', theirs: '' });
   const [seedOrder, setSeedOrder] = useState<number[]>([]);
+  const [season, setSeason] = useState({ name: '', move: 1 });
   const [tab, setTab] = useState<'table' | 'fixtures' | 'leaders' | 'activity'>('table');
+  // moving to another competition (a new season) starts its seeding afresh
+  useEffect(() => { setSeedOrder([]); setErr(''); }, [id]);
   if (!data) return <Loading error={error} />;
 
   const act = async (fn: () => Promise<unknown>) => {
@@ -71,7 +76,9 @@ export function CompetitionPage() {
   const toSeed = !me?.is_admin ? null
     : data.status === 'signup' && cfgs[0].seeding === 'manual' ? data.teams.map((t) => t.id)
     : data.nextStage?.ready && data.nextStage.entrants ? data.nextStage.entrants : null;
-  const ordered = toSeed ? [...seedOrder.filter((t) => toSeed.includes(t)), ...toSeed.filter((t) => !seedOrder.includes(t))] : [];
+  const startOrder = seedOrder.length ? seedOrder : data.status === 'signup' ? data.presetOrder ?? [] : [];
+  const ordered = toSeed ? [...startOrder.filter((t) => toSeed.includes(t)), ...toSeed.filter((t) => !startOrder.includes(t))] : [];
+  const divisions = cfgs[0].type === 'round_robin' && cfgs[0].groups > 1 && data.stages.length > 0;
   const orderBody = toSeed ? { order: ordered } : {};
 
   return (
@@ -135,6 +142,26 @@ export function CompetitionPage() {
         <div className="alert">Next: <b>{data.nextStage.name}</b>. It starts {isElimination(curCfg.type) && !data.nextStage.entrants ? 'by itself' : 'when the commissioner presses Start'} once every game of {data.stages[data.stage].name} is played.</div>
       )}
 
+      {data.status === 'finished' && me?.is_admin && (
+        <section className="panel">
+          <h2>Next season</h2>
+          <p className="muted">Start a new competition with the same ruleset and format, with every team still active entered again.{divisions ? ' Division 1 is the top division.' : ''}</p>
+          <form className="row" onSubmit={(e) => {
+            e.preventDefault();
+            setErr('');
+            api.post<{ id: number }>(`/competitions/${id}/next-season`, { name: season.name, move: divisions ? season.move : 0 })
+              .then((r) => nav(`/competitions/${r.id}`), (x) => setErr((x as Error).message));
+          }}>
+            <input value={season.name} onChange={(e) => setSeason({ ...season, name: e.target.value })} placeholder={`${data.name}, next season`} aria-label="Name of the next season" style={{ flex: '1 1 14rem' }} required />
+            {divisions && (
+              <label className="row" style={{ margin: 0 }}>
+                Up and down between divisions <input className="num" type="number" min={0} max={8} value={season.move} onChange={(e) => setSeason({ ...season, move: Math.max(0, Math.min(8, +e.target.value || 0)) })} aria-label="Teams promoted and relegated" style={{ width: '4.5rem' }} />
+              </label>
+            )}
+            <button className="primary">Create next season</button>
+          </form>
+        </section>
+      )}
       {toSeed && toSeed.length > 0 && (
         <section className="panel">
           <h2>Seeding for {data.status === 'signup' ? stageName(cfgs[0], 0) : data.nextStage!.name}</h2>
@@ -221,7 +248,9 @@ export function CompetitionPage() {
               )}
             </section>
           )}
+          {data.squads.length > 0 && <SquadTable data={data} />}
           {me?.is_admin && data.status === 'active' && <CommissionerTools data={data} act={act} />}
+          {me?.is_admin && data.status !== 'finished' && data.teams.length > 1 && <SquadEditor data={data} act={act} />}
         </>
       )}
 
@@ -573,6 +602,74 @@ function CommissionerTools({ data, act }: { data: CompDetail; act: (fn: () => Pr
           )}
         </div>
       </div>
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------- squads
+
+function SquadTable({ data }: { data: CompDetail }) {
+  const name = (t: number) => data.teams.find((x) => x.id === t)?.name ?? '?';
+  return (
+    <section className="panel flush">
+      <div className="panel-head"><h2>Squad table</h2></div>
+      <div className="table-wrap">
+        <table className="standings">
+          <thead><tr><th className="c">#</th><th>Squad</th><th className="c">P</th><th className="c">W</th><th className="c">D</th><th className="c">L</th><th className="c">TD</th><th className="c">CAS</th><th className="c">Pts</th></tr></thead>
+          <tbody>
+            {data.squads.map((q, i) => (
+              <tr key={q.name}>
+                <td className="num">{i + 1}</td>
+                <td><b>{q.name}</b><br /><small>{q.teamIds.map(name).join(', ')}</small></td>
+                <td className="num">{q.played}</td><td className="num">{q.won}</td><td className="num">{q.drawn}</td><td className="num">{q.lost}</td>
+                <td className="num">{q.tdFor}–{q.tdAgainst}</td><td className="num">{q.casFor}–{q.casAgainst}</td><td className="num"><b>{q.points}</b></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+/** Commissioner: group the entered teams into squads (NAF team events); squad-mates are kept apart in pairings. */
+function SquadEditor({ data, act }: { data: CompDetail; act: (fn: () => Promise<unknown>) => void }) {
+  const [draft, setDraft] = useState<{ name: string; teamIds: number[] }>({ name: '', teamIds: [] });
+  const squads: Squad[] = data.settings.squads;
+  const taken = new Set(squads.flatMap((q) => q.teamIds));
+  const free = data.teams.filter((t) => !taken.has(t.id));
+  const name = (t: number) => data.teams.find((x) => x.id === t)?.name ?? '?';
+  const save = (next: Squad[]) => act(() => api.put(`/competitions/${data.id}`, { settings: { squads: next } }));
+  return (
+    <section className="panel">
+      <h2>Squads</h2>
+      <p className="muted" style={{ marginTop: 0 }}>For a squad event: the squad table adds up each squad's results, and squad-mates are kept apart in pairings and draws where possible.</p>
+      {squads.length > 0 && (
+        <ul className="adjust-list">
+          {squads.map((q, i) => (
+            <li key={q.name}>
+              <b>{q.name}</b> <span className="muted">{q.teamIds.map(name).join(', ')}</span>
+              <button className="small ghost" onClick={() => save(squads.filter((_, j) => j !== i))} aria-label={`Remove squad ${q.name}`}>✕</button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {free.length > 0 && (
+        <form onSubmit={(e) => { e.preventDefault(); save([...squads, draft]); setDraft({ name: '', teamIds: [] }); }}>
+          <div className="row">
+            <input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} placeholder="Squad name" aria-label="Squad name" maxLength={60} style={{ flex: '1 1 12rem', width: 'auto' }} />
+            <button className="small" disabled={!draft.name.trim() || !draft.teamIds.length}>Add squad</button>
+          </div>
+          <div className="row" style={{ flexWrap: 'wrap' }}>
+            {free.map((t) => (
+              <label key={t.id} className="check">
+                <input type="checkbox" checked={draft.teamIds.includes(t.id)} onChange={(e) => setDraft({ ...draft, teamIds: e.target.checked ? [...draft.teamIds, t.id] : draft.teamIds.filter((x) => x !== t.id) })} />
+                <span>{t.name}</span>
+              </label>
+            ))}
+          </div>
+        </form>
+      )}
     </section>
   );
 }

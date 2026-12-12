@@ -603,3 +603,104 @@ describe('play-offs and seeding by hand', () => {
     expect(c.stages[1].draws['0:1']).toEqual([entrants[3], entrants[0], entrants[2], entrants[1]]);
   });
 });
+
+describe('next season', () => {
+  it('enters the teams again, with promotion and relegation between divisions', async () => {
+    const id = await make([stage('round_robin', { groups: 2, groupFill: 'blocks', seeding: 'signup' })], {}, T.slice(0, 8));
+    refused(await ana.post(`/competitions/${id}/next-season`, { name: 'Again' }), 400, 'Finish this competition');
+    await ana.ok('POST', `/competitions/${id}/start`);
+    let c = await playOut(id);
+    await ana.ok('POST', `/competitions/${id}/finish`);
+    c = await get(id);
+    const [top, bottom] = c.stages[0].groups.map((g: any) => g.ranking as number[]);
+    refused(await ana.post(`/competitions/${id}/next-season`, { name: '' }), 400, 'Name required');
+    refused(await ana.post(`/competitions/${id}/next-season`, { name: 'Too many', move: 3 }), 400, 'divisions of at least 6 teams');
+    const next = (await ana.ok('POST', `/competitions/${id}/next-season`, { name: 'Season 2', move: 1 })).id as number;
+    let n = await get(next);
+    expect(n.status).toBe('signup');
+    expect(n.teams).toHaveLength(8);
+    expect(n.settings.adjustments).toEqual([]);
+    expect(n.presetOrder).toEqual([...top.slice(0, 3), bottom[0], top[3], ...bottom.slice(1)]);
+    await ana.ok('POST', `/competitions/${next}/start`);
+    n = await get(next);
+    expect(n.stages[0].groups.map((g: any) => [...g.teams].sort())).toEqual([
+      [...top.slice(0, 3), bottom[0]].sort(), [top[3], ...bottom.slice(1)].sort(),
+    ]);
+  });
+
+  it('copies a competition without divisions as it was, and refuses promotion there', async () => {
+    const id = await make([stage('single_elim')], {}, T.slice(0, 2));
+    await ana.ok('POST', `/competitions/${id}/start`);
+    await playOut(id);
+    refused(await ana.post(`/competitions/${id}/next-season`, { name: 'Up', move: 1 }), 400, 'need a first stage of divisions');
+    const next = (await ana.ok('POST', `/competitions/${id}/next-season`, { name: 'Cup 2' })).id as number;
+    const n = await get(next);
+    expect(n.teams.map((t: any) => t.id).sort()).toEqual(T.slice(0, 2).sort());
+    expect(n.settings.stages[0].type).toBe('single_elim');
+    expect(n.presetOrder).toBeNull();
+    refused(await ana.post('/competitions/99999/next-season', { name: 'x' }), 404);
+  });
+});
+
+describe('squads', () => {
+  it('adds up squad results and keeps squad-mates apart in Swiss pairings', async () => {
+    const id = await make([stage('swiss', { rounds: 3 })], {}, T.slice(0, 8));
+    // a squad listing a team that is not entered keeps only its entered teams
+    await ana.ok('PUT', `/competitions/${id}`, { settings: { squads: [
+      { name: 'Reds', teamIds: [T[0], T[1], T[2], T[3], T[12]] }, { name: 'Blues', teamIds: [T[4], T[5], T[6], T[7]] },
+    ] } });
+    let c = await get(id);
+    expect(c.settings.squads[0].teamIds).toEqual(T.slice(0, 4));
+    await ana.ok('POST', `/competitions/${id}/start`);
+    const squadOf = (t: number) => (T.indexOf(t) < 4 ? 'Reds' : 'Blues');
+    for (let round = 0; round < 3; round++) {
+      c = await get(id);
+      for (const m of open(c)) {
+        expect(squadOf(m.home.id), `round ${round + 1}`).not.toBe(squadOf(m.away.id));
+        await walkover(m, T.indexOf(m.home.id) < 4 ? m.home.id : m.away.id);
+      }
+    }
+    c = await get(id);
+    expect(c.squads.map((q: any) => [q.name, q.won, q.lost])).toEqual([['Reds', 12, 0], ['Blues', 0, 12]]);
+    expect(c.squads[0].points).toBe(36);
+  });
+});
+
+describe('tournament series', () => {
+  it('adds up finishing places across events, by coach or by team, counting the best N', async () => {
+    const cup = await make([stage('single_elim', { thirdPlace: true })], {}, T.slice(0, 4));
+    await ana.ok('POST', `/competitions/${cup}/start`);
+    await playOut(cup); // the lowest team id wins every game
+    const league = await make([stage('round_robin')], { maxTeamsPerCoach: 0 }, [T[0], bobTeam]);
+    await ana.ok('POST', `/competitions/${league}/start`);
+    await playOut(league, (m) => (m.home.id === bobTeam || m.away.id === bobTeam ? bobTeam : m.home.id));
+    const unstarted = await make([stage('round_robin')], {}, T.slice(0, 2));
+
+    refused(await ana.post('/series', { name: '' }), 400, 'Name required');
+    refused(await ana.post('/series', { name: 'X', settings: { competitionIds: [99999] } }), 400, 'not found');
+    refused(await bob.post('/series', { name: 'Mine' }), 403);
+    const id = (await ana.ok('POST', '/series', { name: 'Summer series', settings: { competitionIds: [cup, league, unstarted], points: [10, 6, 4, 2], participation: 1, by: 'team' } })).id as number;
+    let s = await ana.ok('GET', `/series/${id}`);
+    expect(s.competitions.map((c: any) => c.id)).toEqual([cup, league, unstarted]);
+    const total = (t: number) => s.table.find((r: any) => r.teamId === t)?.total;
+    // the cup: lowest ids first; the league: Bob's team won, T[0] second
+    const cupOrder = [...T.slice(0, 4)].sort((a, b) => a - b);
+    expect(total(cupOrder[0])).toBe(11 + 7);
+    expect(total(bobTeam)).toBe(11);
+    expect(total(cupOrder[3])).toBe(3);
+
+    // by coach: Ana's best team in each event
+    await ana.ok('PUT', `/series/${id}`, { settings: { by: 'coach', best: 1 } });
+    s = await ana.ok('GET', `/series/${id}`);
+    const anaRow = s.table.find((r: any) => r.coachName === 'Ana');
+    expect(anaRow.results.map((r: any) => r.place)).toEqual([1, 2]);
+    expect(anaRow.total).toBe(11);
+    expect(anaRow.results.find((r: any) => !r.counted).points).toBe(7);
+    expect(s.table[0].coachName).toBe('Ana');
+    expect((await ana.ok('GET', '/series')).find((x: any) => x.id === id)).toEqual({ id, name: 'Summer series', events: 3 });
+    refused(await ana.put('/series/99999', { name: 'x' }), 404);
+    refused(await ana.call('GET', '/series/99999'), 404);
+    await ana.ok('DELETE', `/series/${id}`);
+    refused(await ana.call('GET', `/series/${id}`), 404);
+  });
+});

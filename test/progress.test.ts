@@ -481,3 +481,31 @@ describe('stage and settings details', () => {
   });
 });
 
+
+describe('promotion and relegation', () => {
+  it('moves the bottom teams down and the top teams up through every division', async () => {
+    const { promoteRelegate } = await import('../src/shared/progress.ts');
+    expect(promoteRelegate([[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12]], 1)).toEqual([[1, 2, 3, 5], [4, 6, 7, 9], [8, 10, 11, 12]]);
+    expect(promoteRelegate([[1, 2, 3, 4], [5, 6, 7, 8]], 2)).toEqual([[1, 2, 5, 6], [3, 4, 7, 8]]);
+    expect(promoteRelegate([[1, 2], [3, 4]], 0)).toEqual([[1, 2], [3, 4]]);
+  });
+});
+
+describe('squad table', () => {
+  it('ranks squads on points, then touchdown and casualty difference, then name', async () => {
+    const { squadStandings } = await import('../src/shared/competition.ts');
+    const row = (teamId: number, points: number, tdFor = 0, casFor = 0) => ({ teamId, played: 1, won: 0, drawn: 0, lost: 0, tdFor, tdAgainst: 0, casFor, casAgainst: 0, points, bonus: 0, byes: 0, sos: 0 });
+    const table = [row(1, 3, 1), row(2, 3, 2), row(3, 3, 1, 2), row(4, 3, 1, 1), row(5, 3, 1, 1)];
+    const q = squadStandings([{ name: 'E', teamIds: [5] }, { name: 'A', teamIds: [1] }, { name: 'B', teamIds: [2] }, { name: 'C', teamIds: [3] }, { name: 'D', teamIds: [4, 99] }], table);
+    expect(q.map((x) => x.name)).toEqual(['B', 'C', 'D', 'E', 'A']);
+  });
+});
+
+describe('final order', () => {
+  it('ranks the last stage first, then those out earlier, then teams that withdrew', async () => {
+    const { finalOrder } = await import('../src/shared/progress.ts');
+    // groups of 3, then a final between the two group winners
+    expect(finalOrder([[[1, 2, 3], [4, 5, 6]], [[4, 1]]], [6])).toEqual([4, 1, 2, 5, 3, 6]);
+    expect(finalOrder([], [9])).toEqual([9]);
+  });
+});

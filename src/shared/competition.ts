@@ -398,3 +398,74 @@ export function standings(teamIds: number[], results: ResultRow[], points = DEFA
   const criteria: (Tiebreaker | 'points')[] = ['points', ...(opts.tiebreakers ?? DEFAULT_TIEBREAKERS)];
   return tiers.flatMap((t) => order(t, criteria));
 }
+
+export interface SquadStanding { name: string; teamIds: number[]; played: number; won: number; drawn: number; lost: number; tdFor: number; tdAgainst: number; casFor: number; casAgainst: number; points: number }
+
+/** The squad table: each squad's teams' results added up (NAF squad events), best first. */
+export function squadStandings(squads: Squad[], table: Standing[]): SquadStanding[] {
+  const row = new Map(table.map((r) => [r.teamId, r]));
+  const keys = ['played', 'won', 'drawn', 'lost', 'tdFor', 'tdAgainst', 'casFor', 'casAgainst', 'points'] as const;
+  return squads.map((q) => {
+    const out: SquadStanding = { name: q.name, teamIds: q.teamIds, played: 0, won: 0, drawn: 0, lost: 0, tdFor: 0, tdAgainst: 0, casFor: 0, casAgainst: 0, points: 0 };
+    for (const t of q.teamIds) { const r = row.get(t); if (r) for (const k of keys) out[k] += r[k]; }
+    return out;
+  }).sort((a, b) => b.points - a.points || (b.tdFor - b.tdAgainst) - (a.tdFor - a.tdAgainst) || (b.casFor - b.casAgainst) - (a.casFor - a.casAgainst) || a.name.localeCompare(b.name));
+}
+
+
+/** A tournament series: points for finishing places in several competitions, added up. */
+export interface SeriesSettings {
+  competitionIds: number[];
+  /** Points for 1st, 2nd, 3rd… (places beyond the list score `participation` only). */
+  points: number[];
+  /** Points for taking part, added to every finisher's place points. */
+  participation: number;
+  /** Count only each entrant's best N events (0 = all). */
+  best: number;
+  /** Rank coaches (a coach's best team in each event) or teams. */
+  by: 'coach' | 'team';
+  description: string;
+}
+
+export const DEFAULT_SERIES: SeriesSettings = { competitionIds: [], points: [10, 8, 6, 5, 4, 3, 2, 1], participation: 0, best: 0, by: 'coach', description: '' };
+
+export function cleanSeries(raw: unknown): SeriesSettings {
+  const v = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const d = DEFAULT_SERIES;
+  const ids = Array.isArray(v.competitionIds) ? [...new Set(v.competitionIds.filter((x): x is number => typeof x === 'number' && Number.isInteger(x) && x > 0))].slice(0, 50) : [];
+  const points = Array.isArray(v.points) ? v.points.map((x) => wholeNumber(x, 0, 999)).slice(0, 64) : d.points;
+  return {
+    competitionIds: ids,
+    points: points.length ? points : d.points,
+    participation: wholeNumber(v.participation, d.participation, 99),
+    best: wholeNumber(v.best, d.best, 50),
+    by: v.by === 'team' ? 'team' : 'coach',
+    description: typeof v.description === 'string' ? v.description.slice(0, 2000) : '',
+  };
+}
+
+export interface SeriesEvent { competitionId: number; finished: boolean; order: { teamId: number; coachId: number }[] }
+export interface SeriesRow { key: string; teamId: number | null; coachId: number; total: number; events: number; results: { competitionId: number; place: number; points: number; counted: boolean }[] }
+
+/** The series table: each entrant's points from every event (or its best N), highest first. */
+export function seriesStandings(s: SeriesSettings, events: SeriesEvent[]): SeriesRow[] {
+  const rows = new Map<string, SeriesRow>();
+  for (const e of events) {
+    const done = new Set<string>();
+    e.order.forEach((x, i) => {
+      const key = s.by === 'team' ? `t${x.teamId}` : `c${x.coachId}`;
+      if (done.has(key)) return; // a coach scores with their best team only
+      done.add(key);
+      const row = rows.get(key) ?? { key, teamId: s.by === 'team' ? x.teamId : null, coachId: x.coachId, total: 0, events: 0, results: [] };
+      row.results.push({ competitionId: e.competitionId, place: i + 1, points: (s.points[i] ?? 0) + s.participation, counted: true });
+      rows.set(key, row);
+    });
+  }
+  for (const r of rows.values()) {
+    const keep = new Set([...r.results].sort((a, b) => b.points - a.points).slice(0, s.best || r.results.length));
+    for (const x of r.results) x.counted = keep.has(x);
+    r.total = r.results.filter((x) => x.counted).reduce((n, x) => n + x.points, 0);
+    r.events = r.results.length;
+  }
+  return [...rows.values()].sort((a, b) => b.total - a.total || b.events - a.events || a.key.localeCompare(b.key));
+}

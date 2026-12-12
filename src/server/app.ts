@@ -13,12 +13,13 @@ import { applyMatch, finalScore, sppFor, teamAwards, validateReport, type MatchR
 import { DEFAULT_RULESET, PRESETS, PRESET_IDS, sanitizeRuleset, type PresetId, type Ruleset, type RulesetData } from '../shared/ruleset.ts';
 import {
   DEFAULT_SETTINGS, teamsPerCoachLimit, cleanSettings, standings, type CompetitionFormat, type CompetitionSettings, type ResultRow,
+  squadStandings, cleanSeries, seriesStandings,
 } from '../shared/competition.ts';
 import {
   cleanStages, formatOf, isElimination, isFreePlay, legacyStages, stageName, usesGroups, validateStages, type StageConfig,
 } from '../shared/stages.ts';
 import {
-  emptyMemo, knockoutRule, ladderOrder, makeGroups, qualifiers, seedTeams, stageProgress,
+  emptyMemo, finalOrder, knockoutRule, ladderOrder, promoteRelegate, makeGroups, qualifiers, seedTeams, stageProgress,
   type StageMatch, type StageMemo, type StageProgress,
   spreadBracket,
 } from '../shared/progress.ts';
@@ -57,7 +58,7 @@ interface MatchRow {
 }
 interface CompRow { id: number; name: string; format: CompetitionFormat; status: string; settings: string; state: string | null; ruleset_id: number | null; created_by: number; created_at: string }
 /** Where a competition is: the stage being played, each started stage's teams and draws, and teams that withdrew. */
-interface CompState { stage: number; stages: { firstRound: number; groups: number[][]; memo: StageMemo }[]; withdrawn: number[] }
+interface CompState { stage: number; stages: { firstRound: number; groups: number[][]; memo: StageMemo }[]; withdrawn: number[]; presetOrder?: number[] }
 
 const HEX = /^#[0-9a-fA-F]{6}$/;
 const cleanColors = (c: unknown): Team['colors'] => {
@@ -178,13 +179,18 @@ export function createApp(db: DB, opts: AppOptions = {}) {
   const stageRows = (compId: number, i: number) =>
     db.prepare('SELECT * FROM matches WHERE competition_id = ? AND stage = ? ORDER BY id').all(compId, i) as unknown as MatchRow[];
   /** Where stage i of a competition stands (it must have started). */
+  /** Who a team should be kept apart from: its squad-mates in a squad event, otherwise its coach's other teams. */
+  const sideOf = (settings: CompetitionSettings, teamId: number): number | undefined => {
+    const q = settings.squads.findIndex((x) => x.teamIds.includes(teamId));
+    return q >= 0 ? -(q + 1) : getTeamRow(teamId)?.coach_id;
+  };
   const progressOf = (c: CompRow, settings: CompetitionSettings, st: CompState, i: number): StageProgress => {
     const s = st.stages[i];
     const cfg = settings.stages[i];
     const adjust: Record<number, number> = {};
     for (const a of settings.adjustments) if (a.stage === i) adjust[a.teamId] = (adjust[a.teamId] ?? 0) + a.points;
     const coachOf: Record<number, number> = {};
-    for (const id of s.groups.flat()) { const row = getTeamRow(id); if (row) coachOf[id] = row.coach_id; }
+    for (const id of s.groups.flat()) { const k = sideOf(settings, id); if (k != null) coachOf[id] = k; }
     return stageProgress({
       cfg, groups: s.groups, memo: s.memo, withdrawn: st.withdrawn, coachOf,
       matches: stageRows(c.id, i).map((m) => toStageMatch(m, s.firstRound)),
@@ -220,13 +226,15 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     let seeded = seedTeams(ids, mode, { tv });
     if (mode === 'manual') {
       const list = Array.isArray(order) ? order.map(Number) : [];
+      // a new season from an old one comes with its divisions in order; teams new to it go last
+      if (!list.length && i === 0 && st.presetOrder?.length) list.push(...st.presetOrder.filter((t) => ids.includes(t)), ...ids.filter((t) => !st.presetOrder!.includes(t)));
       if (!list.length) return `${label}: the commissioner sets the seeding; put the ${ids.length} teams in order first.`;
       if (list.length !== ids.length || new Set(list).size !== ids.length || list.some((t) => !ids.includes(t))) return `${label}: the order must list each of the ${ids.length} teams going through exactly once.`;
       seeded = list;
     }
     const oneBracket = (cfg.type === 'single_elim' && (cfg.draw === 'bracket' || cfg.draw === 'redraw')) || (cfg.type === 'double_elim' && cfg.groups === 1);
     if (oneBracket && (from.size || (mode === 'random' && cfg.avoidSameCoach))) {
-      const coach = new Map(ids.map((t) => [t, getTeamRow(t)?.coach_id]));
+      const coach = new Map(ids.map((t) => [t, sideOf(settings, t)]));
       seeded = spreadBracket(seeded,
         // seeded after groups, a team swaps only with teams that finished in the same place; a random draw is one tier
         (t: number) => (mode === 'random' ? 0 : from.get(t)?.place ?? -1),
@@ -845,8 +853,8 @@ export function createApp(db: DB, opts: AppOptions = {}) {
       }
       : null;
     res.json({
-      id: c.id, name: c.name, format: c.format, status: c.status, settings, rulesetId: c.ruleset_id, rules, teams, matches, standings: table, leaders: leaders(c.id, rules),
-      stage: st.stage, stages, withdrawn: st.withdrawn, nextStage, champion: championIdOf(c.id),
+      id: c.id, name: c.name, format: c.format, status: c.status, settings, rulesetId: c.ruleset_id, rules, teams, matches, standings: table, squads: squadStandings(settings.squads, table), leaders: leaders(c.id, rules),
+      stage: st.stage, stages, withdrawn: st.withdrawn, nextStage, champion: championIdOf(c.id), presetOrder: st.presetOrder ?? null,
       validation: c.status === 'signup' ? validateStages(settings.stages, teams.length) : [],
     });
   }));
@@ -883,6 +891,8 @@ export function createApp(db: DB, opts: AppOptions = {}) {
       body.stages = [{ ...old.stages[0], legs: body.rounds === 2 ? 2 : 1 }];
     }
     const settings = compSettings({ ...old, ...body });
+    const entered = new Set(compTeamIds(c.id));
+    settings.squads = settings.squads.map((q) => ({ ...q, teamIds: q.teamIds.filter((t) => entered.has(t)) })).filter((q) => q.teamIds.length);
     if (JSON.stringify(settings.stages) !== JSON.stringify(old.stages)) {
       if (c.status !== 'signup') return res.status(400).json({ error: 'The competition has started; its stages can no longer change.' });
       const problems = validateStages(settings.stages);
@@ -1018,7 +1028,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     if (n < 2 && !isFreePlay(settings.stages[0].type)) return res.status(400).json({ error: 'Need at least 2 teams.' });
     const problems = validateStages(settings.stages, n);
     if (problems.length) return res.status(400).json({ error: problems[0], details: problems });
-    const st: CompState = { stage: -1, stages: [], withdrawn: [] };
+    const st: CompState = { ...compState(c), stage: -1, stages: [], withdrawn: [] };
     const err = startStage(c, 0, st, req.body.shuffle === false, req.body.order);
     if (err) return res.status(400).json({ error: err });
     db.prepare(`UPDATE competitions SET status = 'active' WHERE id = ?`).run(c.id);
@@ -1050,6 +1060,104 @@ export function createApp(db: DB, opts: AppOptions = {}) {
       throw e;
     }
     advance(c.id);
+    res.json({ ok: true });
+  }));
+
+  /**
+   * The next season of a finished competition: the same ruleset and format, with every team still
+   * active entered again. With divisions and `move`, the bottom teams of each division go down and
+   * the top teams of the next go up; the divisions are then kept in that order when it starts.
+   */
+  api.post('/competitions/:id/next-season', requireAdmin, wrap((req, res) => {
+    const c = getComp(Number(req.params.id));
+    if (!c) return res.status(404).json({ error: 'Competition not found.' });
+    if (c.status !== 'finished') return res.status(400).json({ error: 'Finish this competition before starting its next season.' });
+    const name = String(req.body.name ?? '').trim().slice(0, 100);
+    if (!name) return res.status(400).json({ error: 'Name required.' });
+    const rules = getRuleset(c.ruleset_id);
+    if (rules?.archived) return res.status(400).json({ error: `"${rules.name}" is archived; create the new season under another ruleset instead.` });
+    const settings = compSettings(c.settings);
+    const st = compState(c);
+    const move = Math.max(0, Math.floor(Number(req.body.move) || 0));
+    const first = settings.stages[0];
+    const active = new Set(compTeamIds(c.id).filter((t) => getTeamRow(t)?.status === 'active'));
+    let order: number[] | undefined;
+    if (move) {
+      if (first.type !== 'round_robin' || first.groups < 2 || !st.stages[0]) return res.status(400).json({ error: 'Promotion and relegation need a first stage of divisions (a round robin with 2 or more groups) that was played.' });
+      const rankings = progressOf(c, settings, st, 0).groups.map((g) => g.ranking.filter((t) => active.has(t)));
+      const smallest = Math.min(...rankings.map((r) => r.length));
+      if (move * 2 > smallest) return res.status(400).json({ error: `Moving ${move} up and ${move} down needs divisions of at least ${move * 2} teams; the smallest has ${smallest}.` });
+      order = promoteRelegate(rankings, move).flat();
+    }
+    const next = {
+      ...settings, adjustments: [], deadlines: {},
+      stages: settings.stages.map((s, i) => (i === 0 && move ? { ...s, seeding: 'manual' as const, groupFill: 'blocks' as const } : s)),
+    };
+    const id = tx(() => {
+      const r = db.prepare('INSERT INTO competitions (name, format, settings, created_by, ruleset_id, state) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(name, c.format, JSON.stringify(next), req.coach!.id, c.ruleset_id, JSON.stringify({ stage: -1, stages: [], withdrawn: [], ...(order ? { presetOrder: order } : {}) }));
+      const newId = Number(r.lastInsertRowid);
+      const ins = db.prepare('INSERT INTO competition_teams (competition_id, team_id) VALUES (?, ?)');
+      for (const t of order ?? [...active]) ins.run(newId, t);
+      return newId;
+    });
+    res.json({ id });
+  }));
+
+  // ---------------------------------------------------------------- tournament series
+  /** Every team's final place in a competition, best first (nothing until it has started). */
+  const finalPlaces = (c: CompRow): { teamId: number; coachId: number }[] => {
+    const settings = compSettings(c.settings);
+    const st = compState(c);
+    if (st.stage < 0) return [];
+    const stages = st.stages.slice(0, st.stage + 1).map((_, i) => progressOf(c, settings, st, i).groups.map((g) => g.ranking));
+    return finalOrder(stages, st.withdrawn).map((teamId) => ({ teamId, coachId: getTeamRow(teamId)?.coach_id ?? 0 }));
+  };
+  interface SeriesDbRow { id: number; name: string; settings: string; created_at: string }
+  const seriesView = (row: SeriesDbRow) => {
+    const settings = cleanSeries(JSON.parse(row.settings));
+    const comps = settings.competitionIds.map((id) => getComp(id)).filter((c): c is CompRow => !!c);
+    const events = comps.map((c) => ({ competitionId: c.id, finished: c.status === 'finished', order: finalPlaces(c) }));
+    const coachName = (id: number) => (db.prepare('SELECT name FROM coaches WHERE id = ?').get(id) as { name: string } | undefined)?.name ?? '?';
+    const table = seriesStandings(settings, events).map((r) => ({
+      ...r, coachName: coachName(r.coachId), teamName: r.teamId ? getTeamRow(r.teamId)?.name ?? '?' : null,
+    }));
+    return {
+      id: row.id, name: row.name, settings, table,
+      competitions: comps.map((c) => ({ id: c.id, name: c.name, status: c.status })),
+    };
+  };
+  api.get('/series', wrap((_req, res) => {
+    const rows = db.prepare('SELECT * FROM series ORDER BY id DESC').all() as unknown as SeriesDbRow[];
+    res.json(rows.map((r) => { const v = cleanSeries(JSON.parse(r.settings)); return { id: r.id, name: r.name, events: v.competitionIds.length }; }));
+  }));
+  api.get('/series/:id', wrap((req, res) => {
+    const row = db.prepare('SELECT * FROM series WHERE id = ?').get(Number(req.params.id)) as SeriesDbRow | undefined;
+    if (!row) return res.status(404).json({ error: 'Series not found.' });
+    res.json(seriesView(row));
+  }));
+  const seriesBody = (req: { body: Record<string, unknown> }, old?: SeriesDbRow) => {
+    const name = String(req.body.name ?? old?.name ?? '').trim().slice(0, 100);
+    const settings = cleanSeries({ ...(old ? JSON.parse(old.settings) : {}), ...((req.body.settings as object) ?? {}) });
+    const missing = settings.competitionIds.filter((id) => !getComp(id));
+    return { name, settings, error: !name ? 'Name required.' : missing.length ? `Competition ${missing.join(', ')} not found.` : null };
+  };
+  api.post('/series', requireAdmin, wrap((req, res) => {
+    const b = seriesBody(req);
+    if (b.error) return res.status(400).json({ error: b.error });
+    const r = db.prepare('INSERT INTO series (name, settings) VALUES (?, ?)').run(b.name, JSON.stringify(b.settings));
+    res.json({ id: Number(r.lastInsertRowid) });
+  }));
+  api.put('/series/:id', requireAdmin, wrap((req, res) => {
+    const row = db.prepare('SELECT * FROM series WHERE id = ?').get(Number(req.params.id)) as SeriesDbRow | undefined;
+    if (!row) return res.status(404).json({ error: 'Series not found.' });
+    const b = seriesBody(req, row);
+    if (b.error) return res.status(400).json({ error: b.error });
+    db.prepare('UPDATE series SET name = ?, settings = ? WHERE id = ?').run(b.name, JSON.stringify(b.settings), row.id);
+    res.json({ ok: true });
+  }));
+  api.delete('/series/:id', requireAdmin, wrap((req, res) => {
+    db.prepare('DELETE FROM series WHERE id = ?').run(Number(req.params.id));
     res.json({ ok: true });
   }));
 
