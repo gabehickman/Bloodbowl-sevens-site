@@ -6,7 +6,7 @@
 import { useState } from 'react';
 import {
   DRAW_LABEL, FORMAT_TEMPLATES, MAX_STAGES, SEEDING_LABEL, STAGE_HELP, STAGE_LABEL, STAGE_TYPES,
-  cleanStage, describeStage, entrantsPerStage, groupSizes, isElimination, stage, stageName, usesGroups, validateStages,
+  cleanStage, describeStage, entrantsPerStage, groupSizes, isElimination, isFreePlay, stage, stageName, usesGroups, validateStages,
   type DrawMode, type Seeding, type SeriesType, type StageConfig, type StageType,
 } from '../../shared/stages.ts';
 import { POINTS_PRESETS, TIEBREAKERS, TIEBREAKER_LABEL, type CompetitionSettings, type Tiebreaker } from '../../shared/competition.ts';
@@ -43,7 +43,7 @@ export function StageEditor({ stages, onChange, teams, locked }: { stages: Stage
     onChange(next.map((s, j) => cleanStage({ ...s, seeding: j === 0 && s.seeding === 'rank' ? 'random' : s.seeding }, j)));
   };
   const remove = (i: number) => onChange(stages.filter((_, j) => j !== i).map((s, j) => cleanStage(s, j)));
-  const add = () => onChange([...stages, cleanStage(stage('single_elim', { qualifyPerGroup: 4, seeding: 'rank' }), stages.length)]);
+  const add = () => onChange([...stages, cleanStage(stage('single_elim', { qualifyPerGroup: 4, seeding: 'rank', playoff: true }), stages.length)]);
   const n = entrantsPerStage(stages, tryTeams);
   const problems = validateStages(stages, tryTeams);
 
@@ -136,6 +136,12 @@ export function StageEditor({ stages, onChange, teams, locked }: { stages: Stage
                 <div className="field"><label>Games to be ranked</label><input className="num" type="number" min={0} max={100} value={s.minGames} onChange={(e) => set(i, { minGames: num(e.target.value, 0, 100) })} /></div>
               </>
             )}
+            {isFreePlay(s.type) && (
+              <>
+                <div className="field"><label>Same opponent, most in a row (0 = any)</label><input className="num" type="number" min={0} max={10} value={s.maxInARow} onChange={(e) => set(i, { maxInARow: num(e.target.value, 0, 10) })} /></div>
+                <div className="field"><label>Largest Team Value gap, k (0 = any)</label><input className="num" type="number" min={0} max={5000} step={50} value={s.maxTvGap} onChange={(e) => set(i, { maxTvGap: num(e.target.value, 0, 5000) })} /></div>
+              </>
+            )}
             {s.type === 'ladder' && (
               <>
                 <div className="field"><label>Challenge up to … places above</label><input className="num" type="number" min={1} max={50} value={s.challengeRange} onChange={(e) => set(i, { challengeRange: num(e.target.value, 1, 50) })} /></div>
@@ -164,8 +170,10 @@ export function StageEditor({ stages, onChange, teams, locked }: { stages: Stage
               </>
             )}
           </div>
-          {(s.type === 'single_elim' || s.type === 'double_elim' || s.type === 'swiss') && (
+          {(isElimination(s.type) || s.type === 'swiss' || isFreePlay(s.type)) && (
             <div className="row">
+              {isFreePlay(s.type) && <label className="check"><input type="checkbox" checked={s.declineIsLoss} onChange={(e) => set(i, { declineIsLoss: e.target.checked })} /> <span>Declining a challenge gives the challenger a walkover</span></label>}
+              {isElimination(s.type) && <label className="check"><input type="checkbox" checked={s.playoff} onChange={(e) => set(i, { playoff: e.target.checked })} /> <span>Play-off games (play-off prizes apply)</span></label>}
               {s.type === 'single_elim' && <label className="check"><input type="checkbox" checked={s.thirdPlace} onChange={(e) => set(i, { thirdPlace: e.target.checked })} /> <span>Third-place game</span></label>}
               {s.type === 'double_elim' && <label className="check"><input type="checkbox" checked={s.grandFinalReset} onChange={(e) => set(i, { grandFinalReset: e.target.checked })} /> <span>Replay the grand final if the losers' bracket winner wins it</span></label>}
               {(s.type === 'swiss' || (s.seeding === 'random' && (s.type === 'double_elim' || s.draw === 'bracket' || s.draw === 'redraw'))) && <label className="check"><input type="checkbox" checked={s.avoidSameCoach} onChange={(e) => set(i, { avoidSameCoach: e.target.checked })} /> <span>Keep a coach's teams apart where possible</span></label>}
@@ -230,6 +238,12 @@ export function ScoringEditor({ s, setS }: { s: CompetitionSettings; setS: (s: C
         </div>
         {pts('win', 'Win')}{pts('draw', 'Draw')}{pts('loss', 'Loss')}
         <div className="field"><label>Walkover score (TDs)</label><input className="num" type="number" min={0} max={10} value={s.walkoverScore} onChange={(e) => setS({ ...s, walkoverScore: num(e.target.value, 0, 10) })} /></div>
+        <div className="field">
+          <label>Winnings in play-off games</label>
+          <select value={s.playoffWinnings} onChange={(e) => setS({ ...s, playoffWinnings: +e.target.value })}>
+            <option value={1}>Normal</option><option value={2}>Doubled (2009 rulebook)</option><option value={3}>Tripled</option>
+          </select>
+        </div>
       </div>
       <details>
         <summary>Bonus points ({[s.bonus.td && `${s.bonus.td} for ${s.bonus.tdAt}+ TD`, s.bonus.cas && `${s.bonus.cas} for ${s.bonus.casAt}+ CAS`, s.bonus.cleanSheet && 'clean sheet', s.bonus.narrowLoss && 'narrow loss', s.bonus.concede && 'concession penalty'].filter(Boolean).join(', ') || 'none'})</summary>

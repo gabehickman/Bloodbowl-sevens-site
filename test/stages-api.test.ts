@@ -513,3 +513,93 @@ describe('upgrading competitions from before stages', () => {
     }
   });
 });
+
+describe('open play and ladder rules', () => {
+  const arrange = (c: Coach, home: number, away: number, comp: number) => c.call('POST', '/matches', { homeTeamId: home, awayTeamId: away, competitionId: comp });
+
+  it('stops the same pairing more than N games in a row', async () => {
+    const id = await make([stage('open', { maxInARow: 2 })], {}, T.slice(0, 3));
+    for (let n = 0; n < 2; n++) await walkover({ id: (await arrange(ana, T[0], T[1], id)).data.id } as M, T[0]);
+    refused(await arrange(ana, T[1], T[0], id), 400, 'last 2 games against this opponent');
+    await walkover({ id: (await arrange(ana, T[0], T[2], id)).data.id } as M, T[0]);
+    // T[0] has played someone else in between; T[1] has not, so it still may not
+    refused(await arrange(ana, T[0], T[1], id), 400, 'last 2 games against this opponent');
+    await walkover({ id: (await arrange(ana, T[1], T[2], id)).data.id } as M, T[1]);
+    expect((await arrange(ana, T[0], T[1], id)).status).toBe(200);
+  });
+
+  it('keeps games within a Team Value gap', async () => {
+    const big = (await ana.ok('POST', '/teams', teamBody('Big Orcs', 'orc', HYBRID, times(9, lineman('orc'))))).id as number;
+    const tight = await make([stage('open', { maxTvGap: 50 })], {}, [T[0], big]);
+    refused(await arrange(ana, T[0], big, tight), 400, 'this competition allows at most 50k');
+    const loose = await make([stage('open', { maxTvGap: 200 })], {}, [T[0], big]);
+    expect((await arrange(ana, T[0], big, loose)).status).toBe(200);
+  });
+
+  it('lets the challenged team decline: a walkover or a void game, as the stage says', async () => {
+    const soft = await make([stage('ladder')], {}, [T[0], T[1]]);
+    const a = (await arrange(ana, T[0], T[1], soft)).data.id as number;
+    expect((await ana.ok('GET', `/matches/${a}`)).canDecline).toEqual({ isLoss: false });
+    await ana.ok('POST', `/matches/${a}/decline`);
+    expect((await ana.ok('GET', `/matches/${a}`)).status).toBe('void');
+    refused(await ana.post(`/matches/${a}/decline`), 400, 'void');
+
+    const hard = await make([stage('open', { declineIsLoss: true })], { maxTeamsPerCoach: 0 }, [T[0], bobTeam]);
+    const b = (await arrange(bob, bobTeam, T[0], hard)).data.id as number;
+    expect((await bob.ok('GET', `/matches/${b}`)).canDecline).toBeNull();
+    refused(await bob.post(`/matches/${b}/decline`), 403, 'the team challenged');
+    expect((await ana.ok('POST', `/matches/${b}/decline`)).walkover).toBe(true);
+    const m = await ana.ok('GET', `/matches/${b}`);
+    expect(m).toMatchObject({ status: 'forfeit', winnerId: bobTeam });
+
+    const league = await make([stage('round_robin')], {}, [T[0], T[1]]);
+    await ana.ok('POST', `/competitions/${league}/start`);
+    refused(await ana.post(`/matches/${open(await get(league))[0].id}/decline`), 400, 'open play or on a ladder');
+  });
+});
+
+describe('play-offs and seeding by hand', () => {
+  it('multiplies winnings in play-off games only', async () => {
+    /** Plays a two-team season and its final with the same reports; returns what the final's winner earned. */
+    const season = async (factor: number) => {
+      const id = await make([stage('round_robin'), stage('single_elim', { qualifyPerGroup: 2, seeding: 'rank', playoff: true })], { playoffWinnings: factor }, T.slice(4, 6));
+      await ana.ok('POST', `/competitions/${id}/start`);
+      const [game] = open(await get(id));
+      expect((await ana.ok('GET', `/matches/${game.id}`)).playoff).toBeNull();
+      await ana.ok('POST', `/matches/${game.id}/report`, { report: report({}) });
+      await ana.ok('POST', `/competitions/${id}/next-stage`);
+      const [final] = open(await get(id));
+      expect((await ana.ok('GET', `/matches/${final.id}`)).playoff).toEqual({ winnings: factor });
+      await ana.ok('POST', `/matches/${final.id}/report`, { report: report({}, { knockoutWinner: 'home' }) });
+      const log = (await ana.ok('GET', `/matches/${final.id}`)).outcome.summary.home as string[];
+      return { earned: Number(log.find((l) => l.startsWith('Winnings'))!.replace(/\D/g, '')), log };
+    };
+    const normal = await season(1);
+    const doubled = await season(2);
+    expect(normal.earned).toBeGreaterThan(0);
+    expect(doubled.earned).toBe(2 * normal.earned);
+    expect(doubled.log).toContain('Play-off game: winnings x2.');
+    expect(normal.log.some((l) => l.startsWith('Play-off'))).toBe(false);
+  });
+
+  it('starts a stage seeded by hand only with a full order', async () => {
+    const id = await make([stage('single_elim', { seeding: 'manual' })], {}, T.slice(0, 4));
+    refused(await ana.post(`/competitions/${id}/start`), 400, 'put the 4 teams in order');
+    refused(await ana.post(`/competitions/${id}/start`, { order: [T[0], T[1], T[2], T[2]] }), 400, 'exactly once');
+    await ana.ok('POST', `/competitions/${id}/start`, { order: [T[3], T[2], T[1], T[0]] });
+    expect((await get(id)).stages[0].draws['0:1']).toEqual([T[3], T[0], T[2], T[1]]); // seeds 1 v 4, 2 v 3
+  });
+
+  it('waits for the commissioner to seed a later stage by hand', async () => {
+    const id = await make([stage('round_robin'), stage('single_elim', { qualifyPerGroup: 4, seeding: 'manual' })], {}, T.slice(0, 5));
+    await ana.ok('POST', `/competitions/${id}/start`);
+    let c = await playOut(id);
+    expect(c.nextStage.ready).toBe(true);
+    const entrants: number[] = c.nextStage.entrants;
+    expect(entrants).toHaveLength(4);
+    refused(await ana.post(`/competitions/${id}/next-stage`), 400, 'put the 4 teams in order');
+    await ana.ok('POST', `/competitions/${id}/next-stage`, { order: [...entrants].reverse() });
+    c = await get(id);
+    expect(c.stages[1].draws['0:1']).toEqual([entrants[3], entrants[0], entrants[2], entrants[1]]);
+  });
+});

@@ -73,7 +73,13 @@ export interface CompetitionSettings {
   adjustments: PointsAdjustment[];
   /** The format: the stages played in order. */
   stages: StageConfig[];
+  /** Winnings in play-off games are multiplied by this (the 2009 rulebook doubles them). */
+  playoffWinnings: number;
+  /** Squad event: teams entered as squads; the squad table adds up its teams' results. */
+  squads: Squad[];
 }
+
+export interface Squad { name: string; teamIds: number[] }
 
 export interface PointsAdjustment { teamId: number; points: number; reason: string; stage: number }
 
@@ -93,6 +99,8 @@ export const DEFAULT_SETTINGS: CompetitionSettings = {
   tiebreakers: DEFAULT_TIEBREAKERS,
   adjustments: [],
   stages: legacyStages('league'),
+  playoffWinnings: 1,
+  squads: [],
 };
 
 /** Teams-per-coach limit, honouring settings saved before the limit was a number. */
@@ -143,7 +151,22 @@ export function cleanSettings(raw: unknown, format = 'league'): CompetitionSetti
       return [{ teamId: x.teamId, points, reason: typeof x.reason === 'string' ? x.reason.slice(0, 200) : '', stage: wholeNumber(x.stage, 0, 10) }];
     }).slice(0, 200) : [],
     stages: cleanStages(v.stages) ?? legacyStages(format, rounds),
+    playoffWinnings: Math.max(1, wholeNumber(v.playoffWinnings, 1, 3)),
+    squads: cleanSquads(v.squads),
   };
+}
+
+/** Squads as stored: named, at least one team each, no team in two squads. */
+function cleanSquads(raw: unknown): Squad[] {
+  if (!Array.isArray(raw)) return [];
+  const used = new Set<number>();
+  return raw.slice(0, 64).flatMap((q): Squad[] => {
+    const x = (q && typeof q === 'object' ? q : {}) as Record<string, unknown>;
+    const name = typeof x.name === 'string' ? x.name.trim().slice(0, 60) : '';
+    const teamIds = (Array.isArray(x.teamIds) ? x.teamIds : []).filter((t): t is number => typeof t === 'number' && Number.isInteger(t) && !used.has(t)).slice(0, 16);
+    teamIds.forEach((t) => used.add(t));
+    return name && teamIds.length ? [{ name, teamIds }] : [];
+  });
 }
 
 /** A real calendar date written YYYY-MM-DD. */

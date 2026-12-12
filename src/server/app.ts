@@ -195,19 +195,21 @@ export function createApp(db: DB, opts: AppOptions = {}) {
    * Puts stage i's teams in place: everyone who signed up for the first stage, the qualifiers of
    * the stage before for the others, seeded and split into groups. Returns an error, or null.
    */
-  const startStage = (c: CompRow, i: number, st: CompState, signupOrder = false): string | null => {
-    const settings = compSettings(c.settings);
+  /** The teams a stage starts with, in qualifying order, and where each came from (group, place). */
+  const entrantsOf = (c: CompRow, settings: CompetitionSettings, st: CompState, i: number) => {
     const cfg = settings.stages[i];
     const out = new Set(st.withdrawn);
-    let ids: number[];
-    // where each qualifier came from (group, place), to keep group-mates apart in a bracket
     const from = new Map<number, { grp: number; place: number }>();
-    if (i === 0) ids = compTeamIds(c.id).filter((t) => !out.has(t));
-    else {
-      const prev = progressOf(c, settings, st, i - 1).groups;
-      ids = qualifiers(prev, cfg.qualifyPerGroup, cfg.qualifyExtra, st.withdrawn);
-      if (prev.length > 1) prev.forEach((g, grp) => g.ranking.filter((t) => !out.has(t)).forEach((t, place) => from.set(t, { grp, place })));
-    }
+    if (i === 0) return { ids: compTeamIds(c.id).filter((t) => !out.has(t)), from };
+    const prev = progressOf(c, settings, st, i - 1).groups;
+    const ids = qualifiers(prev, cfg.qualifyPerGroup, cfg.qualifyExtra, st.withdrawn);
+    if (prev.length > 1) prev.forEach((g, grp) => g.ranking.filter((t) => !out.has(t)).forEach((t, place) => from.set(t, { grp, place })));
+    return { ids, from };
+  };
+  const startStage = (c: CompRow, i: number, st: CompState, signupOrder = false, order?: unknown): string | null => {
+    const settings = compSettings(c.settings);
+    const cfg = settings.stages[i];
+    const { ids, from } = entrantsOf(c, settings, st, i);
     const label = stageName(cfg, i);
     if (ids.length < 2 && !isFreePlay(cfg.type)) return i === 0 ? 'Need at least 2 teams.' : `${label} needs at least 2 teams.`;
     if (cfg.type === 'page' && ids.length !== 4) return `${label}: a Page playoff needs exactly 4 teams (there are ${ids.length}).`;
@@ -216,6 +218,12 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     const tv: Record<number, number> = {};
     if (mode === 'tv') for (const id of ids) { const row = getTeamRow(id); if (row) tv[id] = teamValue(parseTeam(row), rulesFor(row)).tv; }
     let seeded = seedTeams(ids, mode, { tv });
+    if (mode === 'manual') {
+      const list = Array.isArray(order) ? order.map(Number) : [];
+      if (!list.length) return `${label}: the commissioner sets the seeding; put the ${ids.length} teams in order first.`;
+      if (list.length !== ids.length || new Set(list).size !== ids.length || list.some((t) => !ids.includes(t))) return `${label}: the order must list each of the ${ids.length} teams going through exactly once.`;
+      seeded = list;
+    }
     const oneBracket = (cfg.type === 'single_elim' && (cfg.draw === 'bracket' || cfg.draw === 'redraw')) || (cfg.type === 'double_elim' && cfg.groups === 1);
     if (oneBracket && (from.size || (mode === 'random' && cfg.avoidSameCoach))) {
       const coach = new Map(ids.map((t) => [t, getTeamRow(t)?.coach_id]));
@@ -830,7 +838,11 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     const cur = stages[st.stage];
     const nextIndex = st.stage + 1;
     const nextStage = c.status === 'active' && nextIndex < settings.stages.length && cur
-      ? { index: nextIndex, name: stageName(settings.stages[nextIndex], nextIndex), ready: cur.complete || isFreePlay(settings.stages[st.stage].type) }
+      ? {
+        index: nextIndex, name: stageName(settings.stages[nextIndex], nextIndex), ready: cur.complete || isFreePlay(settings.stages[st.stage].type),
+        // a stage seeded by hand: the teams going through so far, for the commissioner to put in order
+        entrants: settings.stages[nextIndex].seeding === 'manual' ? entrantsOf(c, settings, st, nextIndex).ids : null,
+      }
       : null;
     res.json({
       id: c.id, name: c.name, format: c.format, status: c.status, settings, rulesetId: c.ruleset_id, rules, teams, matches, standings: table, leaders: leaders(c.id, rules),
@@ -1007,7 +1019,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     const problems = validateStages(settings.stages, n);
     if (problems.length) return res.status(400).json({ error: problems[0], details: problems });
     const st: CompState = { stage: -1, stages: [], withdrawn: [] };
-    const err = startStage(c, 0, st, req.body.shuffle === false);
+    const err = startStage(c, 0, st, req.body.shuffle === false, req.body.order);
     if (err) return res.status(400).json({ error: err });
     db.prepare(`UPDATE competitions SET status = 'active' WHERE id = ?`).run(c.id);
     advance(c.id);
@@ -1030,7 +1042,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     try {
       tx(() => {
         db.prepare(`UPDATE matches SET status = 'void' WHERE competition_id = ? AND stage = ? AND status = 'scheduled'`).run(c.id, i);
-        const e = startStage(c, i + 1, st);
+        const e = startStage(c, i + 1, st, false, req.body.order);
         if (e) throw new RuleError(e);
       });
     } catch (e) {
@@ -1098,6 +1110,18 @@ export function createApp(db: DB, opts: AppOptions = {}) {
       for (const t of [home, away]) {
         if (cfg.maxGamesPerTeam && rows.filter((m) => involves(m, t.id)).length >= cfg.maxGamesPerTeam) return res.status(400).json({ error: `${t.name} has played its ${cfg.maxGamesPerTeam} games.` });
       }
+      if (cfg.maxInARow) {
+        for (const t of [home, away]) {
+          const last = rows.filter((m) => involves(m, t.id)).sort((a, b) => b.id - a.id).slice(0, cfg.maxInARow);
+          if (last.length === cfg.maxInARow && last.every((m) => involves(m, home.id) && involves(m, away.id))) {
+            return res.status(400).json({ error: `${t.name} has played its last ${cfg.maxInARow === 1 ? 'game' : `${cfg.maxInARow} games`} against this opponent; play someone else first.` });
+          }
+        }
+      }
+      if (cfg.maxTvGap) {
+        const gap = Math.abs(teamValue(parseTeam(home), rulesFor(home)).tv - teamValue(parseTeam(away), rulesFor(away)).tv);
+        if (gap > cfg.maxTvGap * 1000) return res.status(400).json({ error: `These teams are ${Math.round(gap / 1000)}k Team Value apart; this competition allows at most ${cfg.maxTvGap}k.` });
+      }
       if (cfg.type === 'ladder') {
         const fresh = getComp(c.id)!;
         const fst = compState(fresh);
@@ -1138,7 +1162,10 @@ export function createApp(db: DB, opts: AppOptions = {}) {
       requireConfirmation: comp ? (JSON.parse(comp.settings) as CompetitionSettings).requireConfirmation : true,
       competitionFormat: comp?.format ?? null,
       knockout: ruleOf(m),
+      playoff: comp && m.stage != null && compSettings(comp.settings).stages[m.stage]?.playoff ? { winnings: compSettings(comp.settings).playoffWinnings } : null,
       canWalkover: !!m.competition_id && req.coach!.is_admin === 1 && (m.status === 'scheduled' || m.status === 'submitted'),
+      canDecline: m.status === 'scheduled' && !!comp && m.stage != null && isFreePlay(compSettings(comp.settings).stages[m.stage]?.type ?? 'round_robin') && canEditTeam(req, away)
+        ? { isLoss: compSettings(comp.settings).stages[m.stage].declineIsLoss } : null,
       canSubmit: canEditTeam(req, home) || canEditTeam(req, away),
       canConfirm: m.status === 'submitted' && (req.coach!.is_admin === 1 || ((canEditTeam(req, home) || canEditTeam(req, away)) && m.submitted_by !== req.coach!.id)),
       canRevert: (m.status === 'confirmed' || m.status === 'forfeit') && req.coach!.is_admin === 1,
@@ -1162,7 +1189,10 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     const homeRow = getTeamRow(m.home_team_id)!;
     const awayRow = getTeamRow(m.away_team_id)!;
     const before = { home: homeRow.data, away: awayRow.data };
-    const result = applyMatch(parseTeam(homeRow), parseTeam(awayRow), report, matchRules(m), m.id);
+    const comp = m.competition_id ? getComp(m.competition_id) : null;
+    const compCfg = comp ? compSettings(comp.settings) : null;
+    const playoff = !!compCfg && m.stage != null && !!compCfg.stages[m.stage]?.playoff;
+    const result = applyMatch(parseTeam(homeRow), parseTeam(awayRow), report, matchRules(m), m.id, Math.random, playoff ? compCfg!.playoffWinnings : 1);
     delete result.home.rulesetId;
     delete result.away.rulesetId;
     const after = { home: JSON.stringify(result.home), away: JSON.stringify(result.away) };
@@ -1349,6 +1379,29 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     tx(() => giveWalkover(m, winner, req.coach!.id));
     advance(c.id);
     res.json({ ok: true });
+  }));
+
+  /** The challenged team (the away side of an arranged game) turns the game down. */
+  api.post('/matches/:id/decline', wrap((req, res) => {
+    const m = getMatch(Number(req.params.id));
+    if (!m) return res.status(404).json({ error: 'Match not found.' });
+    const c = m.competition_id ? getComp(m.competition_id) : null;
+    const cfg = c && m.stage != null ? compSettings(c.settings).stages[m.stage] : null;
+    if (!c || !cfg || !isFreePlay(cfg.type)) return res.status(400).json({ error: 'Only an arranged game in open play or on a ladder can be declined.' });
+    if (m.status !== 'scheduled') return res.status(400).json({ error: `Match is ${m.status}.` });
+    const away = getTeamRow(m.away_team_id)!;
+    if (!canEditTeam(req, away)) return res.status(403).json({ error: `Only the coach of ${away.name}, the team challenged, can decline.` });
+    tx(() => {
+      if (cfg.declineIsLoss) giveWalkover(m, m.home_team_id, req.coach!.id);
+      else {
+        db.prepare(`UPDATE matches SET status = 'void' WHERE id = ?`).run(m.id);
+        const text = `Match #${m.id}: ${away.name} declined the game against ${getTeamRow(m.home_team_id)!.name}.`;
+        log(m.home_team_id, req.coach!.id, 'match', text);
+        log(away.id, req.coach!.id, 'match', text);
+      }
+    });
+    advance(c.id);
+    res.json({ ok: true, walkover: cfg.declineIsLoss });
   }));
 
   api.delete('/matches/:id', wrap((req, res) => {

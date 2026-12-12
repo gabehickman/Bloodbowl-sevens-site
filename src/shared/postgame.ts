@@ -358,6 +358,8 @@ function applyInjury(team: Team, p: Player, code: InjuryCode, log: string[]) {
 
 export function applyMatch(
   homeIn: Team, awayIn: Team, report: MatchReport, rules: Ruleset = DEFAULT_RULESET, matchId = 0, rng: () => number = Math.random,
+  /** Multiplies computed winnings, e.g. 2 for play-off games (winnings typed in by hand are kept as they are). */
+  winningsFactor = 1,
 ): MatchApplication {
   const errors = validateReport(homeIn, awayIn, report, rules);
   if (errors.length) throw new RuleError('Invalid match report.', errors);
@@ -368,8 +370,10 @@ export function applyMatch(
   let winner: 'home' | 'away' | null = score[0] > score[1] ? 'home' : score[1] > score[0] ? 'away' : null;
   if (report.conceded) winner = report.conceded === 'home' ? 'away' : 'home';
   const res = (s: 'home' | 'away') => (winner === null ? 'D' : winner === s ? 'W' : 'L') as 'W' | 'D' | 'L';
-  const homeLog = applySide(home, report.home, res('home'), computeWinnings(report, 'home', rules), rules, matchId, penalised(report, 'home'), rng);
-  const awayLog = applySide(away, report.away, res('away'), computeWinnings(report, 'away', rules), rules, matchId, penalised(report, 'away'), rng);
+  const won = (s: 'home' | 'away') => computeWinnings(report, s, rules) * (report[s].winningsOverride != null ? 1 : winningsFactor);
+  const homeLog = applySide(home, report.home, res('home'), won('home'), rules, matchId, penalised(report, 'home'), rng);
+  const awayLog = applySide(away, report.away, res('away'), won('away'), rules, matchId, penalised(report, 'away'), rng);
+  if (winningsFactor !== 1) for (const l of [homeLog, awayLog]) l.unshift(`Play-off game: winnings x${winningsFactor}.`);
   if (report.conceded) (report.conceded === 'home' ? homeLog : awayLog).unshift(report.concededWithoutPenalty ? 'Conceded without penalty (could not field 3 players).' : 'Conceded the match.');
   return { home, away, score, cas, winner, homeLog, awayLog };
 }

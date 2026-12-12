@@ -463,3 +463,21 @@ describe('random redraws', () => {
   });
 });
 
+describe('stage and settings details', () => {
+  it('describes and cleans the open-play limits, play-offs and squads', async () => {
+    const { cleanSettings } = await import('../src/shared/competition.ts');
+    const o = cleanStage({ type: 'open', maxInARow: 2, maxTvGap: 150, declineIsLoss: true }, 0);
+    expect(describeStage(o, 0)).toContain('never the same opponent more than 2 games in a row, at most 150k Team Value apart, declining a challenge gives the challenger a walkover');
+    expect(cleanStage({ type: 'single_elim' }, 1).playoff).toBe(true);
+    expect(cleanStage({ type: 'single_elim', playoff: false }, 1).playoff).toBe(false);
+    expect(cleanStage({ type: 'round_robin', playoff: true }, 1).playoff).toBe(false);
+    expect(describeStage(cleanStage({ type: 'page' }, 1), 1)).toContain('play-off games');
+    expect(FORMAT_TEMPLATES.find((t) => t.id === 'league-playoffs')!.stages.map((x) => x.playoff)).toEqual([false, true]);
+    const set = cleanSettings({ playoffWinnings: 9, squads: [{ name: ' Reds ', teamIds: [1, 2, 'x'] }, { name: 'Blues', teamIds: [2, 3] }, { name: '', teamIds: [4] }, { name: 'Empty', teamIds: [2] }, null] });
+    expect(set.playoffWinnings).toBe(3);
+    expect(set.squads).toEqual([{ name: 'Reds', teamIds: [1, 2] }, { name: 'Blues', teamIds: [3] }]);
+    expect(cleanSettings({}).playoffWinnings).toBe(1);
+    expect(cleanSettings({ squads: 'no' }).squads).toEqual([]);
+  });
+});
+

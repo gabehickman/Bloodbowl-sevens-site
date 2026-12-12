@@ -7,7 +7,7 @@
 
 export type StageType = 'round_robin' | 'swiss' | 'open' | 'ladder' | 'single_elim' | 'double_elim' | 'page' | 'stepladder';
 /** How a stage's teams are put in order before groups and pairings are made. */
-export type Seeding = 'rank' | 'random' | 'signup' | 'tv';
+export type Seeding = 'rank' | 'random' | 'signup' | 'tv' | 'manual';
 export type SeriesType = 'best_of' | 'aggregate';
 /** Single elimination: how each round is paired. */
 export type DrawMode = 'bracket' | 'reseed' | 'redraw' | 'sequential';
@@ -50,6 +50,14 @@ export interface StageConfig {
   finalSeriesType: SeriesType;
   /** Double elimination: if the losers' bracket winner wins the grand final, play it again. */
   grandFinalReset: boolean;
+  /** Open play and ladders: the most games in a row a team may play against the same opponent (0 = any; the 2009 rulebook says 2). */
+  maxInARow: number;
+  /** Open play and ladders: the largest Team Value gap allowed between two teams, in thousands of gold (0 = any). */
+  maxTvGap: number;
+  /** Open play and ladders: a challenged team may decline; true = declining gives the challenger a walkover (the 2009 league challenges). */
+  declineIsLoss: boolean;
+  /** Elimination stages: play-off games, with the play-off prizes set on the competition. */
+  playoff: boolean;
 }
 
 export const STAGE_TYPES: StageType[] = ['round_robin', 'swiss', 'open', 'ladder', 'single_elim', 'double_elim', 'page', 'stepladder'];
@@ -81,6 +89,7 @@ export const SEEDING_LABEL: Record<Seeding, string> = {
   random: 'Random draw',
   signup: 'In sign-up order',
   tv: 'By Team Value, highest first',
+  manual: 'Set by the commissioner when the stage starts',
 };
 
 export const DRAW_LABEL: Record<DrawMode, string> = {
@@ -119,6 +128,10 @@ export const DEFAULT_STAGE: StageConfig = {
   finalGames: 1,
   finalSeriesType: 'best_of',
   grandFinalReset: true,
+  maxInARow: 0,
+  maxTvGap: 0,
+  declineIsLoss: false,
+  playoff: false,
 };
 
 export const stage = (type: StageType, extra: Partial<StageConfig> = {}): StageConfig => ({ ...DEFAULT_STAGE, type, ...extra });
@@ -139,7 +152,7 @@ export function cleanStage(raw: unknown, index = 0): StageConfig {
     name: typeof v.name === 'string' ? v.name.trim().slice(0, 60) : '',
     qualifyPerGroup: index === 0 ? 0 : whole(v.qualifyPerGroup, 2, 1, 64),
     qualifyExtra: index === 0 ? 0 : whole(v.qualifyExtra, 0, 0, 32),
-    seeding: oneOf(v.seeding, ['rank', 'random', 'signup', 'tv'] as const, index === 0 ? 'random' : 'rank'),
+    seeding: oneOf(v.seeding, ['rank', 'random', 'signup', 'tv', 'manual'] as const, index === 0 ? 'random' : 'rank'),
     groups: usesGroups(type) ? whole(v.groups, 1, 1, 32) : 1,
     groupFill: oneOf(v.groupFill, ['snake', 'blocks'] as const, d.groupFill),
     legs: whole(v.legs, d.legs, 1, 4),
@@ -158,6 +171,11 @@ export function cleanStage(raw: unknown, index = 0): StageConfig {
     finalGames,
     finalSeriesType: oneOf(v.finalSeriesType, ['best_of', 'aggregate'] as const, oneOf(v.seriesType, ['best_of', 'aggregate'] as const, d.seriesType)),
     grandFinalReset: typeof v.grandFinalReset === 'boolean' ? v.grandFinalReset : d.grandFinalReset,
+    maxInARow: whole(v.maxInARow, 0, 0, 10),
+    maxTvGap: whole(v.maxTvGap, 0, 0, 5000),
+    declineIsLoss: v.declineIsLoss === true,
+    // elimination stages after a season are play-offs unless switched off
+    playoff: isElimination(type) && (typeof v.playoff === 'boolean' ? v.playoff : index > 0),
   };
 }
 
@@ -195,6 +213,12 @@ const seriesText = (games: number, type: SeriesType) =>
   games === 1 ? 'one game' : type === 'aggregate' ? `${games} legs, most touchdowns on aggregate` : `best of ${games}`;
 
 /** One stage in plain English. */
+const freeLimits = (s: StageConfig) => [
+  s.maxInARow ? `, never the same opponent more than ${plural(s.maxInARow, 'game')} in a row` : '',
+  s.maxTvGap ? `, at most ${s.maxTvGap}k Team Value apart` : '',
+  s.declineIsLoss ? ', declining a challenge gives the challenger a walkover' : '',
+].join('');
+
 export function describeStage(s: StageConfig, i: number, prevGroups = 1): string {
   const parts: string[] = [];
   if (i > 0) {
@@ -205,8 +229,8 @@ export function describeStage(s: StageConfig, i: number, prevGroups = 1): string
   switch (s.type) {
     case 'round_robin': parts.push(`${groups}everyone plays everyone ${LEGS[s.legs]}`); break;
     case 'swiss': parts.push(`${plural(s.rounds, 'Swiss round')}, no rematches where possible, a bye is worth ${s.byePoints === 'none' ? 'nothing' : `a ${s.byePoints}`}`); break;
-    case 'open': parts.push(`open play: arrange games with anyone${s.maxGamesPerPair ? `, at most ${plural(s.maxGamesPerPair, 'game')} per pair` : ''}${s.maxGamesPerTeam ? `, at most ${plural(s.maxGamesPerTeam, 'game')} per team` : ''}${s.minGames ? `, ${plural(s.minGames, 'game')} to be ranked` : ''}`); break;
-    case 'ladder': parts.push(`challenge ladder: challenge up to ${plural(s.challengeRange, 'place')} above; a winning challenger ${s.ladderMove === 'swap' ? 'swaps places' : 'takes the place and everyone between moves down one'}`); break;
+    case 'open': parts.push(`open play: arrange games with anyone${s.maxGamesPerPair ? `, at most ${plural(s.maxGamesPerPair, 'game')} per pair` : ''}${s.maxGamesPerTeam ? `, at most ${plural(s.maxGamesPerTeam, 'game')} per team` : ''}${s.minGames ? `, ${plural(s.minGames, 'game')} to be ranked` : ''}${freeLimits(s)}`); break;
+    case 'ladder': parts.push(`challenge ladder: challenge up to ${plural(s.challengeRange, 'place')} above; a winning challenger ${s.ladderMove === 'swap' ? 'swaps places' : 'takes the place and everyone between moves down one'}${freeLimits(s)}`); break;
     case 'single_elim': parts.push(`${groups}single elimination, ${DRAW_LABEL[s.draw].split(' (')[0].toLowerCase()}${s.thirdPlace ? ', third-place game' : ''}`); break;
     case 'double_elim': parts.push(`${groups}double elimination${s.grandFinalReset ? ', grand final replayed if the losers\' bracket winner wins it' : ', one-game grand final'}`); break;
     case 'page': parts.push('Page playoff: 1v2 and 3v4, then the 1v2 loser plays the 3v4 winner for a place in the final'); break;
@@ -216,6 +240,7 @@ export function describeStage(s: StageConfig, i: number, prevGroups = 1): string
     const ties = seriesText(s.games, s.seriesType);
     const fin = seriesText(s.finalGames, s.finalSeriesType);
     parts.push(ties === fin ? `each tie ${ties}` : `each tie ${ties}, the final ${fin}`);
+    if (s.playoff) parts.push('play-off games');
   }
   if (!(s.type === 'open')) parts.push(`seeding: ${SEEDING_LABEL[s.seeding].toLowerCase()}`);
   const text = parts.join('; ');
@@ -343,4 +368,8 @@ const TEMPLATES: FormatTemplate[] = [
 ];
 
 /** Ready-made formats; every stage after the first is seeded by where its teams finished. */
-export const FORMAT_TEMPLATES: FormatTemplate[] = TEMPLATES.map((t) => ({ ...t, stages: t.stages.map((s, i) => (i > 0 ? { ...s, seeding: 'rank' as const } : s)) }));
+/** Later stages are seeded from the table, and the knockout stages after a season are play-offs. */
+export const FORMAT_TEMPLATES: FormatTemplate[] = TEMPLATES.map((t) => ({
+  ...t,
+  stages: t.stages.map((s, i) => (i > 0 ? { ...s, seeding: 'rank' as const, playoff: isElimination(s.type) } : s)),
+}));

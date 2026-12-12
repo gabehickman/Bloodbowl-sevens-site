@@ -26,6 +26,9 @@ interface MatchDetail extends MatchSummary {
   /** For a game in an elimination stage: the tie it belongs to and what a level score needs. */
   knockout: { games: number; type: 'best_of' | 'aggregate'; game: number; final: boolean; winnerOnDraw: boolean; aggregateBefore: [number, number] | null } | null;
   canWalkover: boolean;
+  playoff: { winnings: number } | null;
+  /** The challenged team may turn the game down; isLoss = declining gives the challenger a walkover. */
+  canDecline: { isLoss: boolean } | null;
   gameNight: GameNightData['gameNight']; gameBudgets: GameNightData['gameBudgets']; mySides: Record<'home' | 'away', boolean>;
   /** Score and Star Player Points recorded on the virtual pitch, if it was used. */
   pitch: PitchRecord | null;
@@ -110,11 +113,17 @@ export function MatchPage() {
       )}
 
       {data.status === 'void' && <div className="alert">This fixture was voided.</div>}
-      {data.knockout && <div className="alert">{tieText(data.knockout)}</div>}
+      {data.knockout && <div className="alert">{data.playoff ? <b>Play-off game. </b> : null}{tieText(data.knockout)}{data.playoff && data.playoff.winnings > 1 ? ` Winnings are multiplied by ${data.playoff.winnings}.` : ''}</div>}
       {data.status === 'forfeit' && (
         <div className="alert warn">
           {data.bothLose ? 'Not played: the commissioner recorded a loss for both teams.' : `Not played: a walkover to ${data.winnerId === data.home?.id ? data.home?.name : data.away?.name}.`}
           {data.canRevert && <> <button className="small ghost" onClick={() => confirm('Undo this walkover? The game goes back to being unplayed.') && run(() => api.post(`/matches/${id}/revert`), 'Walkover undone.')}>Undo walkover</button></>}
+        </div>
+      )}
+      {data.canDecline && (
+        <div className="card row" style={{ marginBottom: '1rem' }}>
+          <span><b>{data.home?.name}</b> challenged {data.away?.name}.{data.canDecline.isLoss ? ' Declining gives them a walkover.' : ''}</span>
+          <button className="small ghost" onClick={() => confirm(data.canDecline!.isLoss ? `Decline? ${data.home?.name} gets a walkover.` : 'Decline this game?') && run(() => api.post(`/matches/${id}/decline`), 'Game declined.')}>Decline</button>
         </div>
       )}
       {data.canWalkover && (
@@ -323,9 +332,9 @@ function ReportForm({ data, rules, initial, onSubmit, isAdmin }: {
             </select>
           </div>
           {report.conceded && (
-            <label className="row" style={{ margin: 0 }} title="Allowed when a team cannot put 3 players on the Line of Scrimmage">
+            <label className="row" style={{ margin: 0 }} title="Allowed when a team cannot put 3 players on the Line of Scrimmage, or (BB2025 leagues) when a coach concedes a fixture because of real-life commitments. The winner then gets two MVPs; set its winnings to D6 x 10k if you follow the BB2025 rule.">
               <input type="checkbox" checked={!!report.concededWithoutPenalty} onChange={(e) => setReport({ ...report, concededWithoutPenalty: e.target.checked })} />
-              Without penalty (could not field 3 players)
+              Without penalty (could not field 3 players, or real-life commitments)
             </label>
           )}
           {needsDecider(data.knockout, score) && !report.conceded && (

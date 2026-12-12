@@ -21,7 +21,7 @@ interface CompDetail {
   teams: TeamSummary[]; matches: MatchSummary[]; standings: Standing[];
   leaders: Record<'td' | 'cas' | 'cmp' | 'int' | 'mvp' | 'spp', Leader[]>;
   stage: number; stages: StageView[]; withdrawn: number[]; champion: number | null; validation: string[];
-  nextStage: { index: number; name: string; ready: boolean } | null;
+  nextStage: { index: number; name: string; ready: boolean; entrants: number[] | null } | null;
 }
 /** A one-stage competition's stage is just its table, bracket or ladder. */
 const plainName = (cfg: StageConfig) => (cfg.type === 'ladder' ? 'Ladder' : isElimination(cfg.type) ? 'Bracket' : 'Table');
@@ -37,6 +37,7 @@ export function CompetitionPage() {
   const [joinId, setJoinId] = useState('');
   const [editing, setEditing] = useState(false);
   const [opp, setOpp] = useState({ mine: '', theirs: '' });
+  const [seedOrder, setSeedOrder] = useState<number[]>([]);
   const [tab, setTab] = useState<'table' | 'fixtures' | 'leaders' | 'activity'>('table');
   if (!data) return <Loading error={error} />;
 
@@ -66,6 +67,13 @@ export function CompetitionPage() {
     return Math.abs(gap) <= curCfg.challengeRange;
   })());
 
+  // a stage seeded by hand: the teams to put in order, kept in the order the commissioner chose
+  const toSeed = !me?.is_admin ? null
+    : data.status === 'signup' && cfgs[0].seeding === 'manual' ? data.teams.map((t) => t.id)
+    : data.nextStage?.ready && data.nextStage.entrants ? data.nextStage.entrants : null;
+  const ordered = toSeed ? [...seedOrder.filter((t) => toSeed.includes(t)), ...toSeed.filter((t) => !seedOrder.includes(t))] : [];
+  const orderBody = toSeed ? { order: ordered } : {};
+
   return (
     <>
       <PageHeader
@@ -84,12 +92,12 @@ export function CompetitionPage() {
           <>
             {data.status === 'signup' && (
               <button className="primary" disabled={data.validation.length > 0 || (data.teams.length < 2 && !isFreePlay(cfgs[0].type))}
-                title={data.validation[0] ?? ''} onClick={() => act(() => api.post(`/competitions/${id}/start`))}>
+                title={data.validation[0] ?? ''} onClick={() => act(() => api.post(`/competitions/${id}/start`, orderBody))}>
                 {isFreePlay(cfgs[0].type) ? 'Start' : 'Start & generate fixtures'}
               </button>
             )}
             {data.nextStage?.ready && (
-              <button className="primary" onClick={() => confirm(`Start ${data.nextStage!.name}?${isFreePlay(curCfg.type) ? ' Games not yet played in this stage are voided.' : ''}`) && act(() => api.post(`/competitions/${id}/next-stage`))}>
+              <button className="primary" onClick={() => confirm(`Start ${data.nextStage!.name}?${isFreePlay(curCfg.type) ? ' Games not yet played in this stage are voided.' : ''}`) && act(() => api.post(`/competitions/${id}/next-stage`, orderBody))}>
                 Start {data.nextStage.name}
               </button>
             )}
@@ -124,9 +132,28 @@ export function CompetitionPage() {
         <div className="alert ok">Every game is played. Check the table (and any points adjustments), then press Finish to crown the champion.</div>
       )}
       {data.nextStage && !data.nextStage.ready && (
-        <div className="alert">Next: <b>{data.nextStage.name}</b>. It starts {isElimination(curCfg.type) ? 'by itself' : 'when the commissioner presses Start'} once every game of {data.stages[data.stage].name} is played.</div>
+        <div className="alert">Next: <b>{data.nextStage.name}</b>. It starts {isElimination(curCfg.type) && !data.nextStage.entrants ? 'by itself' : 'when the commissioner presses Start'} once every game of {data.stages[data.stage].name} is played.</div>
       )}
 
+      {toSeed && toSeed.length > 0 && (
+        <section className="panel">
+          <h2>Seeding for {data.status === 'signup' ? stageName(cfgs[0], 0) : data.nextStage!.name}</h2>
+          <p className="muted">You set this stage's seeding. Put the teams in order, best seed first, then press Start.</p>
+          <ol className="tiebreak-list seed-list">
+            {ordered.map((t, i) => {
+              const team = data.teams.find((x) => x.id === t);
+              const move = (d: number) => { const n = [...ordered]; [n[i], n[i + d]] = [n[i + d], n[i]]; setSeedOrder(n); };
+              return (
+                <li key={t}>
+                  <span>{team?.name ?? `Team ${t}`}{team ? <span className="muted"> · {team.coachName}</span> : null}</span>
+                  <button type="button" className="small ghost" disabled={i === 0} onClick={() => move(-1)} aria-label={`Move ${team?.name ?? t} up`}>↑</button>
+                  <button type="button" className="small ghost" disabled={i === ordered.length - 1} onClick={() => move(1)} aria-label={`Move ${team?.name ?? t} down`}>↓</button>
+                </li>
+              );
+            })}
+          </ol>
+        </section>
+      )}
       {canJoin && (joinable.length > 0 || wrongRuleset.length > 0) && (
         <section className="panel join-panel">
           <h2>Enter a team</h2>

@@ -282,6 +282,12 @@ describe('post-game details', () => {
     expect(r.cas).toEqual([0, 0]); // the league table counts only casualties that earned SPP
     expect(r.homeLog.join(' ')).toContain('2 other casualties');
     expect(r.homeLog.join(' ')).toContain('Fielded 2 Journeymen');
+    // a play-off multiplier leaves winnings typed in by hand alone, and doubles the rest
+    const p = applyMatch(humans(), humans(), base({ home: { players: {}, winningsOverride: 123_000, mistakesRoll: 6, mistakesLoss: 0 }, away: { players: {}, mistakesRoll: 6, mistakesLoss: 0 } }), HYBRID, 1, Math.random, 2);
+    expect(p.home.treasury - humans().treasury).toBe(123_000);
+    const plain = applyMatch(humans(), humans(), base({ away: { players: {}, mistakesRoll: 6, mistakesLoss: 0 } }), HYBRID, 1);
+    expect(p.away.treasury - humans().treasury).toBe(2 * (plain.away.treasury - humans().treasury));
+    expect(p.homeLog[0]).toBe('Play-off game: winnings x2.');
   });
 
   it('gives a conceding home team nothing and the away team the full gate', () => {
