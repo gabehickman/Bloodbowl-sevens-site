@@ -407,3 +407,52 @@ describe('post-game input checks', () => {
     expect(validateReport(t, t, { fanAttendance: 2, home: {} as never, away: { players: {} } }, HYBRID).join()).toContain('missing player lines');
   });
 });
+
+describe('Getting Even and Temporary Retirement (BB2025 league play)', () => {
+  const base = (over: Partial<MatchReport> = {}): MatchReport => ({ fanAttendance: 6, home: { players: {} }, away: { players: {} }, ...over });
+  const quiet = { mistakesRoll: 6, mistakesLoss: 0, fansRoll: 3 };
+  const eleven = () => buildNewTeam(request('human', ['Blitzer', 'Thrower', 'Catcher', ...Array(8).fill('Lineman')], { rerolls: 1, veteranIndex: -1 }), CLASSIC);
+
+  it('rolls Getting Even after a lasting casualty and lets the coach name the Hatred keyword', () => {
+    const t = eleven();
+    const victim = t.players[0];
+    // every die lands on 6: Getting Even succeeds
+    const r = applyMatch(t, eleven(), base({ home: { players: { [victim.id]: { played: true, injury: 'li-AV' } }, ...quiet }, away: { players: {}, ...quiet } }), CLASSIC, 1, () => 0.99);
+    const p = r.home.players.find((x) => x.id === victim.id)!;
+    expect(p.pendingHatred).toBe(true);
+    expect(r.homeLog.join(' ')).toMatch(/Getting Even: #\d+ .* rolled 6 and gains Hatred/);
+    expect(() => act(r.home, { type: 'set_hatred', playerId: p.id, keyword: 'Lineman' }, CLASSIC)).toThrow(/cannot name/);
+    const t2 = act(r.home, { type: 'set_hatred', playerId: p.id, keyword: 'Orc' }, CLASSIC);
+    const p2 = t2.players.find((x) => x.id === p.id)!;
+    expect(p2.hatred).toEqual(['Orc']);
+    expect(playerProfile(t2, p2).skills.map((s) => s.name)).toContain('Hatred (Orc)');
+    expect(() => act(t2, { type: 'set_hatred', playerId: p.id, keyword: 'Elf' }, CLASSIC)).toThrow(/no Hatred to choose/);
+    // a low roll gains nothing, and Badly Hurt never rolls
+    const low = applyMatch(t, eleven(), base({ home: { players: { [victim.id]: { played: true, injury: 'sh' } }, ...quiet }, away: { players: {}, ...quiet } }), CLASSIC, 1, () => 0);
+    expect(low.home.players.find((x) => x.id === victim.id)!.pendingHatred).toBeFalsy();
+    const bh = applyMatch(t, eleven(), base({ home: { players: { [victim.id]: { played: true, injury: 'bh' } }, ...quiet }, away: { players: {}, ...quiet } }), CLASSIC, 1, () => 0.99);
+    expect(bh.homeLog.join(' ')).not.toMatch(/Getting Even/);
+  });
+
+  it('retires a player with a Lasting Injury for the season, out of CTV, and heals them in the off-season', () => {
+    let t = eleven();
+    const p = t.players[0];
+    expect(() => act(t, { type: 'temp_retire', playerId: p.id }, CLASSIC)).toThrow(/Lasting Injury/);
+    t.players[0].injuries.push({ kind: 'stat', stat: 'AV', label: 'Neck Injury (-1 AV)' } as never);
+    expect(() => act(t, { type: 'temp_retire', playerId: p.id }, { ...CLASSIC, injuries: 'sevens' })).toThrow(/core injury table/);
+    const ctvBefore = teamValue(t, CLASSIC).ctv;
+    t = act(t, { type: 'temp_retire', playerId: p.id }, CLASSIC);
+    expect(t.players[0]).toMatchObject({ tempRetired: true, missNextGame: true });
+    expect(teamValue(t, CLASSIC).ctv).toBe(ctvBefore - playerValue(t, t.players[0]));
+    // games go by: the player stays out
+    const r = applyMatch(t, eleven(), base({ home: { players: {}, ...quiet }, away: { players: {}, ...quiet } }), CLASSIC, 1, () => 0.5);
+    expect(r.home.players[0]).toMatchObject({ tempRetired: true, missNextGame: true });
+    // off-season: 4+ heals the reduction and the player is back
+    const healed = act(r.home, { type: 'offseason_rolls' }, CLASSIC, () => 0.99);
+    expect(healed.players[0]).toMatchObject({ tempRetired: false, missNextGame: false });
+    expect(healed.players[0].injuries.filter((i) => i.kind === 'stat')).toHaveLength(0);
+    const sore = act(r.home, { type: 'offseason_rolls' }, CLASSIC, () => 0);
+    expect(sore.players[0].injuries.filter((i) => i.kind === 'stat')).toHaveLength(1);
+    expect(sore.players[0].tempRetired).toBe(false);
+  });
+});

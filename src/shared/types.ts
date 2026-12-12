@@ -90,6 +90,12 @@ export interface Player {
   status: PlayerStatus;
   career: CareerStats;
   journeyman?: boolean;
+  /** Temporarily Retiring (BB2025): sits out the rest of the season after a Lasting Injury. */
+  tempRetired?: boolean;
+  /** Hatred (X) keywords gained through Getting Even. */
+  hatred?: string[];
+  /** Getting Even rolled a 4+: the coach picks a keyword of the player who caused the Casualty. */
+  pendingHatred?: boolean;
   /** Cost paid when hired (base cost of the positional). */
   hiredCost: number;
   /** Extra value (e.g. kept after a pro-team offer in Sevens advancement). */

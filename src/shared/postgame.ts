@@ -233,7 +233,7 @@ function applySide(
   const sevens = rules.progression === 'sevens';
   const awards = teamAwards(team.rosterId, rules.sppAwards);
   // Players who were due to miss this game have now served it.
-  const served = activePlayers(team).filter((p) => p.missNextGame);
+  const served = activePlayers(team).filter((p) => p.missNextGame && !p.tempRetired);
   for (const p of served) p.missNextGame = false;
   const eligible: string[] = [];
 
@@ -255,6 +255,13 @@ function applySide(
       if (spp) p.sppEarned += spp;
     }
     applyInjury(team, p, line.injury ?? 'none', log);
+    // Getting Even (BB2025 League Play): after a Seriously Hurt, Serious Injury or Lasting Injury, 4+ gains Hatred
+    const inj = line.injury ?? 'none';
+    if (rules.injuries === 'core' && p.status === 'active' && (inj === 'sh' || inj === 'si' || inj.startsWith('li-'))) {
+      const roll = 1 + Math.floor(rng() * 6);
+      if (roll >= 4) { p.pendingHatred = true; log.push(`Getting Even: #${p.number} ${p.name} rolled ${roll} and gains Hatred: choose a keyword of the player who caused the Casualty on the team page.`); }
+      else log.push(`Getting Even: #${p.number} ${p.name} rolled ${roll}, no Hatred.`);
+    }
   }
   if (conceded && rules.progression === 'spp') log.push('SPP earned in this game are lost (conceded).');
   // Sevens: any player not removed as a Casualty in this game may gain the skill, including those who sat it out.

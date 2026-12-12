@@ -101,6 +101,7 @@ export function playerProfile(team: Team, player: Player): PlayerProfile {
     skills: [
       ...pos.skills.map((s) => ({ name: s, source: 'base' as const })),
       ...player.advancements.filter((a) => a.kind === 'skill').map((a) => ({ name: (a as { skill: string }).skill, source: 'gained' as const })),
+      ...(player.hatred ?? []).map((k) => ({ name: `Hatred (${k})`, source: 'gained' as const })),
     ],
     injuries: player.injuries.map((i) => i.label),
     value: playerValue(team, player),
@@ -351,9 +352,13 @@ export const callUpCandidates = (team: Team, rules: Ruleset = DEFAULT_RULESET) =
   rules.progression === 'sevens' ? activePlayers(team).filter((p) => p.advancements.some((a) => a.kind === 'skill')) : [];
 const nigglingPlayers = (team: Team, rules: Ruleset) =>
   rules.injuries === 'core' ? activePlayers(team).filter((p) => p.injuries.some((i) => i.kind === 'niggling')) : [];
+/** Off-season (BB2025): Temporarily Retiring players roll to heal, and gained Hatred may fade. */
+const recoveringPlayers = (team: Team) => activePlayers(team).filter((p) => p.tempRetired || p.hatred?.length);
+/** Keywords a Hatred (X) can never name (BB2025 Getting Even). */
+export const HATRED_BANNED = ['Big Guy', 'Blitzer', 'Blocker', 'Catcher', 'Lineman', 'Runner', 'Special', 'Thrower'];
 /** Rolls that must be made (and saved) before a re-draft: Emergency Call-ups (Sevens), Niggling recovery (core). */
 export const offseasonRollsDue = (team: Team, rules: Ruleset = DEFAULT_RULESET) =>
-  team.offseasonRolled !== (team.season ?? 1) && (callUpCandidates(team, rules).length > 0 || nigglingPlayers(team, rules).length > 0);
+  team.offseasonRolled !== (team.season ?? 1) && (callUpCandidates(team, rules).length > 0 || nigglingPlayers(team, rules).length > 0 || recoveringPlayers(team).length > 0);
 
 // ---------------------------------------------------------------- team actions
 
@@ -386,6 +391,8 @@ export type TeamAction =
   | { type: 'set_crest'; crest: unknown }
   | { type: 'notes'; notes: string }
   | { type: 'offseason_rolls' }
+  | { type: 'temp_retire'; playerId: string }
+  | { type: 'set_hatred'; playerId: string; keyword: string }
   | { type: 'redraft'; keep: string[]; rerolls: number; apothecary: boolean; assistantCoaches: number; cheerleaders: number }
   | { type: 'retire_team' }
   | {
@@ -744,8 +751,47 @@ export function applyTeamAction(
           return roll < 4;
         });
       }
+      // Temporarily Retiring players: each characteristic reduction heals on 4+ (+1 with an Apothecary); they are back next season.
+      for (const p of activePlayers(team).filter((x) => x.tempRetired)) {
+        p.injuries = p.injuries.filter((inj) => {
+          if (inj.kind !== 'stat') return true;
+          const roll = die(6) + (team.apothecary ? 1 : 0);
+          notes.push(`#${p.number} ${p.name}: ${inj.label} ${roll >= 4 ? 'healed' : 'remains'} (rolled ${roll}).`);
+          return roll < 4;
+        });
+        p.tempRetired = false;
+        p.missNextGame = false;
+        notes.push(`#${p.number} ${p.name} is back from Temporary Retirement.`);
+      }
+      // Hatred gained through Getting Even fades on 4+.
+      for (const p of activePlayers(team).filter((x) => x.hatred?.length)) {
+        p.hatred = p.hatred!.filter((h) => {
+          const roll = die(6);
+          notes.push(`#${p.number} ${p.name}: Hatred (${h}) ${roll >= 4 ? 'fades' : 'stays'} (rolled ${roll}).`);
+          return roll < 4;
+        });
+      }
       team.offseasonRolled = team.season ?? 1;
       return { team, message: `Off-season rolls: ${notes.join(' ')}` };
+    }
+    case 'temp_retire': {
+      if (rules.injuries !== 'core') throw new RuleError('Temporary Retirement is for leagues using the core injury table.');
+      const p = findPlayer(action.playerId);
+      if (p.status !== 'active' || p.tempRetired) throw new RuleError('That player cannot be Temporarily Retired.');
+      if (!p.injuries.some((i) => i.kind === 'stat')) throw new RuleError('Only a player with a Lasting Injury can be Temporarily Retired.');
+      p.tempRetired = true;
+      p.missNextGame = true;
+      return { team, message: `#${p.number} ${p.name} is Temporarily Retiring: out for the rest of the season, not counted in CTV, rolls to heal in the off-season.` };
+    }
+    case 'set_hatred': {
+      const p = findPlayer(action.playerId);
+      if (!p.pendingHatred) throw new RuleError('This player has no Hatred to choose.');
+      const kw = String(action.keyword ?? '').trim().replace(/\s+/g, ' ');
+      if (kw.length < 2 || kw.length > 30) throw new RuleError('Name the keyword (2–30 letters).');
+      if (HATRED_BANNED.some((b) => b.toLowerCase() === kw.toLowerCase())) throw new RuleError(`Hatred cannot name ${HATRED_BANNED.join(', ')}.`);
+      p.hatred = [...(p.hatred ?? []), kw];
+      p.pendingHatred = false;
+      return { team, message: `#${p.number} ${p.name} gains Hatred (${kw}).` };
     }
     case 'redraft': {
       const budget = redraftBudget(team, rules);

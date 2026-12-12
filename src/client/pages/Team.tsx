@@ -3,10 +3,10 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api } from '../api.ts';
 import { useAuth } from '../main.tsx';
 import { Loading, Modal, fmtDate, gp, useApi } from '../util.tsx';
-import { getRoster, categoryName } from '../../shared/rules.ts';
+import { ROSTERS, getRoster, categoryName } from '../../shared/rules.ts';
 import { MAX_ADVANCEMENTS } from '../../shared/config.ts';
 import {
-  advancementCost, activePlayers, canLevelUp, eligibleSkills, isLinemanType, nextAdvancementAt, playerProfile, positionMax,
+  HATRED_BANNED, advancementCost, activePlayers, canLevelUp, eligibleSkills, isLinemanType, nextAdvancementAt, playerProfile, positionMax,
   rerollPurchaseCost, type TeamAction, type TeamValue,
 } from '../../shared/engine.ts';
 import type { Ruleset } from '../../shared/ruleset.ts';
@@ -188,7 +188,9 @@ export function TeamPage() {
                         <div className="ppos">{posName(p.positionId)}{sppMode ? ` · ${prof.level}` : ''}</div>
                         <div className="row" style={{ gap: '0.25rem', marginTop: 2 }}>
                           {p.id === team.veteranId && <span className="badge gold" title="Team Veteran">Veteran</span>}
-                          {p.missNextGame && <span className="badge red" title="Misses the next game">MNG</span>}
+                          {p.tempRetired ? <span className="badge" title="Temporarily Retiring: out for the rest of the season">TR</span>
+                            : p.missNextGame && <span className="badge red" title="Misses the next game">MNG</span>}
+                          {p.pendingHatred && canEdit && <button className="badge gold link" onClick={() => setModal({ kind: 'edit', playerId: p.id })} title="Getting Even: choose the Hatred keyword">Choose Hatred</button>}
                           {p.journeyman && <span className="badge">Journeyman</span>}
                           {p.status === 'dead' && <span className="badge red">Dead</span>}
                           {p.status === 'retired' && <span className="badge">Released</span>}
@@ -273,7 +275,7 @@ export function TeamPage() {
 
       {modal?.kind === 'hire' && <HireModal team={team} rules={rules} onClose={() => setModal(null)} act={act} />}
       {modal?.kind === 'advance' && <AdvanceModal team={team} rules={rules} player={playerById(modal.playerId)} onClose={() => setModal(null)} act={act} />}
-      {modal?.kind === 'edit' && <EditPlayerModal team={team} player={playerById(modal.playerId)} onClose={() => setModal(null)} act={act} canRelease={rules.allowFiring} rulesName={rules.name} />}
+      {modal?.kind === 'edit' && <EditPlayerModal team={team} player={playerById(modal.playerId)} onClose={() => setModal(null)} act={act} canRelease={rules.allowFiring} rulesName={rules.name} coreInjuries={rules.injuries === 'core'} />}
       {modal?.kind === 'player' && <PlayerCard team={team} rules={rules} player={playerById(modal.playerId)} image={summary.image} onClose={() => setModal(null)} />}
       {modal?.kind === 'friendly' && <FriendlyModal teamId={Number(id)} rulesetId={summary.rulesetId} onClose={() => setModal(null)} />}
       {modal?.kind === 'adjust' && <AdjustModal team={team} rules={rules} onClose={() => setModal(null)} act={act} />}
@@ -513,10 +515,15 @@ function AdvanceModal({ team, rules, player, onClose, act }: { team: Team; rules
   );
 }
 
-function EditPlayerModal({ team, player, onClose, act, canRelease, rulesName }: {
-  team: Team; player: Player; onClose: () => void; act: Act; canRelease: boolean; rulesName: string;
+/** Keywords a Hatred can name: every keyword on the team lists, except the banned ones. */
+const HATRED_KEYWORDS = [...new Set(ROSTERS.flatMap((r) => r.positions.flatMap((p) => p.keywords ?? [])))]
+  .filter((k) => !HATRED_BANNED.includes(k)).sort();
+
+function EditPlayerModal({ team, player, onClose, act, canRelease, rulesName, coreInjuries }: {
+  team: Team; player: Player; onClose: () => void; act: Act; canRelease: boolean; rulesName: string; coreInjuries: boolean;
 }) {
   const roster = getRoster(team.rosterId)!;
+  const [hatred, setHatred] = useState('');
   const [name, setName] = useState(player.name);
   const [number, setNumber] = useState(player.number);
   const posName = roster.positions.find((p) => p.id === player.positionId)?.name ?? '';
@@ -543,6 +550,27 @@ function EditPlayerModal({ team, player, onClose, act, canRelease, rulesName }: 
       <p className="muted" style={{ marginTop: '0.6rem', fontSize: '0.85rem' }}>
         Released players stay in the team history but no longer count toward the roster or team value.
       </p>
+      {player.pendingHatred && (
+        <div className="card" style={{ marginTop: '0.8rem' }}>
+          <div className="title">Getting Even: Hatred</div>
+          <p className="muted" style={{ marginTop: 0, fontSize: '0.9rem' }}>This player rolled 4+ after their Casualty. Pick one keyword of the player who caused it (not {HATRED_BANNED.join(', ')}).</p>
+          <div className="row">
+            <input list="hatred-keywords" value={hatred} onChange={(e) => setHatred(e.target.value)} placeholder="e.g. Orc, Elf, Skaven" maxLength={30} style={{ flex: '1 1 10rem', minWidth: 0 }} aria-label="Hatred keyword" />
+            <datalist id="hatred-keywords">{HATRED_KEYWORDS.map((k) => <option key={k} value={k} />)}</datalist>
+            <button className="primary" disabled={!hatred.trim()} onClick={async () => { if (await act({ type: 'set_hatred', playerId: player.id, keyword: hatred })) onClose(); }}>Gain Hatred</button>
+          </div>
+        </div>
+      )}
+      {coreInjuries && player.status === 'active' && !player.tempRetired && player.injuries.some((i) => i.kind === 'stat') && (
+        <div className="card" style={{ marginTop: '0.8rem' }}>
+          <div className="title">Temporarily Retire</div>
+          <p className="muted" style={{ marginTop: 0, fontSize: '0.9rem' }}>
+            Give a player with a Lasting Injury the rest of the season off. They stay on the roster (and count towards 16) but miss every game and leave CTV.
+            In the off-season each characteristic reduction heals on a 4+ (+1 with an Apothecary).
+          </p>
+          <button onClick={async () => { if (confirm(`Temporarily retire ${player.name} for the rest of the season?`) && await act({ type: 'temp_retire', playerId: player.id })) onClose(); }}>Temporarily retire</button>
+        </div>
+      )}
     </Modal>
   );
 }
@@ -563,7 +591,7 @@ function PlayerCard({ team, rules, player, image, onClose }: { team: Team; rules
           <div className="muted">{pos.name} · {sppMode ? `${prof.level} · ` : ''}value {gp(prof.value)}</div>
           <div className="row" style={{ gap: '0.3rem', marginTop: 4 }}>
             {player.id === team.veteranId && <span className="badge gold">Veteran</span>}
-            {player.missNextGame && <span className="badge red">Misses next game</span>}
+            {player.tempRetired ? <span className="badge">Temporarily Retiring</span> : player.missNextGame && <span className="badge red">Misses next game</span>}
             {player.status !== 'active' && <span className="badge red">{player.status === 'dead' ? 'Dead' : 'Released'}</span>}
           </div>
         </div>
