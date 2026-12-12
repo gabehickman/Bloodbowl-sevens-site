@@ -1,12 +1,13 @@
 /**
  * Fills a league with demo data through the real API, so every rule is applied exactly as in play:
- * 8 coaches, 16 teams, a league half-way through its season, a Sevens cup waiting for its final,
+ * 8 coaches, 16 teams, a league half-way through its season (play-offs to follow), a Sevens cup waiting for its final,
  * an open ladder, a league still taking sign-ups, and a friendly paused on the virtual pitch.
  * Used by scripts/demo.ts (npm run demo) and checked by test/demo.test.ts.
  */
 import { getRoster } from '../src/shared/rules.ts';
 import { injuryOptions, type InjuryCode } from '../src/shared/postgame.ts';
 import type { Team } from '../src/shared/types.ts';
+import { FORMAT_TEMPLATES } from '../src/shared/stages.ts';
 
 export const DEMO_PIN = '1234';
 export const DEMO_COACHES = ['Morgan', 'Alex', 'Jordan', 'Riley', 'Casey', 'Taylor', 'Sam', 'Jamie'] as const;
@@ -193,8 +194,11 @@ export async function seedDemo(base: string, log: (s: string) => void = () => {}
 
   // ------------------------------------------------------------ Winter League: round 4 of 5
   const w = (await morgan.ok('POST', '/competitions', {
-    name: 'Winter League', format: 'league', rulesetId: HYBRID,
-    settings: { description: 'Six teams, one round robin. Round 4 is under way.' },
+    name: 'Winter League', rulesetId: HYBRID,
+    settings: {
+      description: 'Six teams, one round robin, then the top four play off. Round 4 is under way.',
+      stages: FORMAT_TEMPLATES.find((t) => t.id === 'league-playoffs')!.stages,
+    },
   })).id as number;
   for (const id of Object.values(winter)) await teamCoach.get(id)!.ok('POST', `/competitions/${w}/join`, { teamId: id });
   await morgan.ok('POST', `/competitions/${w}/start`);
@@ -208,7 +212,7 @@ export async function seedDemo(base: string, log: (s: string) => void = () => {}
   await play(morgans, { leaveSubmitted: true, submitter: morgans.home.id === winter.griffins ? 'away' : 'home' });
   const others = r4.filter((m) => m !== morgans);
   await play(others[0]);
-  competitions.push({ id: w, name: 'Winter League', state: 'round 4 of 5: one result waiting for Morgan to confirm, one game still to play' });
+  competitions.push({ id: w, name: 'Winter League', state: 'round 4 of 5: one result waiting for Morgan to confirm, one game still to play; top-four play-offs after' });
   log('Winter League: 3 rounds played');
 
   // ------------------------------------------------------------ Official Sevens Cup: semi-finals played

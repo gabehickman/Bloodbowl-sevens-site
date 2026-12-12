@@ -103,6 +103,46 @@ export function bracketOrder(size: number): number[] {
 
 export const nextPow2 = (n: number) => { let s = 1; while (s < n) s *= 2; return s; };
 
+/**
+ * Rearranges a seed list so that teams which should not meet early (from the same group, or of the
+ * same coach) sit in different parts of the bracket, as the World Cup draw keeps group-mates apart
+ * until the final. Only teams of the same tier swap places (a group winner with another group
+ * winner, a runner-up with another runner-up), so every tier still meets the tier it was drawn
+ * against. `conflict` scores how much two teams should be kept apart (0 = not at all).
+ */
+export function spreadBracket(seeded: number[], tierOf: (id: number) => number, conflict: (a: number, b: number) => number): number[] {
+  const size = nextPow2(seeded.length);
+  const order = bracketOrder(size);
+  const slots = order.map((s) => seeded[s - 1] ?? null);
+  const levels = Math.log2(size);
+  // two slots meet in the round given by the highest bit in which they differ; the final costs nothing
+  const weight = (i: number, j: number) => { const lvl = Math.floor(Math.log2(i ^ j)) + 1; return lvl >= levels ? 0 : 4 ** (levels - lvl); };
+  const costOf = (k: number) => {
+    let sum = 0;
+    const a = slots[k];
+    if (a == null) return 0;
+    for (let j = 0; j < size; j++) { const b = slots[j]; if (j !== k && b != null) sum += conflict(a, b) * weight(k, j); }
+    return sum;
+  };
+  for (let improved = true, guard = 0; improved && guard < 200; guard++) {
+    improved = false;
+    for (let i = 0; i < size && !improved; i++) {
+      for (let j = i + 1; j < size && !improved; j++) {
+        const a = slots[i];
+        const b = slots[j];
+        if (a == null || b == null || tierOf(a) !== tierOf(b)) continue;
+        const before = costOf(i) + costOf(j);
+        [slots[i], slots[j]] = [b, a];
+        if (costOf(i) + costOf(j) < before) improved = true;
+        else [slots[i], slots[j]] = [a, b];
+      }
+    }
+  }
+  const out = [...seeded];
+  order.forEach((s, i) => { if (slots[i] != null) out[s - 1] = slots[i]!; });
+  return out;
+}
+
 /** Splits seeded teams into groups: snake (1-2-3-4, 8-7-6-5…) keeps them balanced; blocks fills each in turn. */
 export function makeGroups(ids: number[], groups: number, fill: 'snake' | 'blocks'): number[][] {
   const g = Math.max(1, Math.min(groups, ids.length || 1));
@@ -399,6 +439,22 @@ function eliminationRanking(teams: number[], champion: number | null, outRound: 
   return [...(champion != null ? [champion] : []), ...top, ...rest];
 }
 
+/** A random draw in pairs: where two teams of one coach are drawn together, swap one of them with a team from another pair. */
+function splitCoaches(pairs: (number | null)[], coach: Record<number, number>) {
+  const clash = (x: number | null, y: number | null) => x != null && y != null && coach[x] != null && coach[x] === coach[y];
+  for (let i = 0; i < pairs.length; i += 2) {
+    if (!clash(pairs[i], pairs[i + 1])) continue;
+    for (let j = 0; j < pairs.length; j++) {
+      if (j === i || j === i + 1) continue;
+      const partner = j % 2 ? j - 1 : j + 1;
+      if (!clash(pairs[i], pairs[j]) && !clash(pairs[i + 1], pairs[partner])) {
+        [pairs[i + 1], pairs[j]] = [pairs[j], pairs[i + 1]];
+        break;
+      }
+    }
+  }
+}
+
 function singleElimStage(input: StageInput, b: Builder): StageProgress {
   const { cfg } = input;
   const out: GroupProgress[] = input.groups.map((teams, grp) => {
@@ -462,6 +518,7 @@ function singleElimStage(input: StageInput, b: Builder): StageProgress {
         } else if (cfg.draw === 'redraw') {
           next = shuffle(alive, input.random);
           if (next.length % 2) next.push(null);
+          if (cfg.avoidSameCoach) splitCoaches(next, input.coachOf ?? {});
         } else {
           // keep bracket positions; a team that withdrew leaves a bye
           next = winners.map((w) => (w != null && b.withdrawn.has(w) ? null : w));

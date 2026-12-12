@@ -25,6 +25,8 @@ describe('demo league', () => {
     const waiting = await morgan.ok('GET', `/matches/${by('submitted')[0].id}`);
     expect(waiting.canConfirm).toBe(true);
     expect(w.leaders.td.length).toBeGreaterThan(0);
+    expect(w.settings.stages.map((s: any) => s.type)).toEqual(['round_robin', 'single_elim']);
+    expect(w.nextStage.ready).toBe(false);
   });
 
   it('has a cup final to play and Sevens advancements to spend', async () => {

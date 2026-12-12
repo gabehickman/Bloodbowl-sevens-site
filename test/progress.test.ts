@@ -420,3 +420,46 @@ describe('stage settings', () => {
     expect(entrantsPerStage(FORMAT_TEMPLATES.find((t) => t.id === 'ncaa-baseball')!.stages, 32)).toEqual([32, 8, 4, 2]);
   });
 });
+
+describe('spreadBracket', () => {
+  it('moves group-mates into different halves, swapping only teams of the same place', async () => {
+    const { spreadBracket, bracketOrder } = await import('../src/shared/progress.ts');
+    // seeds 1-4 are the winners of groups 0-3, seeds 5-8 the runners-up of groups 0-3
+    const grp = (t: number) => (t - 1) % 4;
+    const tier = (t: number) => (t <= 4 ? 0 : 1);
+    const seeded = spreadBracket([1, 2, 3, 4, 5, 6, 7, 8], tier, (a, b) => (grp(a) === grp(b) ? 1 : 0));
+    const slots = bracketOrder(8).map((s) => seeded[s - 1]);
+    for (const half of [slots.slice(0, 4), slots.slice(4)]) expect(new Set(half.map(grp)).size).toBe(4);
+    expect(seeded.slice(0, 4).every((t) => t <= 4)).toBe(true);
+  });
+  it('leaves a bracket alone when nothing conflicts, and keeps byes where they were', async () => {
+    const { spreadBracket } = await import('../src/shared/progress.ts');
+    expect(spreadBracket([1, 2, 3, 4, 5], () => 0, () => 0)).toEqual([1, 2, 3, 4, 5]);
+    // two teams of one coach drawn together in round one are split up
+    const coach = (t: number) => (t === 1 || t === 4 ? 'x' : String(t));
+    const out = spreadBracket([1, 2, 3, 4], () => 0, (a, b) => (coach(a) === coach(b) ? 1 : 0));
+    expect(out).toHaveLength(4);
+    const firstRound = [[out[0], out[3]], [out[1], out[2]]];
+    expect(firstRound.some((p) => p.includes(1) && p.includes(4))).toBe(false);
+  });
+});
+
+describe('random redraws', () => {
+  it('keep two teams of one coach apart where they can', () => {
+    const coachOf: Record<number, number> = { 1: 1, 2: 1, 3: 2, 4: 2, 5: 3, 6: 3, 7: 4, 8: 4 };
+    let clashes = 0;
+    for (let seed = 1; seed <= 40; seed++) {
+      for (const avoidSameCoach of [true, false]) {
+        const { sim } = play(stage('single_elim', { draw: 'redraw', avoidSameCoach }), [ids(8)], { seed, coachOf });
+        // the quarter-finals were drawn in seed order; the semi-finals were drawn at random
+        const semis = sim.matches.filter((m) => m.round === 2);
+        expect(semis).toHaveLength(2);
+        const clash = semis.filter((m) => coachOf[m.home] === coachOf[m.away]).length;
+        if (avoidSameCoach) expect(clash, `seed ${seed}`).toBe(0);
+        else clashes += clash;
+      }
+    }
+    expect(clashes).toBeGreaterThan(0);
+  });
+});
+

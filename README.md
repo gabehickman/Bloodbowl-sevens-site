@@ -3,7 +3,7 @@
 A small web app for running in-person Blood Bowl leagues with friends: Sevens, classic 11-a-side, or your own mix of the two.
 Games are played on the table (or on the site's virtual pitch when you can't meet); everything else happens here:
 
-- **Rulesets**: the commissioner builds rule combinations from presets: **Official Sevens**, **Sevens + BB2025 progression** (Sevens team building with core SPP level-ups and injuries), and **Classic BB2025 (11s)**. Every value is editable: budget, roster size, non-Lineman cap, Big Guy limits, Veteran, re-roll pricing, staff costs and caps, fans, re-draft budget, SPP awards, max advancements, banned skills, injury table, firing, Expensive Mistakes, winnings and allowed teams. Each team is built under one ruleset for life, and each competition accepts only teams of its ruleset, so one site can host several leagues with different formats.
+- **Rulesets**: the commissioner builds rule combinations from presets: **Official Sevens**, **Sevens + BB2025 progression** (Sevens team building with core SPP level-ups and injuries), and **Classic BB2025 (11s)**. Every value is editable (a **Rules check** flags combinations that cannot work, and refuses to save the ones no team could be built under): budget, roster size, non-Lineman cap, Big Guy limits, Veteran, re-roll pricing, staff costs and caps, fans, re-draft budget, SPP awards, max advancements, banned skills, injury table, firing, Expensive Mistakes, winnings and allowed teams. Each team is built under one ruleset for life, and each competition accepts only teams of its ruleset, so one site can host several leagues with different formats.
 
 - **Roster builder** in three steps (ruleset, team type, draft) with live validation against the chosen ruleset, random race-flavoured player and team names, and team colours for the crest.
 - **Roster manager** in the style of the BB2 video game: team crest and colours, glowing **Level up** buttons, SPP progress bars, player cards with advancement history and career stats, a team Stats tab with leaders, hire players (with random names), buy re-rolls and staff, release players (if the ruleset allows it), re-draft between seasons and retire teams.
@@ -11,7 +11,7 @@ Games are played on the table (or on the site's virtual pitch when you can't mee
 - **Level-ups**: the official Sevens rule (one skill per team per game, Primary D3 route or random Secondary route), the core BB2025 SPP rules, or none, set per ruleset.
 - **Team images**: upload a picture or logo for each team (PNG, JPEG or WebP). It is cropped to a square and replaces the drawn crest everywhere.
 - **Virtual pitch** for playing online: a checkerboard pitch where each team is a set of circles in its colours. See [Playing online](#playing-online).
-- **Competitions**: round-robin leagues (single or double), knockouts or open play, each tied to a ruleset, with a limit on teams per coach (1 by default, 0 for no limit), standings, fixtures, leaderboards (TD, CAS, SPP, completions, interceptions, MVPs), an **Activity** log and points settings.
+- **Competitions** built from **stages**, so one competition can run a whole season: single or double round robin, divisions or pods, Swiss, open play, a challenge ladder, then single or double elimination, a Page playoff or a stepladder. Nineteen ready-made formats (BB2025 league + play-offs, Groups + knockout, Swiss + cut, Chaos Cup, College World Series and more) fill in the stages, which can then be changed freely. Ties can be one game, best of 3/5/7, or two or three legs on aggregate. Each competition has its own points (3/1/0, 2/1/0, 5/3/1 or custom), optional bonus points, a tie-breaker order, a walkover score, points adjustments, a limit on teams per coach, standings, brackets, fixtures, leaderboards and an **Activity** log. See [Designing a competition](#designing-a-competition).
 - **Activity log**: each competition's **Activity** tab lists every change to the rosters of its teams since they joined, newest first, with who made it: results, injuries, level-ups, hiring and releasing, re-rolls and staff, renames and commissioner adjustments. Every coach can read it, and filter it by team or kind of change. It stops when the competition finishes.
 - **Viewing other teams**: any coach can open any team (from **Teams**, standings, fixtures or the activity log) and read its roster, player cards, matches, stats, history and notes. Only the team's coach and the commissioner can change it; everyone else sees a read-only page with no edit buttons, and the server refuses changes from them.
 - **Rules reference**: Sevens rules, all 31 rosters, skills and traits, advancement and injury tables, and the latest FAQs, each with its source and a confidence level. See [RULES.md](RULES.md).
@@ -164,7 +164,7 @@ For a site that never pauses, set `auto_stop_machines = "off"` and `min_machines
 
 1. The first person to register is the commissioner. The three preset rulesets exist from the start. On the **Rulesets** page the commissioner can edit them or create new ones, from a preset or as a copy of another ruleset. A ruleset in use can be archived but not deleted.
 2. Everyone registers with a PIN and drafts a team with **Draft a team**, choosing the ruleset first.
-3. The commissioner creates a **competition** and picks its ruleset. Coaches join with a team built under that ruleset (up to the competition's teams-per-coach limit), then the commissioner starts it, which generates fixtures. Friendlies are only possible between teams of the same ruleset.
+3. The commissioner creates a **competition**, picks its ruleset and designs its format (see [Designing a competition](#designing-a-competition)). Coaches join with a team built under that ruleset (up to the competition's teams-per-coach limit), then the commissioner starts it, which generates fixtures. Friendlies are only possible between teams of the same ruleset.
 4. Before kick-off, the **Game night** panel on the fixture rolls the fans and the weather, works out petty cash and inducements (including journeymen), and rolls Prayers to Nuffle and kick-off events; both coaches see the same dice on their phones. The commissioner can set a **play-by date** for each round.
 5. After a tabletop game, either coach opens the fixture and enters the report (what game night and the virtual pitch recorded is filled in already). The report covers fan rolls, TDs, casualties, completions, interceptions, MVP, injuries, stalling, concessions and Expensive Mistakes rolls. Dice can be rolled in-app or typed in from the table.
 6. The **opponent confirms** the report, which applies it to both teams. If a coach owns both teams, the report applies at once. The commissioner can revert a confirmed report as long as neither team has changed since.
@@ -172,6 +172,33 @@ For a site that never pauses, set `auto_stop_machines = "off"` and `min_machines
 8. The **History** page keeps the champions, all-time team and coach records, career leaders, record games and the fallen.
 
 The commissioner can also reset PINs, promote other commissioners, transfer teams and use **Adjust** on any team. Adjust fixes treasury, fans, re-rolls, SPP and injuries, and grants Sevens advancements; every change is logged in the team's history and the competition's activity log, under the commissioner's name.
+
+## Designing a competition
+
+On **Competitions**, **New competition** opens the designer. Pick a ready-made format, then change any stage:
+
+| Stage | How it plays |
+| --- | --- |
+| Round robin | Everyone in a group plays everyone, once or more (legs). Several groups make divisions or pods, filled in snake order (balanced) or in blocks. |
+| Swiss | A set number of rounds. Each round pairs teams on equal points that have not met, keeping a coach's teams apart where possible. A bye is worth a win, a draw or nothing. |
+| Open play | No fixtures: coaches arrange games with anyone in the stage, with optional caps on games per pair and per team, and a minimum number of games to be ranked. |
+| Challenge ladder | Teams challenge up to N places above themselves. A winning challenger leapfrogs (takes the place, everyone in between drops one) or swaps places. |
+| Single elimination | A seeded bracket (byes to the top seeds), re-seeded every round, a random draw every round (Chaos Cup), or in order. Optional third-place game. |
+| Double elimination | Out after two lost ties, with an optional grand-final reset. |
+| Page playoff | Four teams; the top two get a second chance. |
+| Stepladder | The lowest qualifiers play first; the top seed waits in the final. |
+
+- **Moving between stages.** Each stage after the first takes the top N of every group of the stage before, plus the best teams in the next place if you want ("best third-placed teams"). Seeding comes from the table, at random, in sign-up order or by Team Value. After groups, group winners meet runners-up from another group, and teams from one group can only meet again in the final.
+- **Who moves it on.**
+  - Knockout stages draw their next round, start the next stage and crown the champion by themselves.
+  - Stages played to a table (round robin, Swiss, open play, ladder) wait for the commissioner to press **Start {next stage}** or **Finish**, so points can be adjusted first.
+- **Checks.** "Check it with N teams" shows straight away whether the design fits a number of teams (enough teams per group, odd best-of series, Swiss rounds without rematches, a Page playoff of exactly four…). **Start** is refused, with the reason, if the teams entered do not fit.
+- **Knockout games cannot end level.** The report asks which team won in extra time or the shoot-out. In a two-legged tie, the same applies when the aggregate is level after the last leg. In a best-of series, a drawn game is replayed.
+- **Unplayed games.** The commissioner can give a **walkover** (scored by the competition's walkover score) or, in a table stage, record a **loss for both**, as the BB2025 league rules do for fixtures not played in time.
+- **Withdrawing a team.** It forfeits its remaining games (or they are voided in open play), drops to the bottom of the table and is left out of later stages.
+- **Undoing results.** The commissioner can revert a result as long as no later game drawn from it has been played.
+
+The full audit, with what the BB2025 rulebook, the NAF and the Blood Bowl video games do and what is still missing, is in [docs/competition-audit.md](docs/competition-audit.md).
 
 A database from an earlier version is migrated automatically: the three presets are created, and existing teams and competitions are given the preset that matches the old league settings.
 
@@ -204,7 +231,10 @@ src/shared/     rules engine shared by server and client
   data/         rosters.json, skills.json (rules data)
   engine.ts     team building, validation, TV, all roster actions and level-ups
   postgame.ts   match report validation and the post-game sequence
-  competition.ts schedules and standings
+  competition.ts competition settings, schedules and standings
+  stages.ts     stage types, ready-made formats and the checks on a stage list
+  progress.ts   plays a stage: pairings, brackets, series, ladders, qualifiers
+  rulesetCheck.ts the rules check: ruleset combinations that cannot work
   board.ts      the virtual pitch: state, actions, dice and colours
   ruleset.ts    ruleset model, the three presets and validation
   names.ts      random player and team names per race

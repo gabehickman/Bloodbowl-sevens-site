@@ -20,6 +20,7 @@ import {
 import {
   emptyMemo, knockoutRule, ladderOrder, makeGroups, qualifiers, seedTeams, stageProgress,
   type StageMatch, type StageMemo, type StageProgress,
+  spreadBracket,
 } from '../shared/progress.ts';
 import { getRoster } from '../shared/rules.ts';
 import { GameNightError, applyGameNight, budgets, parseGameNight, type GameNightAction } from '../shared/gamenight.ts';
@@ -199,8 +200,14 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     const cfg = settings.stages[i];
     const out = new Set(st.withdrawn);
     let ids: number[];
+    // where each qualifier came from (group, place), to keep group-mates apart in a bracket
+    const from = new Map<number, { grp: number; place: number }>();
     if (i === 0) ids = compTeamIds(c.id).filter((t) => !out.has(t));
-    else ids = qualifiers(progressOf(c, settings, st, i - 1).groups, cfg.qualifyPerGroup, cfg.qualifyExtra, st.withdrawn);
+    else {
+      const prev = progressOf(c, settings, st, i - 1).groups;
+      ids = qualifiers(prev, cfg.qualifyPerGroup, cfg.qualifyExtra, st.withdrawn);
+      if (prev.length > 1) prev.forEach((g, grp) => g.ranking.filter((t) => !out.has(t)).forEach((t, place) => from.set(t, { grp, place })));
+    }
     const label = stageName(cfg, i);
     if (ids.length < 2 && !isFreePlay(cfg.type)) return i === 0 ? 'Need at least 2 teams.' : `${label} needs at least 2 teams.`;
     if (cfg.type === 'page' && ids.length !== 4) return `${label}: a Page playoff needs exactly 4 teams (there are ${ids.length}).`;
@@ -208,7 +215,15 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     const mode = signupOrder || (i === 0 && cfg.seeding === 'rank') ? 'signup' : cfg.seeding;
     const tv: Record<number, number> = {};
     if (mode === 'tv') for (const id of ids) { const row = getTeamRow(id); if (row) tv[id] = teamValue(parseTeam(row), rulesFor(row)).tv; }
-    const seeded = seedTeams(ids, mode, { tv });
+    let seeded = seedTeams(ids, mode, { tv });
+    const oneBracket = (cfg.type === 'single_elim' && (cfg.draw === 'bracket' || cfg.draw === 'redraw')) || (cfg.type === 'double_elim' && cfg.groups === 1);
+    if (oneBracket && (from.size || (mode === 'random' && cfg.avoidSameCoach))) {
+      const coach = new Map(ids.map((t) => [t, getTeamRow(t)?.coach_id]));
+      seeded = spreadBracket(seeded,
+        // seeded after groups, a team swaps only with teams that finished in the same place; a random draw is one tier
+        (t: number) => (mode === 'random' ? 0 : from.get(t)?.place ?? -1),
+        (a: number, b: number) => (from.size && from.get(a)?.grp === from.get(b)?.grp ? 2 : 0) + (cfg.avoidSameCoach && coach.get(a) === coach.get(b) ? 1 : 0));
+    }
     const groups = usesGroups(cfg.type) && cfg.groups > 1 ? makeGroups(seeded, cfg.groups, cfg.groupFill) : [seeded];
     if (groups.some((g) => g.length < 2) && !isFreePlay(cfg.type)) return `${label}: ${ids.length} teams cannot fill ${cfg.groups} groups with at least 2 each.`;
     const last = (db.prepare('SELECT MAX(round) AS r FROM matches WHERE competition_id = ?').get(c.id) as { r: number | null }).r ?? 0;

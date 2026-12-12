@@ -130,6 +130,24 @@ describe('groups into a knockout', () => {
   });
 });
 
+describe('groups into a knockout', () => {
+  it('keeps group-mates in different halves of the bracket, so they can only meet in the final', async () => {
+    const tpl = FORMAT_TEMPLATES.find((t) => t.id === 'world-cup')!;
+    const id = await make(tpl.stages, {}, T.slice(0, 16));
+    await ana.ok('POST', `/competitions/${id}/start`);
+    await playOut(id);
+    await ana.ok('POST', `/competitions/${id}/next-stage`);
+    const c = await get(id);
+    const groupOf = (t: number) => c.stages[0].groups.findIndex((g: any) => g.teams.includes(t));
+    const placeOf = (t: number) => c.stages[0].groups[groupOf(t)].ranking.indexOf(t);
+    const slots: number[] = c.stages[1].draws['0:1'];
+    expect(slots).toHaveLength(8);
+    for (const half of [slots.slice(0, 4), slots.slice(4)]) expect(new Set(half.map(groupOf)).size).toBe(4);
+    // every quarter-final is still a group winner against a runner-up
+    for (let i = 0; i < 8; i += 2) expect([placeOf(slots[i]), placeOf(slots[i + 1])].sort()).toEqual([0, 1]);
+  });
+});
+
 describe('College World Series', () => {
   it('runs two double-elimination brackets, then a best-of-three final', async () => {
     const tpl = FORMAT_TEMPLATES.find((t) => t.id === 'cws')!;

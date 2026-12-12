@@ -31,7 +31,7 @@ export interface StageConfig {
   rounds: number;
   /** Swiss: what a bye is worth. */
   byePoints: 'win' | 'draw' | 'none';
-  /** Swiss and random draws: keep two teams of the same coach apart when possible. */
+  /** Swiss pairings and random draws: keep two teams of the same coach apart when possible. */
   avoidSameCoach: boolean;
   /** Open play: limits (0 = none) and the games needed to be ranked. */
   maxGamesPerPair: number;
@@ -305,7 +305,7 @@ const TEMPLATES: FormatTemplate[] = [
     stages: [stage('round_robin', { name: 'Regular season' }), stage('single_elim', { name: 'Play-offs', qualifyPerGroup: 4, thirdPlace: true })] },
   { id: 'divisions-playoffs', name: 'Divisions + play-offs', from: 'Blood Bowl league rules, NFL', blurb: 'Divisions (drawn at random, as from a helmet) play their own round robin; the top two of each go into play-offs where division winners meet runners-up from another division, with a third-place play-off.', suits: '8+ teams',
     stages: [stage('round_robin', { name: 'Divisions', groups: 2 }), stage('single_elim', { name: 'Play-offs', qualifyPerGroup: 2, thirdPlace: true })] },
-  { id: 'world-cup', name: 'Groups + knockout', from: 'FIFA World Cup, Euros', blurb: 'Pods play a round robin; the top two of each go into a knockout bracket with a third-place game. Group winners meet runners-up of another group first.', suits: '8, 12, 16 teams',
+  { id: 'world-cup', name: 'Groups + knockout', from: 'FIFA World Cup, Euros', blurb: 'Pods play a round robin; the top two of each go into a knockout bracket with a third-place game. Group winners meet runners-up of another group first, and teams from one group can only meet again in the final.', suits: '8, 12, 16 teams',
     stages: [stage('round_robin', { name: 'Group stage', groups: 4 }), stage('single_elim', { name: 'Knockout', qualifyPerGroup: 2, thirdPlace: true })] },
   { id: 'champions-league', name: 'Groups + two-legged knockout', from: 'UEFA Champions League', blurb: 'Groups play home and away; knockout ties are two legs decided on aggregate touchdowns, with a one-game final.', suits: '8, 16 teams',
     stages: [stage('round_robin', { name: 'Group stage', groups: 2, legs: 2 }), stage('single_elim', { name: 'Knockout', qualifyPerGroup: 2, games: 2, seriesType: 'aggregate', finalGames: 1, finalSeriesType: 'best_of' })] },

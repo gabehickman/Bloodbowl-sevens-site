@@ -168,7 +168,7 @@ export function StageEditor({ stages, onChange, teams, locked }: { stages: Stage
             <div className="row">
               {s.type === 'single_elim' && <label className="check"><input type="checkbox" checked={s.thirdPlace} onChange={(e) => set(i, { thirdPlace: e.target.checked })} /> <span>Third-place game</span></label>}
               {s.type === 'double_elim' && <label className="check"><input type="checkbox" checked={s.grandFinalReset} onChange={(e) => set(i, { grandFinalReset: e.target.checked })} /> <span>Replay the grand final if the losers' bracket winner wins it</span></label>}
-              {s.type === 'swiss' && <label className="check"><input type="checkbox" checked={s.avoidSameCoach} onChange={(e) => set(i, { avoidSameCoach: e.target.checked })} /> <span>Keep a coach's teams apart where possible</span></label>}
+              {(s.type === 'swiss' || (s.seeding === 'random' && (s.type === 'double_elim' || s.draw === 'bracket' || s.draw === 'redraw'))) && <label className="check"><input type="checkbox" checked={s.avoidSameCoach} onChange={(e) => set(i, { avoidSameCoach: e.target.checked })} /> <span>Keep a coach's teams apart where possible</span></label>}
             </div>
           )}
           <p className="stage-desc">{describeStage(s, i, stages[i - 1]?.groups)} <b>{n[i]} teams{usesGroups(s.type) && s.groups > 1 ? ` in groups of ${[...new Set(groupSizes(n[i], s.groups))].join(' or ')}` : ''}.</b></p>
