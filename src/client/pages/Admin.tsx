@@ -92,6 +92,7 @@ export function AdminPage() {
               </table></div>
             )}
           </section>
+          <RulesReportsPanel onMsg={setMsg} />
           <MailStatusPanel />
           <DiscordPanel onMsg={setMsg} />
           <BackupPanel onMsg={setMsg} />
@@ -129,6 +130,59 @@ function LeagueSettingsPanel({ onSaved, onError }: { onSaved: (t: string) => voi
         </p>
         <Link className="btn small" to="/rulesets">Manage rulesets</Link>
       </div>
+    </section>
+  );
+}
+
+interface RulesReport {
+  id: number; coachName: string; matchId: number | null; practiceId: number | null; message: string; status: 'open' | 'fixed';
+  createdAt: string; teams: string; line: string | null; snapshot: unknown;
+}
+
+/** Rules problems coaches flagged on the virtual pitch, each with a copy of the board to pass on to whoever fixes the site. */
+function RulesReportsPanel({ onMsg }: { onMsg: (m: { ok: boolean; text: string }) => void }) {
+  const list = useApi<RulesReport[]>('/rules-reports');
+  const run = async (fn: () => Promise<unknown>, ok: string) => {
+    try { await fn(); onMsg({ ok: true, text: ok }); list.reload(); } catch (e) { onMsg({ ok: false, text: (e as Error).message }); }
+  };
+  const copy = async (r: RulesReport) => {
+    const text = `Rules problem on the virtual pitch (report #${r.id}, ${r.teams}, by ${r.coachName}):\n${r.message}\n\n${r.line ? `Roll flagged: ${r.line}\n\n` : ''}Board snapshot:\n${JSON.stringify(r.snapshot)}`;
+    try { await navigator.clipboard.writeText(text); onMsg({ ok: true, text: 'Copied: paste it to whoever looks after the site.' }); } catch { onMsg({ ok: false, text: 'Your browser would not copy. Use Download instead.' }); }
+  };
+  const download = (r: RulesReport) => {
+    const url = URL.createObjectURL(new Blob([JSON.stringify(r, null, 2)], { type: 'application/json' }));
+    const a = document.createElement('a'); a.href = url; a.download = `rules-report-${r.id}.json`; a.click(); URL.revokeObjectURL(url);
+  };
+  const open = list.data?.filter((r) => r.status === 'open').length ?? 0;
+  return (
+    <section className="panel">
+      <h2>Rules problems from the pitch{open ? <span className="badge" style={{ marginLeft: '0.5rem' }}>{open} open</span> : null}</h2>
+      <p className="muted" style={{ marginTop: 0 }}>
+        Coaches can press <b>Report a rules problem</b> on the virtual pitch when it works something out wrong. Each report keeps a copy of the pitch at that moment.
+        Copy or download one and pass it to whoever looks after the site, so the rule gets fixed and a test added for it.
+      </p>
+      {!list.data ? <Loading error={list.error} /> : !list.data.length ? <p className="muted">No reports yet.</p> : (
+        <div className="rules-reports">
+          {list.data.map((r) => (
+            <div key={r.id} className={`card rules-report${r.status === 'fixed' ? ' fixed' : ''}`}>
+              <div className="row" style={{ justifyContent: 'space-between' }}>
+                <b>#{r.id} · {r.teams}</b>
+                <small className="muted">{r.coachName} · {fmtDate(r.createdAt)} · {r.status === 'fixed' ? 'fixed' : 'open'}</small>
+              </div>
+              {r.line && <p className="rr-line">{r.line}</p>}
+              <p className="rr-msg">{r.message}</p>
+              <div className="btn-row">
+                {r.matchId != null && <Link className="btn small ghost" to={`/matches/${r.matchId}/board`}>Open the pitch</Link>}
+                {r.practiceId != null && <Link className="btn small ghost" to={`/practice/${r.practiceId}`}>Open the practice pitch</Link>}
+                <button className="small" onClick={() => copy(r)}>Copy details</button>
+                <button className="small ghost" onClick={() => download(r)}>Download</button>
+                <button className="small ghost" onClick={() => run(() => api.put(`/rules-reports/${r.id}`, { status: r.status === 'fixed' ? 'open' : 'fixed' }), r.status === 'fixed' ? 'Reopened.' : 'Marked as fixed.')}>{r.status === 'fixed' ? 'Reopen' : 'Mark fixed'}</button>
+                <button className="small ghost" onClick={() => confirm('Delete this report?') && run(() => api.del(`/rules-reports/${r.id}`), 'Report deleted.')}>Delete</button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
     </section>
   );
 }

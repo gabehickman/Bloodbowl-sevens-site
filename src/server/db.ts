@@ -123,6 +123,18 @@ function migrate(db: DB) {
   addColumn(db, 'matches', 'stage', 'INTEGER');
   // a coach may lend one of their teams to another coach for a single match: { home?: coachId, away?: coachId }
   addColumn(db, 'matches', 'loans', 'TEXT');
+  // rules problems coaches flag on the virtual pitch, with a copy of the board at that moment (no foreign keys: restores replace matches)
+  db.exec(`CREATE TABLE IF NOT EXISTS rules_reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    coach_id INTEGER NOT NULL,
+    coach_name TEXT NOT NULL,
+    match_id INTEGER,
+    practice_id INTEGER,
+    message TEXT NOT NULL,
+    snapshot TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`);
   addColumn(db, 'matches', 'grp', 'INTEGER NOT NULL DEFAULT 0');
   addColumn(db, 'matches', 'tie', 'TEXT');
   addColumn(db, 'matches', 'game', 'INTEGER NOT NULL DEFAULT 1');

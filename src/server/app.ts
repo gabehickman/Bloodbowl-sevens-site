@@ -1962,6 +1962,60 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     res.json({ ok: true });
   }));
 
+  // ---------- rules problems reported from the pitch ----------
+  const reportFrom = (req: Request, res: Response, b: BoardSource, ids: { match: number | null; practice: number | null }) => {
+    const message = String(req.body.message ?? '').trim().slice(0, 1500);
+    if (!message) return res.status(400).json({ error: 'Say what the pitch got wrong, and what the rule should be.' });
+    const { undo: _u, log, ...state } = b.state;
+    const n = Math.trunc(Number(req.body.logN));
+    const line = Number.isFinite(n) ? log.find((l) => l.n === n) ?? null : null;
+    const profiles: Record<string, PitchProfile> = {};
+    const teams = { home: parseTeam(getTeamRow(b.homeId)!), away: parseTeam(getTeamRow(b.awayId)!) };
+    for (const p of state.pieces) {
+      const pl = p.playerId ? teams[p.side].players.find((x) => x.id === p.playerId) : undefined;
+      if (pl) profiles[profileKey(p)] = { ...pitchProfile(teams[p.side], pl), name: `#${pl.number} ${pl.name}` } as PitchProfile & { name: string };
+    }
+    const snapshot = {
+      line, recentLog: log.slice(-20), state, profiles,
+      teams: { home: { name: teams.home.name, rosterId: teams.home.rosterId }, away: { name: teams.away.name, rosterId: teams.away.rosterId } },
+      rules: { name: b.rules.name, playersOnPitch: b.rules.playersOnPitch, injuries: b.rules.injuries },
+    };
+    const r = db.prepare('INSERT INTO rules_reports (coach_id, coach_name, match_id, practice_id, message, snapshot) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(req.coach!.id, req.coach!.name, ids.match, ids.practice, message, JSON.stringify(snapshot));
+    res.json({ ok: true, id: Number(r.lastInsertRowid) });
+  };
+  api.post('/boards/:matchId/report', wrap((req, res) => {
+    const m = getMatch(Number(req.params.matchId));
+    if (!m) return res.status(404).json({ error: 'Match not found.' });
+    reportFrom(req, res, matchBoard(req, m), { match: m.id, practice: null });
+  }));
+  api.post('/practice/:id/report', wrap((req, res) => {
+    const row = getPractice(Number(req.params.id));
+    if (!row) return res.status(404).json({ error: 'Practice pitch not found.' });
+    reportFrom(req, res, practiceBoard(req, row), { match: null, practice: row.id });
+  }));
+  interface ReportRow { id: number; coach_id: number; coach_name: string; match_id: number | null; practice_id: number | null; message: string; snapshot: string; status: string; created_at: string }
+  api.get('/rules-reports', requireAdmin, wrap((_req, res) => {
+    const rows = db.prepare(`SELECT * FROM rules_reports ORDER BY status = 'open' DESC, id DESC LIMIT 200`).all() as unknown as ReportRow[];
+    res.json(rows.map((r) => {
+      const snap = JSON.parse(r.snapshot);
+      return {
+        id: r.id, coachName: r.coach_name, matchId: r.match_id, practiceId: r.practice_id, message: r.message, status: r.status, createdAt: r.created_at,
+        teams: `${snap.teams?.home?.name ?? '?'} vs ${snap.teams?.away?.name ?? '?'}`, line: snap.line?.text ?? null, snapshot: snap,
+      };
+    }));
+  }));
+  api.put('/rules-reports/:id', requireAdmin, wrap((req, res) => {
+    const status = req.body.status === 'fixed' ? 'fixed' : 'open';
+    const r = db.prepare('UPDATE rules_reports SET status = ? WHERE id = ?').run(status, Number(req.params.id));
+    if (!r.changes) return res.status(404).json({ error: 'Report not found.' });
+    res.json({ ok: true });
+  }));
+  api.delete('/rules-reports/:id', requireAdmin, wrap((req, res) => {
+    db.prepare('DELETE FROM rules_reports WHERE id = ?').run(Number(req.params.id));
+    res.json({ ok: true });
+  }));
+
   app.use('/api', api);
   app.use('/api', (_req: Request, res: Response) => { res.status(404).json({ error: 'Not found.' }); });
 

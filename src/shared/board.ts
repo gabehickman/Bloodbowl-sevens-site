@@ -7,7 +7,7 @@
 import { KICKOFF_CORE, KICKOFF_SEVENS, WEATHER, lookup } from './gamenight.ts';
 import type { InjuryCode } from './postgame.ts';
 import {
-  TEST_LABEL, armourCheck, casualtyResult, injuryResult, planBlock, profileKey, planTest, setupProblems, testOutcome, turnsPerHalf,
+  TEST_LABEL, armourCheck, blockDice, casualtyResult, has, injuryResult, planBlock, planFoul, profileKey, planTest, setupProblems, testOutcome, turnsPerHalf,
   type PitchProfile, type TestKind, type Weather,
 } from './pitchRules.ts';
 
@@ -34,6 +34,8 @@ export interface Piece {
   lastSquare?: Square | null;
   /** Apothecary used on a Casualty: the two results to choose from. */
   apothecary?: { first: { code: InjuryCode; label: string }; second: { code: InjuryCode; label: string } } | null;
+  /** Square the piece last moved from this turn, for dodges and jumps (skills of opponents marking it). */
+  from?: Square | null;
 }
 
 /** Star Player Point actions a coach can credit on the pitch. A kill is a casualty that killed. */
@@ -87,6 +89,8 @@ export interface BoardState {
   apothecaries: Record<Side, number>;
   /** The last kick-off event, shown under the score. */
   kickoff: { name: string; effect: string; roll: number } | null;
+  /** The last block this turn, so an Armour roll knows the blocker's Mighty Blow and Claws. */
+  lastBlock?: { attacker: string; defender: string } | null;
 }
 
 export type BoardAction =
@@ -120,13 +124,14 @@ export type BoardAction =
   | { type: 'throw_in' }
   | { type: 'weather' }
   | { type: 'kickoff' }
-  | { type: 'test'; pieceId: string; kind: TestKind; extra?: number }
+  | { type: 'test'; pieceId: string; kind: TestKind; extra?: number; breakTackle?: boolean }
   | { type: 'armour'; pieceId: string; plusOne?: boolean; claws?: boolean; mod?: number }
+  | { type: 'foul'; pieceId: string; targetId: string }
   | { type: 'apothecary'; pieceId: string }
   | { type: 'apothecary_pick'; pieceId: string; pick: 'first' | 'second' }
   | { type: 'apothecaries'; side: Side; delta: number }
   | { type: 'ko_recovery'; bonus?: Partial<Record<Side, number>> }
-  | { type: 'block'; pieceId: string; targetId: string; extra?: { attacker?: number; defender?: number } };
+  | { type: 'block'; pieceId: string; targetId: string; extra?: { attacker?: number; defender?: number }; blitz?: boolean };
 
 export class BoardError extends Error {}
 
@@ -286,7 +291,8 @@ function turnChanged(s: BoardState, active: Side, at: string) {
   s.active = active;
   s.timer.startedAt = at;
   s.ruler = null;
-  for (const p of s.pieces) delete p.moved;
+  s.lastBlock = null;
+  for (const p of s.pieces) { delete p.moved; delete p.from; }
 }
 
 const sq = (p: Square) => `square ${p.x + 1}-${p.y + 1}`;
@@ -354,6 +360,53 @@ export function applyBoardAction(input: BoardState, action: BoardAction, ctx: Ac
   const d6 = () => 1 + Math.floor(rng() * 6);
   const d16 = () => 1 + Math.floor(rng() * 16);
   const profileOf = (p: Piece) => (p.playerId ? ctx.profiles?.[profileKey(p)] : undefined);
+  const allProfiles = () => Object.fromEntries(s.pieces.filter((x) => x.playerId).map((x) => [profileKey(x), profileOf(x)]));
+  /**
+   * Armour, then injury, casualty and Regeneration for a player who was knocked down or fouled. The
+   * +1 (Mighty Blow, Dirty Player) goes on armour only if that is what breaks it, otherwise on injury.
+   * Iron Hard Skin stops modifiers to the Armour roll only.
+   */
+  const knockDown = (p: Piece, prof: PitchProfile, o: { plusOne?: boolean; claws?: boolean; mod?: number; foul?: boolean }) => {
+    if (p.status === 'standing') { p.status = 'prone'; dropBall(p); }
+    const dice: [number, number] = [d6(), d6()];
+    const arm = armourCheck(dice, prof.av, prof, { plusOne: o.plusOne, claws: o.claws, mod: o.mod });
+    const results = [String(dice[0]), String(dice[1]), `= ${arm.total}`];
+    const armourDouble = dice[0] === dice[1];
+    if (!arm.broken) return { text: arm.text, results, broken: false, armourDouble, injuryDouble: false };
+    const i1 = d6(), i2 = d6();
+    const injMod = o.plusOne && !arm.usedPlusOne ? 1 : 0;
+    const inj = injuryResult(i1 + i2 + injMod, ctx.injuries ?? 'core', prof);
+    let text = `${arm.text} Injury roll ${i1}+${i2}${injMod ? '+1' : ''} = ${i1 + i2 + injMod}: ${inj.label}.`;
+    results.push(`inj ${i1}+${i2}${injMod ? '+1' : ''}`);
+    if (inj.step === 'stunned') p.status = 'stunned';
+    else {
+      dropBall(p);
+      p.lastSquare = { x: p.x!, y: p.y! };
+      p.x = null; p.y = null; p.status = 'standing';
+      if (inj.step === 'ko') p.dugout = 'ko';
+      else {
+        p.dugout = 'cas';
+        if (inj.step === 'bh') p.injury = { code: 'bh', label: 'Badly Hurt' };
+        else if (inj.sevens) p.injury = { code: inj.sevens, label: inj.label };
+        else {
+          const c = d16(), lasting = d6();
+          const decay = has(prof, 'Decay') ? 1 : 0;
+          const total = c + prof.niggles + decay;
+          const cas = casualtyResult(total, lasting);
+          p.injury = cas;
+          text += ` Casualty roll D16 ${c}${prof.niggles ? `+${prof.niggles} (Niggling)` : ''}${decay ? '+1 (Decay)' : ''} = ${total}${cas.code.startsWith('li-') ? `, Lasting Injury D6 ${lasting}` : ''}: ${cas.label}.`;
+          results.push(`cas ${total}`);
+        }
+        if (inj.step === 'cas' && has(prof, 'Regeneration')) {
+          const r = d6();
+          results.push(`regen ${r}`);
+          if (r >= 4) { p.injury = null; p.dugout = 'reserves'; text += ` Regeneration ${r}: they recover and go to Reserves.`; }
+          else text += ` Regeneration ${r}: no luck.`;
+        }
+      }
+    }
+    return { text, results, broken: true, armourDouble, injuryDouble: i1 === i2 };
+  };
   const dropBall = (p: Piece) => {
     if (s.carrier === p.id) { s.carrier = null; s.ball = p.x != null && p.y != null ? { x: p.x, y: p.y } : s.ball; }
   };
@@ -418,6 +471,7 @@ export function applyBoardAction(input: BoardState, action: BoardAction, ctx: Ac
       remember();
       const fromDugout = p.dugout !== null;
       if (p.dugout === 'cas') { p.injury = null; p.apothecary = null; }
+      p.from = fromDugout ? null : { x: p.x!, y: p.y! };
       p.x = action.x; p.y = action.y; p.dugout = null;
       if (s.carrier === p.id) s.ball = { x: p.x, y: p.y };
       if (fromDugout) say(`put ${label(p)} on the pitch.`);
@@ -668,6 +722,9 @@ export function applyBoardAction(input: BoardState, action: BoardAction, ctx: Ac
       if (!prof) throw new BoardError('Assign a roster player to this circle first: the pitch needs their stats.');
       const extra = Math.max(-3, Math.min(3, Math.trunc(action.extra ?? 0)));
       let band: { label: string; modifier: number } | undefined;
+      if (action.kind === 'jump' && !(p.from && Math.max(Math.abs(p.from.x - p.x), Math.abs(p.from.y - p.y)) === 2)) {
+        throw new BoardError('Move the player to the square they jump to first (two squares from where they were).');
+      }
       if (action.kind === 'pass') {
         const r = s.ruler;
         if (!r || r.from.x !== p.x || r.from.y !== p.y) throw new BoardError('Measure the pass first: use the range ruler from this player to the target square.');
@@ -677,12 +734,15 @@ export function applyBoardAction(input: BoardState, action: BoardAction, ctx: Ac
         if (s.weather?.name === 'Blizzard' && (range.band === 'long' || range.band === 'bomb')) throw new BoardError('In a Blizzard only Quick and Short passes may be thrown.');
         band = { label: info.label, modifier: info.modifier };
       }
-      const plan = planTest(action.kind, prof, { pieces: s.pieces, side: p.side, at: p as Square, weather: s.weather?.name, extra, band });
+      const plan = planTest(action.kind, prof, {
+        pieces: s.pieces, side: p.side, at: p as Square, weather: s.weather?.name, extra, band, from: p.from ?? undefined, profiles: allProfiles(), breakTackle: action.breakTackle,
+      });
       remember();
       const roll = d6();
-      const out = testOutcome(plan, roll, prof);
+      const out = testOutcome(plan, roll, prof, (id) => label(s.pieces.find((x) => x.id === id)!));
       const base = action.kind === 'rush' || action.kind === 'secure' ? '2+' : action.kind === 'standup' ? '4+' : action.kind === 'pass' ? `PA ${prof.pa ?? '–'}${prof.pa ? '+' : ''}` : `AG ${prof.ag}+`;
-      say(`${TEST_LABEL[action.kind]} for ${label(p)}: needs ${plan.need}+ (${[base, ...plan.mods].join(', ')}), rolled ${roll}: ${out.text}`, { kind: 'd6', results: [String(roll)] });
+      const notes = (plan.notes ?? []).filter((n) => !n.startsWith('move the player'));
+      say(`${TEST_LABEL[action.kind]} for ${label(p)}: needs ${plan.need}+ (${[base, ...plan.mods, ...notes].join(', ')}), rolled ${roll}: ${out.text}`, { kind: 'd6', results: [String(roll)] });
       return s;
     }
     case 'armour': {
@@ -690,38 +750,38 @@ export function applyBoardAction(input: BoardState, action: BoardAction, ctx: Ac
       const prof = profileOf(p);
       if (!prof) throw new BoardError('Assign a roster player to this circle first: the pitch needs their Armour Value.');
       if (p.dugout) throw new BoardError('That player is already off the pitch.');
+      // unless the coach said otherwise, the target of this turn's last block takes the blocker's Mighty Blow and Claws
+      // (they only work on the player's own block, so not on the blocker after a Both Down)
+      const lb = s.lastBlock;
+      const hitterId = lb && lb.defender === p.id ? lb.attacker : null;
+      const hitter = hitterId ? s.pieces.find((x) => x.id === hitterId) : undefined;
+      const hp = hitter ? profileOf(hitter) : undefined;
+      const plusOne = action.plusOne ?? has(hp, 'Mighty Blow');
+      const claws = action.claws ?? has(hp, 'Claws');
       remember();
-      if (p.status === 'standing') { p.status = 'prone'; dropBall(p); }
-      const dice: [number, number] = [d6(), d6()];
-      const arm = armourCheck(dice, prof.av, prof, { plusOne: action.plusOne, claws: action.claws, mod: Math.max(-6, Math.min(6, Math.trunc(action.mod ?? 0))) });
-      const rolls = [String(dice[0]), String(dice[1])];
-      if (!arm.broken) { say(`made an Armour roll against ${label(p)}: ${arm.text}`, { kind: '2d6', results: [...rolls, `= ${arm.total}`] }); return s; }
-      const i1 = d6(), i2 = d6();
-      const injMod = action.plusOne && !arm.usedPlusOne && !(prof.skills.includes('Iron Hard Skin')) ? 1 : 0;
-      const inj = injuryResult(i1 + i2 + injMod, ctx.injuries ?? 'core', prof);
-      let text = `made an Armour roll against ${label(p)}: ${arm.text} Injury roll ${i1}+${i2}${injMod ? '+1' : ''} = ${i1 + i2 + injMod}: ${inj.label}.`;
-      const results = [...rolls, `= ${arm.total}`, `inj ${i1}+${i2}${injMod ? '+1' : ''}`];
-      if (inj.step === 'stunned') p.status = 'stunned';
-      else {
-        dropBall(p);
-        p.lastSquare = { x: p.x!, y: p.y! };
-        p.x = null; p.y = null; p.status = 'standing';
-        if (inj.step === 'ko') p.dugout = 'ko';
-        else {
-          p.dugout = 'cas';
-          if (inj.step === 'bh') p.injury = { code: 'bh', label: 'Badly Hurt' };
-          else if (inj.sevens) p.injury = { code: inj.sevens, label: inj.label };
-          else {
-            const c = d16(), lasting = d6();
-            const total = c + prof.niggles;
-            const cas = casualtyResult(total, lasting);
-            p.injury = cas;
-            text += ` Casualty roll D16 ${c}${prof.niggles ? `+${prof.niggles} (Niggling)` : ''} = ${total}${cas.code.startsWith('li-') ? `, Lasting Injury D6 ${lasting}` : ''}: ${cas.label}.`;
-            results.push(`cas ${total}`);
-          }
-        }
-      }
-      say(text, { kind: '2d6', results });
+      const r = knockDown(p, prof, { plusOne, claws, mod: Math.max(-6, Math.min(6, Math.trunc(action.mod ?? 0))) });
+      const used = [action.plusOne === undefined && plusOne ? 'Mighty Blow' : '', action.claws === undefined && claws ? 'Claws' : ''].filter(Boolean);
+      say(`made an Armour roll against ${label(p)}${used.length && hitter ? ` (${label(hitter)}'s ${used.join(' and ')})` : ''}: ${r.text}`, { kind: '2d6', results: r.results });
+      return s;
+    }
+    case 'foul': {
+      const f = piece(action.pieceId);
+      const v = piece(action.targetId, false);
+      if (f.side === v.side) throw new BoardError('Foul a player from the other team.');
+      if (f.dugout || v.dugout || f.x == null || v.x == null || Math.max(Math.abs(f.x - v.x!), Math.abs(f.y! - v.y!)) !== 1) throw new BoardError('The two players must be next to each other on the pitch.');
+      if (f.status !== 'standing') throw new BoardError('The fouling player must be standing.');
+      if (v.status === 'standing') throw new BoardError('You can only foul a player who is Prone or Stunned.');
+      const prof = profileOf(v);
+      if (!prof) throw new BoardError('Assign a roster player to that circle first: the pitch needs their Armour Value.');
+      const plan = planFoul(s.pieces, f, v, allProfiles());
+      remember();
+      const r = knockDown(v, prof, { plusOne: plan.dirtyPlayer, mod: plan.mod, foul: true });
+      const assists = [plan.offensive.length ? `${plan.offensive.length} offensive assist${plan.offensive.length > 1 ? 's' : ''}` : '', plan.defensive.length ? `${plan.defensive.length} defensive assist${plan.defensive.length > 1 ? 's' : ''}` : ''].filter(Boolean).join(', ');
+      let ref = '';
+      if (r.armourDouble && !(plan.sneakyGit && !r.broken)) ref = ` A double on the Armour roll: the referee sends ${label(f)} off (a Bribe or Arguing the Call may save them). Turnover.`;
+      else if (r.injuryDouble) ref = ` A double on the Injury roll: the referee sends ${label(f)} off (a Bribe or Arguing the Call may save them). Turnover.`;
+      else if (r.armourDouble) ref = ` A double on the Armour roll, but Sneaky Git: ${label(f)} stays on.`;
+      say(`${label(f)} fouls ${label(v)}${assists ? ` (${assists})` : ''}${plan.dirtyPlayer ? ', Dirty Player' : ''}: ${r.text}${ref}`, { kind: '2d6', results: r.results });
       return s;
     }
     case 'apothecary': {
@@ -743,7 +803,7 @@ export function applyBoardAction(input: BoardState, action: BoardAction, ctx: Ac
       }
       const prof = profileOf(p);
       const c = d16(), lasting = d6();
-      const total = c + (prof?.niggles ?? 0);
+      const total = c + (prof?.niggles ?? 0) + (has(prof, 'Decay') ? 1 : 0);
       const second = casualtyResult(total, lasting);
       p.apothecary = { first: p.injury, second };
       say(`used the Apothecary on ${label(p)}: second Casualty roll ${total}: ${second.label}. Choose which result to keep.`, { kind: 'd16', results: [String(total)] });
@@ -792,15 +852,37 @@ export function applyBoardAction(input: BoardState, action: BoardAction, ctx: Ac
       if (a.dugout || t.dugout || a.x == null || t.x == null || Math.max(Math.abs(a.x - t.x!), Math.abs(a.y! - t.y!)) !== 1) throw new BoardError('The two players must be next to each other on the pitch.');
       if (a.status !== 'standing') throw new BoardError('The blocking player must be standing.');
       if (t.status !== 'standing') throw new BoardError('You can only block a standing player.');
-      const profiles = Object.fromEntries(s.pieces.filter((x) => x.playerId).map((x) => [profileKey(x), profileOf(x)]));
-      const plan = planBlock(s.pieces, a, t, profiles, {
+      const plan = planBlock(s.pieces, a, t, allProfiles(), {
         attacker: Math.max(-3, Math.min(3, Math.trunc(action.extra?.attacker ?? 0))), defender: Math.max(-3, Math.min(3, Math.trunc(action.extra?.defender ?? 0))),
+        blitz: !!action.blitz,
       });
       remember();
-      const results = rollDice('block', plan.dice, rng);
-      const chooser = plan.chooser === 'attacker' ? `${a.side} coach` : `${t.side} coach`;
+      s.lastBlock = { attacker: a.id, defender: t.id };
+      const pre: string[] = [];
+      const preDice: string[] = [];
+      if (plan.foulAppearance) {
+        const r = d6();
+        preDice.push(`FA ${r}`);
+        if (r === 1) {
+          say(`${label(a)} tries to block ${label(t)}: Foul Appearance roll ${r}, the block is wasted.`, { kind: 'd6', results: preDice });
+          return s;
+        }
+        pre.push(`Foul Appearance roll ${r}, fine`);
+      }
+      let aSt = plan.attackerSt;
+      if (plan.dauntless) {
+        const r = d6();
+        preDice.push(`Dauntless ${r}`);
+        const works = r + plan.attackerBase > plan.defenderBase;
+        if (works) aSt = plan.defenderBase + plan.offensive.length;
+        pre.push(`Dauntless ${r}+${plan.attackerBase} = ${r + plan.attackerBase}${works ? `: ST ${plan.defenderBase}` : ': no change'}`);
+      }
+      const { dice, chooser: who } = blockDice(aSt, plan.defenderSt);
+      const results = rollDice('block', dice, rng);
+      const chooser = who === 'attacker' ? `${a.side} coach` : `${t.side} coach`;
       const assists = (ids: string[]) => (ids.length ? ` (${ids.length} assist${ids.length > 1 ? 's' : ''})` : '');
-      say(`${label(a)} blocks ${label(t)}: ST ${plan.attackerSt}${assists(plan.offensive)} against ${plan.defenderSt}${assists(plan.defensive)}, ${plan.dice} ${plan.dice > 1 ? 'dice' : 'die'}${plan.dice > 1 ? `, the ${chooser} chooses` : ''}: ${results.join(', ')}.`, { kind: 'block', results });
+      const counted = [...pre, ...plan.notes.filter((n) => !n.startsWith('Dauntless') && !n.startsWith('Foul Appearance'))];
+      say(`${label(a)} ${action.blitz ? 'blitzes' : 'blocks'} ${label(t)}${counted.length ? ` (${counted.join('; ')})` : ''}: ST ${aSt}${assists(plan.offensive)} against ${plan.defenderSt}${assists(plan.defensive)}, ${dice} ${dice > 1 ? 'dice' : 'die'}${dice > 1 ? `, the ${chooser} chooses` : ''}: ${results.join(', ')}.`, { kind: 'block', results: [...preDice, ...results] });
       return s;
     }
     case 'undo': {

@@ -53,6 +53,14 @@ Each step of a game was compared against the site, from pre-game to the end of t
 | Re-rolls did not come back at half-time; turns had no limit shown | The second half restores both teams' re-rolls. The header reads *Turn X of 6* (or *of 8*) and the log flags the last turn |
 | Casualties on the pitch did not reach the report | They fill in the report's injuries, and the confirm screen flags any difference |
 | Bug: profiles mixed up between teams | Player ids repeat between teams; profiles are now keyed by side |
+| Block dice ignored Dauntless, Horns and other Strength changes | *Blitz* tick box (Horns +1), *Blocker ST* / *Target ST* modifiers (e.g. Multiple Block −2), Dauntless and Foul Appearance rolled with the block, Defensive switching off Guard |
+| No foul helper; no armour modifier | *Foul* counts offensive and defensive assists and Dirty Player, and calls a send-off on doubles (Sneaky Git). The Armour roll takes a modifier |
+| Mighty Blow and Claws had to be ticked by hand | They are ticked for the player just blocked, from the blocker's skills |
+| Dodges did not know where the player came from | The pitch remembers the square left (one step), so Tackle, Prehensile Tail, Diving Tackle, Shadowing and Arm Bar count. Stunty, Titchy, Two Heads and Break Tackle too, and a hint says to move first |
+| No jump | *Jump* appears after moving two squares, with Prehensile Tail and Very Long Legs |
+| Other skills that change rolls | Big Hand, Extra Arms, Disturbing Presence, Cannoneer, Safe Pass, Decay and Regeneration are counted |
+| Bug: Iron Hard Skin also stopped Mighty Blow on the injury roll | It now only stops armour modifiers |
+| No way to flag a wrong rule | *Report a rules problem* saves the note, the roll and a copy of the pitch for the commissioner, who can copy it on to get the rule fixed. *What the pitch counts* lists every skill applied |
 
 ### Tabletop results
 
@@ -71,5 +79,5 @@ Each step of a game was compared against the site, from pre-game to the end of t
 - **Full rules enforcement on the pitch.** The pitch works out numbers but never stops a move. With friends at a shared table, a coach can correct a mistake, play a house rule or use a skill the site doesn't know (the *Other modifiers* box covers those). A full engine that tracks every skill would be a separate project.
 - **Blood Bowl 2 features that are not in the BB2025 rules.** Stadium upgrades, player ageing, spiralling expenses and a transfer market come from the older LRB6 rules that BB2 uses, so the tabletop league would not use them.
 - **Named Star Players and Mercenaries as roster entries.** These are entered as a gold amount. The pitch can still give them a circle, and their SPP and injuries don't carry over, which matches the rules.
-- **Skills on the pitch that change dice in unusual ways** (Dauntless, Horns, Juggernaut, Brawler and others). These are left to the coaches.
+- **Skills the pitch still leaves to the coaches**: interceptions, Throw Team-mate, special actions (Stab, Chainsaw, Projectile Vomit and others), activation rolls (Bone Head, Really Stupid and others), Juggernaut, Brawler, Pro, Loner, Diving Catch, Leap over any square, and losing tackle zones. *What the pitch counts* on the pitch lists what is applied. Skill wording follows the site's BB2025 skill list; Very Long Legs and Regeneration (4+) follow the BB2020 wording where the summary is short.
 - **Prayers to Nuffle effects** (SPP doubling, extra AV and so on). They are rolled and shown, but the coaches apply them.

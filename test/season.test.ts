@@ -241,6 +241,16 @@ for (const [label, rulesetId] of [['Official Sevens advancement', OFFICIAL], ['S
       let skills = 0;
       for (const id of teamIds) skills += (await check(id)).players.reduce((n, p) => n + p.advancements.length, 0);
       expect(skills).toBeGreaterThan(rules.progression === 'sevens' ? 15 : 20);
+      // a lucky season loses nobody and hires nobody: then the commissioner gives a team gold and it hires a Lineman
+      if (!stats.hires) {
+        const id = teamIds[0];
+        const before = await check(id);
+        const line = journeymanPosition(before.rosterId)!;
+        await ana.ok('POST', `/teams/${id}/action`, { type: 'adjust', treasury: line.cost, reason: 'test: hire a Lineman' });
+        const hired = (await teamOf.get(id)!.ok('POST', `/teams/${id}/action`, { type: 'hire', positionId: line.id })).team as Team;
+        expect(hired.players.length).toBe(before.players.length + 1);
+        stats.hires++;
+      }
       expect(stats.hires).toBeGreaterThan(0);
     });
 

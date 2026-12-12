@@ -406,6 +406,36 @@ async function inView(page, locator, what) {
     await menu.waitFor();
     await menu.locator('button', { hasText: 'Block with' }).first().click();
     await until(async () => / blocks .*ST \d+.*against \d+/.test(await lastText()), 'the menu rolls a block with the right number of dice');
+    // block options in the player panel: a Blitz with +1 Strength
+    await coach.keyboard.press('Escape');
+    await pick(coach, turn, numberOf(r, att));
+    const panel = coach.locator('.piece-panel .rolls');
+    await panel.locator('label.check', { hasText: 'Blitz' }).locator('input').check();
+    await panel.locator('label.rolls-mod', { hasText: 'Blocker ST' }).locator('select').selectOption('1');
+    check(/Blitz /.test(await panel.innerText()), 'ticking Blitz does not change the block button');
+    await review(coach, 'laptop: block options');
+    await snap(coach, 'block-options');
+    await panel.locator('button', { hasText: 'Blitz ' }).first().click();
+    await until(async () => / blitzes .*\+1 ST to the blocker.*ST \d+/.test(await lastText()), 'the Blitz button rolls a blitz with the Strength modifier');
+    // a foul on the opponent once they are down
+    await API[who].call('POST', `/boards/${M}/action`, { action: { type: 'status', pieceId: foe.id, status: 'prone' }, as: turn });
+    await coach.waitForSelector('.piece-panel .rolls button:has-text("Foul ")');
+    await panel.locator('button', { hasText: 'Foul ' }).first().click();
+    await until(async () => / fouls .*against \d+\+/.test(await lastText()), 'the Foul button makes a foul with its Armour roll');
+    // what the pitch counts, and a rules problem reported from the pitch
+    await coach.click('button:has-text("What the pitch counts")');
+    await coach.waitForSelector('.modal .rules-counted');
+    await review(coach, 'laptop: what the pitch counts');
+    await snap(coach, 'rules-counted');
+    await coach.click('.modal button:has-text("Report a rules problem")');
+    await coach.waitForSelector('.modal textarea');
+    await coach.locator('.modal textarea').fill('The foul should have had one more assist.');
+    await review(coach, 'laptop: report a rules problem');
+    await coach.click('.modal button:has-text("Send report")');
+    await coach.waitForSelector('.modal >> text=Thanks');
+    await coach.click('.modal button[aria-label="Close"]');
+    const reports = await API.sol.call('GET', '/rules-reports');
+    check(reports?.[0]?.message === 'The foul should have had one more assist.' && reports[0].line, 'the report (with the roll flagged) does not reach the commissioner');
   });
 
   await step('right-click menu, dugout boxes, putting players back', async () => {

@@ -4,7 +4,7 @@ import { api } from '../api.ts';
 import { Loading, Modal } from '../util.tsx';
 import { getRoster } from '../../shared/rules.ts';
 import { activePlayers, pitchProfile, playerProfile } from '../../shared/engine.ts';
-import { planBlock, planTest, profileKey, TEST_LABEL, turnsPerHalf, type PitchProfile, type TestKind } from '../../shared/pitchRules.ts';
+import { has, planBlock, planFoul, planTest, profileKey, SKILLS_APPLIED, TEST_LABEL, turnsPerHalf, type PitchProfile, type TestKind } from '../../shared/pitchRules.ts';
 import {
   AWARDS, BLOCK_FACES, DICE_LABEL, PASS_BANDS, passRange, pieceColors, squaresUnder, tackleZones,
   type BoardAction, type BoardState, type DiceKind, type DugoutBox, type Piece, type Side, type Square,
@@ -104,6 +104,7 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
   const [hoverSq, setHoverSq] = useState<Square | null>(null);
   const [menu, setMenu] = useState<Menu>(null);
   const [help, setHelp] = useState(false);
+  const [rulesInfo, setRulesInfo] = useState<'counts' | 'report' | null>(null);
   const [sheet, setSheet] = useState<Sheet>(null);
   const narrow = useNarrow();
   const size = usePitchSize(data?.state.length ?? 20, data?.state.width ?? 11);
@@ -274,6 +275,13 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
   };
 
   const lastRoll = [...state.log].reverse().find((l) => l.dice);
+  const pageLink = match ? <Link className="btn small ghost" to={`/matches/${match.id}`}>Match page & result</Link> : <Link className="btn small ghost" to="/practice">All practice pitches</Link>;
+  const rulesLinks = (
+    <>
+      <button className="small ghost" onClick={() => setRulesInfo('counts')}>What the pitch counts</button>
+      <button className="small ghost" onClick={() => setRulesInfo('report')}>Report a rules problem</button>
+    </>
+  );
   const panels = {
     dice: <DiceTray state={state} canAct={canAct} act={act} me={me} />,
     team: selected ? (
@@ -346,8 +354,8 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
             {panels.spp}
             {panels.log}
             <div className="btn-row" style={{ marginTop: '0.4rem' }}>
-              {match ? <Link className="btn small ghost" to={`/matches/${match.id}`}>Match page & result</Link>
-                : <Link className="btn small ghost" to="/practice">All practice pitches</Link>}
+              {pageLink}
+              {rulesLinks}
             </div>
           </aside>
         )}
@@ -355,7 +363,7 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
       {narrow && (
         <PhoneDock sheet={sheet} setSheet={setSheet} canAct={canAct} me={me} state={state} act={act} lastRoll={lastRoll}
           selected={selected} sel={sel} ballPanel={ballPanel} panels={panels} teams={teams} playerOf={playerOf} sideFor={sideFor}
-          link={match ? <Link className="btn small ghost" to={`/matches/${match.id}`}>Match page & result</Link> : <Link className="btn small ghost" to="/practice">All practice pitches</Link>}
+          link={<div className="btn-row" style={{ marginTop: '0.5rem' }}>{pageLink}{rulesLinks}</div>}
           clear={() => setSel(null)} />
       )}
       {menu && (() => {
@@ -366,7 +374,68 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
           measure={() => { setRuler({ from: { x: p.x!, y: p.y! } }); setSel(null); }} /> : null;
       })()}
       {help && <ShortcutHelp close={() => setHelp(false)} />}
+      {rulesInfo === 'counts' && <RulesCounted close={() => setRulesInfo(null)} report={() => setRulesInfo('report')} />}
+      {rulesInfo === 'report' && <RulesReport base={base} log={state.log} close={() => setRulesInfo(null)} />}
     </div>
+  );
+}
+
+function RulesCounted({ close, report }: { close: () => void; report: () => void }) {
+  return (
+    <Modal title="What the pitch counts" onClose={close} wide>
+      <p style={{ marginTop: 0 }}>
+        The pitch works out target numbers, block dice, fouls and the injury tables, and never stops you: if it gets a rule wrong,
+        add a modifier, roll the plain dice in the dice tray, move the pieces by hand, and fix the match report afterwards.
+      </p>
+      <p><b>Counted for you:</b> Strength and assists (players marked by another opponent don't assist), marking, weather, pass ranges and these skills:</p>
+      <table className="rules-counted"><tbody>{SKILLS_APPLIED.map((r) => <tr key={r.skill}><th>{r.skill}</th><td>{r.how}</td></tr>)}</tbody></table>
+      <p><b>Left to you</b> (use the modifier boxes, or the dice tray): interceptions, Throw Team-mate, special actions such as Stab, Chainsaw or Projectile Vomit,
+        Bone Head and other activation rolls, Multiple Block (−2 Blocker ST), Diving Catch, Leap over any square, losing tackle zones, Pro, Loner and Brawler re-rolls,
+        and pushes and follow-ups.</p>
+      <div className="btn-row"><button className="small" onClick={report}>Report a rules problem</button></div>
+    </Modal>
+  );
+}
+
+function RulesReport({ base, log, close }: { base: string; log: BoardResp['state']['log']; close: () => void }) {
+  const rolls = [...log].reverse().filter((l) => l.dice).slice(0, 15);
+  const [logN, setLogN] = useState<string>(rolls[0] ? String(rolls[0].n) : '');
+  const [message, setMessage] = useState('');
+  const [state, setState] = useState<'idle' | 'busy' | 'sent'>('idle');
+  const [err, setErr] = useState('');
+  const send = async () => {
+    setState('busy'); setErr('');
+    try { await api.post(`${base}/report`, { message, logN: logN ? Number(logN) : undefined }); setState('sent'); } catch (e) { setErr((e as Error).message); setState('idle'); }
+  };
+  return (
+    <Modal title="Report a rules problem" onClose={close}>
+      {state === 'sent' ? (
+        <>
+          <p style={{ marginTop: 0 }}>Thanks. The commissioner can see it on the Commissioner page, with a copy of the pitch as it is now, to get the rule fixed.</p>
+          <p className="muted">Carry on meanwhile: add a modifier or roll the plain dice in the dice tray, and fix the match report afterwards.</p>
+          <div className="btn-row"><button className="small" onClick={close}>Close</button></div>
+        </>
+      ) : (
+        <form onSubmit={(e) => { e.preventDefault(); void send(); }}>
+          <p style={{ marginTop: 0 }} className="muted">A copy of the pitch (positions, players' skills, weather and the log) is saved with your note.</p>
+          {err && <div className="alert error">{err}</div>}
+          <label>Which roll was wrong?
+            <select value={logN} onChange={(e) => setLogN(e.target.value)}>
+              <option value="">Not a roll, or none of these</option>
+              {rolls.map((l) => <option key={l.n} value={l.n}>{l.who}: {l.text.length > 90 ? `${l.text.slice(0, 90)}…` : l.text}</option>)}
+            </select>
+          </label>
+          <label>What should have happened?
+            <textarea rows={4} maxLength={1500} value={message} onChange={(e) => setMessage(e.target.value)} required
+              placeholder="E.g. my Dauntless lineman ST 3 blocked an Ogre ST 5 with one assist: it said 2 dice, they pick; the rulebook (page …) says…" />
+          </label>
+          <div className="btn-row">
+            <button className="primary small" disabled={!message.trim() || state === 'busy'}>Send report</button>
+            <button type="button" className="small ghost" onClick={close}>Cancel</button>
+          </div>
+        </form>
+      )}
+    </Modal>
   );
 }
 
@@ -1037,20 +1106,26 @@ function PieceMenu({ menu, piece, player, team, state, canAct, as, own, spp, act
         {canAct && onPitch && player && (() => {
           const prof = profiles[profileKey(piece)];
           if (!prof) return null;
-          const tests = own ? testsFor(piece, prof, state) : [];
-          const blocks = blockOptions(piece, state, profiles, me);
+          const tests = own ? testsFor(piece, prof, state, profiles) : [];
+          const blocks = blockOptions(piece, state, profiles, me, { attacker: 0, defender: 0, blitz: false });
+          const fouls = foulOptions(piece, state, profiles, me);
           const name = (p: Piece) => { const pl = playerOf(p); return pl ? `#${pl.number} ${pl.name}` : 'Unassigned'; };
           return (
             <>
               <div className="pm-label">Rolls</div>
               {tests.map((t) => (
-                <button key={t.kind} role="menuitem" title={t.plan.mods.join('; ') || undefined} onClick={() => run({ type: 'test', pieceId: piece.id, kind: t.kind })}>
+                <button key={t.kind} role="menuitem" title={[...t.plan.mods, ...(t.plan.notes ?? [])].join('; ') || undefined} onClick={() => run({ type: 'test', pieceId: piece.id, kind: t.kind })}>
                   <span>{TEST_LABEL[t.kind]}{t.kind === 'dodge' && <> {kbd('O')}</>}</span><span className="pm-spp">{t.plan.need}+</span>
                 </button>
               ))}
               {blocks.map((b) => (
                 <button key={b.attacker.id + b.defender.id} role="menuitem" onClick={() => { close(); void act({ type: 'block', pieceId: b.attacker.id, targetId: b.defender.id }, me); }}>
-                  <span>{b.attacker.id === piece.id ? `Block ${name(b.defender)}` : `Block with ${name(b.attacker)}`}</span><span className="pm-spp">{b.plan.dice} {b.plan.dice > 1 ? 'dice' : 'die'}{b.plan.chooser === 'defender' ? ' (they pick)' : ''}</span>
+                  <span>{b.attacker.id === piece.id ? `Block ${name(b.defender)}` : `Block with ${name(b.attacker)}`}</span><span className="pm-spp">{b.plan.dice} {b.plan.dice > 1 ? 'dice' : 'die'}{b.plan.chooser === 'defender' ? ' (they pick)' : ''}{b.plan.dauntless ? ', Dauntless' : ''}</span>
+                </button>
+              ))}
+              {fouls.map((f) => (
+                <button key={f.fouler.id + f.victim.id} role="menuitem" onClick={() => { close(); void act({ type: 'foul', pieceId: f.fouler.id, targetId: f.victim.id }, me); }}>
+                  <span>{f.fouler.id === piece.id ? `Foul ${name(f.victim)}` : `Fouled by ${name(f.fouler)}`}</span><span className="pm-spp">armour {f.plan.mod > 0 ? `+${f.plan.mod}` : f.plan.mod < 0 ? `−${-f.plan.mod}` : '±0'}</span>
                 </button>
               ))}
               <button role="menuitem" onClick={() => { close(); void act({ type: 'armour', pieceId: piece.id }, as ?? me); }}>
@@ -1151,39 +1226,65 @@ function PitchTools({ state, canAct, act, showZones, setShowZones, ruler, setRul
 // ---------------------------------------------------------------- rules-aware rolls
 
 /** The tests a player on the pitch might take now, with their target numbers. */
-function testsFor(piece: Piece, prof: PitchProfile, state: BoardResp['state'], extra = 0): { kind: TestKind; plan: ReturnType<typeof planTest> }[] {
+function testsFor(piece: Piece, prof: PitchProfile, state: BoardResp['state'], profiles: Profiles, extra = 0, breakTackle = false): { kind: TestKind; plan: ReturnType<typeof planTest> }[] {
   if (piece.x == null || piece.y == null) return [];
   const at = { x: piece.x, y: piece.y };
+  const from = piece.from ?? undefined;
+  const jumped = from && Math.max(Math.abs(from.x - at.x), Math.abs(from.y - at.y)) === 2;
   const kinds: TestKind[] = piece.status === 'standing'
-    ? ['dodge', 'rush', 'pickup', 'catch', ...(state.carrier === piece.id ? ['secure' as const] : [])]
+    ? ['dodge', ...(jumped ? ['jump' as const] : []), 'rush', 'pickup', 'catch', ...(state.carrier === piece.id ? ['secure' as const] : [])]
     : prof.ma < 3 ? ['standup'] : [];
-  const out = kinds.map((kind) => ({ kind, plan: planTest(kind, prof, { pieces: state.pieces, side: piece.side, at, weather: state.weather?.name, extra }) }));
+  const ctx = { pieces: state.pieces, side: piece.side, at, weather: state.weather?.name, extra, from, profiles, breakTackle };
+  const out = kinds.map((kind) => ({ kind, plan: planTest(kind, prof, ctx) }));
   const r = state.ruler;
   if (piece.status === 'standing' && r && r.from.x === piece.x && r.from.y === piece.y) {
     const band = PASS_BANDS[passRange(r.from, r.to).band];
-    if (band.modifier != null) out.push({ kind: 'pass', plan: planTest('pass', prof, { pieces: state.pieces, side: piece.side, at, weather: state.weather?.name, extra, band: { label: band.label, modifier: band.modifier } }) });
+    if (band.modifier != null) out.push({ kind: 'pass', plan: planTest('pass', prof, { ...ctx, band: { label: band.label, modifier: band.modifier } }) });
   }
   return out;
 }
 
+const near = (a: Piece, b: Piece) => a.x != null && b.x != null && Math.max(Math.abs(a.x - b.x), Math.abs(a.y! - b.y!)) === 1;
+
 /** Blocks this piece could be part of: blocking a neighbour (its own team's turn) or being blocked. */
-function blockOptions(piece: Piece, state: BoardResp['state'], profiles: Profiles, me: Side | null) {
+function blockOptions(piece: Piece, state: BoardResp['state'], profiles: Profiles, me: Side | null, extra: { attacker: number; defender: number; blitz: boolean }) {
   if (!me || me !== state.active || piece.dugout !== null || piece.status !== 'standing' || piece.x == null) return [];
-  const next = state.pieces.filter((p) => p.side !== piece.side && p.dugout === null && p.status === 'standing' && p.x != null
-    && Math.max(Math.abs(p.x - piece.x!), Math.abs(p.y! - piece.y!)) === 1);
+  const next = state.pieces.filter((p) => p.side !== piece.side && p.dugout === null && p.status === 'standing' && near(p, piece));
   return next.map((other) => {
     const [attacker, defender] = piece.side === me ? [piece, other] : [other, piece];
-    return { attacker, defender, plan: planBlock(state.pieces, attacker, defender, profiles) };
+    return { attacker, defender, plan: planBlock(state.pieces, attacker, defender, profiles, extra) };
   }).filter((b) => b.attacker.side === me);
 }
+
+/** Fouls this piece could be part of: fouling a Prone or Stunned neighbour, or being fouled. */
+function foulOptions(piece: Piece, state: BoardResp['state'], profiles: Profiles, me: Side | null) {
+  if (!me || me !== state.active || piece.dugout !== null || piece.x == null) return [];
+  const pairs = piece.side === me
+    ? (piece.status === 'standing' ? state.pieces.filter((p) => p.side !== me && p.dugout === null && p.status !== 'standing' && near(p, piece)).map((v) => [piece, v] as const) : [])
+    : (piece.status !== 'standing' ? state.pieces.filter((p) => p.side === me && p.dugout === null && p.status === 'standing' && near(p, piece)).map((f) => [f, piece] as const) : []);
+  return pairs.map(([fouler, victim]) => ({ fouler, victim, plan: planFoul(state.pieces, fouler, victim, profiles) }));
+}
+
+const signed = (n: number) => (n > 0 ? `+${n}` : n === 0 ? 'none' : `−${-n}`);
+const MODS = [-3, -2, -1, 0, 1, 2, 3];
 
 function PlayerRolls({ piece, state, profiles, canAct, me, mine, act, labelOf, measure }: {
   piece: Piece; state: BoardResp['state']; profiles: Profiles; canAct: boolean; me: Side | null; mine: boolean; act: Act;
   labelOf: (p: Piece) => string; measure: () => void;
 }) {
   const [extra, setExtra] = useState(0);
-  const [mighty, setMighty] = useState(false);
-  const [claws, setClaws] = useState(false);
+  const [breakTackle, setBreakTackle] = useState(false);
+  const [blk, setBlk] = useState({ attacker: 0, defender: 0, blitz: false });
+  const [armourMod, setArmourMod] = useState(0);
+  // Mighty Blow and Claws start ticked for the target of the last block when the blocker has them; a coach can change that
+  const lb = state.lastBlock;
+  const hitter = lb && lb.defender === piece.id ? lb.attacker : null;
+  const hitterProf = hitter ? (() => { const h = state.pieces.find((x) => x.id === hitter); return h?.playerId ? profiles[profileKey(h)] : undefined; })() : undefined;
+  const ticksKey = `${piece.id}|${lb ? `${lb.attacker}-${lb.defender}` : ''}`;
+  const [ticks, setTicks] = useState<{ key: string; mighty: boolean; claws: boolean } | null>(null);
+  const mighty = ticks?.key === ticksKey ? ticks.mighty : has(hitterProf, 'Mighty Blow');
+  const claws = ticks?.key === ticksKey ? ticks.claws : has(hitterProf, 'Claws');
+  const setTick = (k: 'mighty' | 'claws', v: boolean) => setTicks({ key: ticksKey, mighty, claws, [k]: v });
   if (!canAct) return null;
   const prof = piece.playerId ? profiles[profileKey(piece)] : undefined;
   const own: Side | null = mine ? piece.side : me;
@@ -1212,9 +1313,15 @@ function PlayerRolls({ piece, state, profiles, canAct, me, mine, act, labelOf, m
     );
   }
   if (piece.dugout !== null || !prof) return null;
-  const tests = mine ? testsFor(piece, prof, state, extra) : [];
-  const blocks = blockOptions(piece, state, profiles, me);
+  const tests = mine ? testsFor(piece, prof, state, profiles, extra, breakTackle) : [];
+  const blocks = blockOptions(piece, state, profiles, me, blk);
+  const fouls = foulOptions(piece, state, profiles, me);
   const passReady = tests.some((t) => t.kind === 'pass');
+  const dodge = tests.find((t) => t.kind === 'dodge');
+  const moveFirst = dodge?.plan.notes?.some((n) => n.startsWith('move the player')) && state.pieces.some((o) => o.side !== piece.side && o.dugout === null && o.status === 'standing' && near(o, piece));
+  const blockTitle = (b: (typeof blocks)[number]) => [`ST ${b.plan.attackerSt} against ${b.plan.defenderSt}, assists included`, ...b.plan.notes].join('; ');
+  const blocker = blocks.find((b) => b.attacker.id === piece.id) ? piece : blocks[0]?.attacker;
+  const blockerProf = blocker?.playerId ? profiles[profileKey(blocker)] : undefined;
   return (
     <div className="rolls">
       <label>Rolls</label>
@@ -1222,36 +1329,66 @@ function PlayerRolls({ piece, state, profiles, canAct, me, mine, act, labelOf, m
         <>
           <div className="btn-row">
             {tests.map((t) => (
-              <button key={t.kind} className="small" title={[...t.plan.mods, t.plan.reroll ? `Skill re-roll: ${t.plan.reroll}` : ''].filter(Boolean).join('; ') || 'No modifiers'}
-                onClick={() => act({ type: 'test', pieceId: piece.id, kind: t.kind, extra }, own)}>
+              <button key={t.kind} className="small" title={[...t.plan.mods, ...(t.plan.notes ?? []), t.plan.reroll ? `Skill re-roll: ${t.plan.reroll}` : ''].filter(Boolean).join('; ') || 'No modifiers'}
+                onClick={() => act({ type: 'test', pieceId: piece.id, kind: t.kind, extra, breakTackle: t.kind === 'dodge' ? breakTackle : undefined }, own)}>
                 {TEST_LABEL[t.kind]} <b>{t.plan.need}+</b>
               </button>
             ))}
             {!passReady && piece.status === 'standing' && <button className="small ghost" onClick={measure} title="Pick the target square to roll a pass">Measure a pass</button>}
           </div>
-          <label className="rolls-mod">Other modifiers
-            <select value={extra} onChange={(e) => setExtra(Number(e.target.value))}>
-              {[-3, -2, -1, 0, 1, 2, 3].map((n) => <option key={n} value={n}>{n > 0 ? `+${n}` : n === 0 ? 'none' : `−${-n}`}</option>)}
-            </select>
-          </label>
+          {moveFirst && <p className="muted rolls-help">Dodging? Move the player one square first, then roll: the dodge counts the square moved into, and the square left for Tackle and Prehensile Tail.</p>}
+          <div className="row rolls-opts">
+            <label className="rolls-mod">Other modifiers
+              <select value={extra} onChange={(e) => setExtra(Number(e.target.value))}>
+                {MODS.map((n) => <option key={n} value={n}>{signed(n)}</option>)}
+              </select>
+            </label>
+            {has(prof, 'Break Tackle') && <label className="check"><input type="checkbox" checked={breakTackle} onChange={(e) => setBreakTackle(e.target.checked)} /> Use Break Tackle</label>}
+          </div>
         </>
       )}
       {blocks.length > 0 && (
+        <>
+          <div className="btn-row">
+            {blocks.map((b) => (
+              <button key={b.attacker.id + b.defender.id} className="small" title={blockTitle(b)}
+                onClick={() => act({ type: 'block', pieceId: b.attacker.id, targetId: b.defender.id, blitz: blk.blitz, extra: { attacker: blk.attacker, defender: blk.defender } }, me)}>
+                {b.attacker.id === piece.id ? `${blk.blitz ? 'Blitz' : 'Block'} ${labelOf(b.defender)}` : `${blk.blitz ? 'Blitzed' : 'Blocked'} by ${labelOf(b.attacker)}`}: <b>{b.plan.dice} {b.plan.dice > 1 ? 'dice' : 'die'}</b>{b.plan.dice > 1 && b.plan.chooser === 'defender' ? ', they pick' : ''}
+                {b.plan.dauntless ? <span className="muted"> · Dauntless roll first</span> : null}
+                {b.plan.foulAppearance ? <span className="muted"> · Foul Appearance 2+</span> : null}
+              </button>
+            ))}
+          </div>
+          <div className="row rolls-opts" role="group" aria-label="Block options">
+            <label className="check" title={has(blockerProf, 'Horns') ? 'Horns: +1 ST on a Blitz' : 'A block as part of a Blitz'}><input type="checkbox" checked={blk.blitz} onChange={(e) => setBlk({ ...blk, blitz: e.target.checked })} /> Blitz{has(blockerProf, 'Horns') ? ' (Horns +1)' : ''}</label>
+            <label className="rolls-mod" title="E.g. −2 for Multiple Block">Blocker ST
+              <select value={blk.attacker} onChange={(e) => setBlk({ ...blk, attacker: Number(e.target.value) })}>{MODS.map((n) => <option key={n} value={n}>{signed(n)}</option>)}</select>
+            </label>
+            <label className="rolls-mod">Target ST
+              <select value={blk.defender} onChange={(e) => setBlk({ ...blk, defender: Number(e.target.value) })}>{MODS.map((n) => <option key={n} value={n}>{signed(n)}</option>)}</select>
+            </label>
+          </div>
+        </>
+      )}
+      {fouls.length > 0 && (
         <div className="btn-row">
-          {blocks.map((b) => (
-            <button key={b.attacker.id + b.defender.id} className="small" title={`ST ${b.plan.attackerSt} against ${b.plan.defenderSt}, assists included`}
-              onClick={() => act({ type: 'block', pieceId: b.attacker.id, targetId: b.defender.id }, me)}>
-              {b.attacker.id === piece.id ? `Block ${labelOf(b.defender)}` : `Blocked by ${labelOf(b.attacker)}`}: <b>{b.plan.dice} {b.plan.dice > 1 ? 'dice' : 'die'}</b>{b.plan.dice > 1 && b.plan.chooser === 'defender' ? ', they pick' : ''}
+          {fouls.map((f) => (
+            <button key={f.fouler.id + f.victim.id} className="small" title={`Armour ${signed(f.plan.mod)} from ${f.plan.offensive.length} offensive and ${f.plan.defensive.length} defensive assists${f.plan.dirtyPlayer ? '; Dirty Player +1' : ''}. A double on either roll gets the fouler sent off${f.plan.sneakyGit ? ' (Sneaky Git: not for an armour double that does not break)' : ''}.`}
+              onClick={() => act({ type: 'foul', pieceId: f.fouler.id, targetId: f.victim.id }, me)}>
+              {f.fouler.id === piece.id ? `Foul ${labelOf(f.victim)}` : `Fouled by ${labelOf(f.fouler)}`}: <b>armour {signed(f.plan.mod) === 'none' ? '±0' : signed(f.plan.mod)}</b>
             </button>
           ))}
         </div>
       )}
       <div className="btn-row rolls-armour">
-        <button className="small" onClick={() => act({ type: 'armour', pieceId: piece.id, plusOne: mighty, claws }, own ?? me)} title="2D6 against Armour, then injury and casualty if it breaks">
+        <button className="small" onClick={() => act({ type: 'armour', pieceId: piece.id, plusOne: mighty, claws, mod: armourMod }, own ?? me)} title="2D6 against Armour, then injury and casualty if it breaks">
           Armour roll <b>AV {prof.av}+</b>
         </button>
-        <label className="check"><input type="checkbox" checked={mighty} onChange={(e) => setMighty(e.target.checked)} /> Mighty Blow</label>
-        <label className="check"><input type="checkbox" checked={claws} onChange={(e) => setClaws(e.target.checked)} /> Claws</label>
+        <label className="check" title="Mighty Blow, Arm Bar or any other +1 to armour or injury"><input type="checkbox" checked={mighty} onChange={(e) => setTick('mighty', e.target.checked)} /> Mighty Blow (+1)</label>
+        <label className="check"><input type="checkbox" checked={claws} onChange={(e) => setTick('claws', e.target.checked)} /> Claws</label>
+        <label className="rolls-mod">Armour modifier
+          <select value={armourMod} onChange={(e) => setArmourMod(Number(e.target.value))}>{MODS.map((n) => <option key={n} value={n}>{signed(n)}</option>)}</select>
+        </label>
       </div>
     </div>
   );

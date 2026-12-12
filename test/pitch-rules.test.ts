@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { applyBoardAction, comparePitch, newBoard, pitchTally, type ActContext, type BoardState, type Piece } from '../src/shared/board.ts';
 import {
-  armourCheck, casualtyResult, injuryResult, markers, planBlock, planTest, setupProblems, testOutcome, turnsPerHalf, type PitchProfile,
+  armourCheck, casualtyResult, injuryResult, markers, planBlock, planFoul, planTest, profileKey, setupProblems, testOutcome, turnsPerHalf, type PitchProfile,
 } from '../src/shared/pitchRules.ts';
 
 const prof = (o: Partial<PitchProfile> = {}): PitchProfile => ({ ma: 6, st: 3, ag: 3, pa: 4, av: 9, skills: [], niggles: 0, ...o });
@@ -158,7 +158,7 @@ describe('rules-aware rolls on the pitch', () => {
     let b = board();
     put(b, 'h1', 5, 5); put(b, 'a1', 6, 5);
     b = applyBoardAction(b, { type: 'test', pieceId: 'h1', kind: 'dodge' }, ctx('home', dice(face(4)).rng));
-    expect(lastLog(b)).toMatch(/Dodge for #\d H\d: needs 4\+ \(AG 3\+, −1: 1 opponent marking the square\), rolled 4: success/);
+    expect(lastLog(b)).toMatch(/Dodge for #\d H\d: needs 4\+ \(AG 3\+, −1: 1 opponent marking the square moved into\), rolled 4: success/);
     pc(b, 'h2').playerId = null;
     expect(() => applyBoardAction(b, { type: 'test', pieceId: 'h2', kind: 'dodge' }, ctx('home', () => 0.5))).toThrow(/Assign a roster player/);
     expect(() => applyBoardAction(b, { type: 'test', pieceId: 'h1', kind: 'pass' }, ctx('home', () => 0.5))).toThrow(/range ruler/);
@@ -385,5 +385,183 @@ describe('target numbers and tables: the less common cases', () => {
     expect(out.join(' ')).toMatch(/in the top wide zone|in the bottom wide zone/);
     const wrong = setupProblems([{ id: 'h', side: 'home', playerId: 'h', x: 15, y: 5, status: 'standing', dugout: null }], 'home', pitch, 7);
     expect(wrong.join(' ')).toMatch(/opponent's half/);
+  });
+});
+
+describe('skills on dodges, jumps, catches, passes and pick-ups', () => {
+  const P = (id: string, side: 'home' | 'away', x: number, y: number, status = 'standing'): Piece => ({ id, side, playerId: id, x, y, status: status as Piece['status'], dugout: null });
+  const pieces = [P('h1', 'home', 5, 5), P('a1', 'away', 7, 5), P('a2', 'away', 4, 4)];
+  // h1 dodges from (5,5) to (6,5): a1 marks the new square; a2 marked the square left
+  const at = { x: 6, y: 5 };
+  const from = { x: 5, y: 5 };
+
+  it('counts the square moved into, and the opponents marking the square left', () => {
+    const plain = planTest('dodge', prof(), { pieces, side: 'home', at, from, profiles: {} });
+    expect(plain.need).toBe(4);
+    expect(plain.notes).toEqual([]);
+    const tail = planTest('dodge', prof({ skills: ['Dodge'] }), { pieces, side: 'home', at, from, profiles: { 'away:a2': prof({ skills: ['Prehensile Tail', 'Tackle', 'Diving Tackle', 'Shadowing', 'Arm Bar'] }) } });
+    expect(tail.need).toBe(5);
+    expect(tail.reroll).toBeUndefined();
+    expect(tail.notes).toContain('Tackle: no Dodge re-roll');
+    expect(tail.divingTackle).toEqual(['a2']);
+    expect(testOutcome(tail, 5, undefined, (id) => `#${id}`).text).toMatch(/#a2 may use Diving Tackle.*makes it 3, a fail.*#a2 may use Shadowing/);
+    expect(testOutcome(tail, 6).text).not.toMatch(/Diving Tackle/);
+    expect(testOutcome(tail, 2).text).toMatch(/Arm Bar \(a2\): \+1/);
+    // without a one-square step the pitch says so
+    expect(planTest('dodge', prof(), { pieces, side: 'home', at }).notes?.[0]).toMatch(/move the player one square first/);
+  });
+
+  it('applies Stunty, Titchy, Two Heads and Break Tackle', () => {
+    expect(planTest('dodge', prof({ skills: ['Stunty'] }), { pieces, side: 'home', at, from }).need).toBe(3);
+    expect(planTest('dodge', prof(), { pieces, side: 'home', at, from, profiles: { 'away:a1': prof({ skills: ['Titchy'] }) } }).need).toBe(3);
+    expect(planTest('dodge', prof({ skills: ['Titchy', 'Two Heads'] }), { pieces, side: 'home', at, from }).need).toBe(2);
+    const bt = (st: number) => planTest('dodge', prof({ st, ag: 5, skills: ['Break Tackle'] }), { pieces, side: 'home', at, from, breakTackle: true }).need;
+    expect([bt(3), bt(4), bt(5)]).toEqual([5, 4, 3]);
+    expect(planTest('dodge', prof({ ag: 5, skills: ['Break Tackle'] }), { pieces, side: 'home', at, from }).need).toBe(6);
+  });
+
+  it('jumps take Prehensile Tail and Very Long Legs into account', () => {
+    const jp = [P('h1', 'home', 7, 7), P('a1', 'away', 6, 6), P('a2', 'away', 4, 4), P('a3', 'away', 4, 5)];
+    // jumping from (5,5) to (7,7): (5,5) is marked by a1, a2 and a3; (7,7) by a1
+    const j = planTest('jump', prof(), { pieces: jp, side: 'home', at: { x: 7, y: 7 }, from: { x: 5, y: 5 }, profiles: { 'away:a2': prof({ skills: ['Prehensile Tail', 'Diving Tackle'] }) } });
+    expect(j.mod).toBe(-4);
+    expect(j.divingTackle).toEqual(['a2']);
+    expect(planTest('jump', prof({ skills: ['Very Long Legs'] }), { pieces: jp, side: 'home', at: { x: 7, y: 7 }, from: { x: 5, y: 5 } }).mod).toBe(-2);
+  });
+
+  it('Big Hand, Extra Arms, Disturbing Presence, Cannoneer and Safe Pass', () => {
+    const near = { pieces, side: 'home' as const, at: { x: 5, y: 5 }, weather: 'Pouring Rain' as const };
+    expect(planTest('pickup', prof(), near).need).toBe(5);
+    expect(planTest('pickup', prof({ skills: ['Big Hand', 'Extra Arms'] }), near).need).toBe(2);
+    const dp = { 'away:a1': prof({ skills: ['Disturbing Presence'] }) };
+    expect(planTest('catch', prof({ skills: ['Extra Arms'] }), { pieces, side: 'home', at: { x: 5, y: 5 }, profiles: dp }).need).toBe(4);
+    expect(planTest('pass', prof(), { pieces, side: 'home', at: { x: 1, y: 9 }, profiles: dp }).need).toBe(4);
+    expect(planTest('pass', prof(), { pieces, side: 'home', at: { x: 5, y: 5 }, profiles: dp }).need).toBe(6);
+    expect(planTest('pass', prof({ skills: ['Cannoneer'] }), { pieces, side: 'home', at: { x: 1, y: 9 }, band: { label: 'Long Pass', modifier: -2 } }).need).toBe(5);
+    const plan = planTest('pass', prof({ skills: ['Safe Pass'] }), { pieces, side: 'home', at: { x: 1, y: 9 } });
+    expect(testOutcome(plan, 1, prof({ skills: ['Safe Pass'] })).text).toMatch(/Safe Pass: they keep the ball/);
+    expect(testOutcome(plan, 3, prof({ pa: null, skills: ['Safe Pass'] })).text).toMatch(/Safe Pass/);
+  });
+});
+
+describe('blocks and fouls with skills', () => {
+  const P = (id: string, side: 'home' | 'away', x: number, y: number, status = 'standing'): Piece => ({ id, side, playerId: id, x, y, status: status as Piece['status'], dugout: null });
+
+  it('Horns on a Blitz, Dauntless, Foul Appearance, and Defensive stopping Guard', () => {
+    const ps = [P('h1', 'home', 5, 5), P('a1', 'away', 6, 5), P('h2', 'home', 7, 5), P('a2', 'away', 8, 5)];
+    const pr = { 'home:h1': prof({ st: 3, skills: ['Horns', 'Dauntless'] }), 'away:a1': prof({ st: 5, skills: ['Foul Appearance'] }), 'home:h2': prof({ skills: ['Guard'] }), 'away:a2': prof() };
+    const plain = planBlock(ps, ps[0], ps[1], pr);
+    // h2 assists despite a2 marking it, thanks to Guard
+    expect(plain.offensive).toEqual(['h2']);
+    expect(plain.dauntless).toBe(true);
+    expect(plain.foulAppearance).toBe(true);
+    const blitz = planBlock(ps, ps[0], ps[1], pr, { blitz: true });
+    expect(blitz.attackerBase).toBe(4);
+    expect(blitz.notes.join(' ')).toMatch(/Horns/);
+    // a2 has Defensive: during home's turn h2 cannot use Guard
+    const def = planBlock(ps, ps[0], ps[1], { ...pr, 'away:a2': prof({ skills: ['Defensive'] }) });
+    expect(def.offensive).toEqual([]);
+    expect(planBlock(ps, ps[0], ps[1], pr, { attacker: -2 }).notes[0]).toBe('-2 ST to the blocker');
+  });
+
+  it('works out foul assists, Dirty Player and Sneaky Git', () => {
+    const ps = [P('h1', 'home', 5, 5), P('a1', 'away', 6, 5, 'prone'), P('h2', 'home', 7, 5), P('h3', 'home', 7, 6), P('a2', 'away', 4, 5)];
+    const pr = { 'home:h1': prof({ skills: ['Dirty Player', 'Sneaky Git'] }) };
+    const f = planFoul(ps, ps[0], ps[1], pr);
+    expect(f.offensive.sort()).toEqual(['h2', 'h3']);
+    expect(f.defensive).toEqual(['a2']);
+    expect(f.mod).toBe(1);
+    expect(f.dirtyPlayer && f.sneakyGit).toBe(true);
+  });
+});
+
+describe('the pitch engine: fouls, blocks, armour, Regeneration and Decay', () => {
+  /** Profiles by piece id (pieces hold roster players with other ids). */
+  const withProfiles = (b: BoardState, extra: Record<string, PitchProfile>) => ({ ...profiles, ...Object.fromEntries(Object.entries(extra).map(([id, v]) => [profileKey(pc(b, id)), v])) });
+
+  it('remembers the square a player moved from, and forgets it at the end of the turn', () => {
+    let b = board();
+    put(b, 'h1', 5, 0);
+    b = applyBoardAction(b, { type: 'move', pieceId: 'h1', x: 6, y: 0 }, ctx('home', () => 0.5));
+    expect(pc(b, 'h1').from).toEqual({ x: 5, y: 0 });
+    // a jump must end two squares away
+    expect(() => applyBoardAction(b, { type: 'test', pieceId: 'h1', kind: 'jump' }, ctx('home', () => 0.5))).toThrow(/two squares/);
+    b = applyBoardAction(b, { type: 'move', pieceId: 'h1', x: 8, y: 0 }, ctx('home', () => 0.5));
+    b = applyBoardAction(b, { type: 'test', pieceId: 'h1', kind: 'jump' }, ctx('home', () => face(6)));
+    expect(lastLog(b)).toMatch(/Jump for .*success/);
+    b = applyBoardAction(b, { type: 'end_turn' }, ctx('home', () => 0.5));
+    expect(pc(b, 'h1').from).toBeUndefined();
+  });
+
+  it('rolls Dauntless and Foul Appearance with a block, and remembers the blocker for the Armour roll', () => {
+    let b = board();
+    put(b, 'h1', 5, 5); put(b, 'a1', 6, 5);
+    const pr = withProfiles(b, { 'h1': prof({ st: 3, skills: ['Dauntless', 'Mighty Blow', 'Claws'] }), 'a1': prof({ st: 5, av: 10, skills: ['Foul Appearance'] }) });
+    // Foul Appearance 1: wasted
+    let r = applyBoardAction(b, { type: 'block', pieceId: 'h1', targetId: 'a1' }, ctx('home', dice(face(1)).rng, { profiles: pr }));
+    expect(lastLog(r)).toMatch(/Foul Appearance roll 1, the block is wasted/);
+    // Foul Appearance 4, Dauntless 3 + 3 = 6 > 5: ST 5 against 5, one die
+    r = applyBoardAction(b, { type: 'block', pieceId: 'h1', targetId: 'a1', blitz: true }, ctx('home', dice(face(4), face(3), face(6)).rng, { profiles: pr }));
+    expect(lastLog(r)).toMatch(/blitzes .*Foul Appearance roll 4, fine; Dauntless 3\+3 = 6: ST 5\): ST 5 against 5, 1 die/);
+    expect(r.lastBlock).toEqual({ attacker: 'h1', defender: 'a1' });
+    // Dauntless fails: 2 dice, the away coach picks
+    const fail = applyBoardAction(b, { type: 'block', pieceId: 'h1', targetId: 'a1' }, ctx('home', dice(face(4), face(1), face(1), face(1)).rng, { profiles: pr }));
+    expect(lastLog(fail)).toMatch(/no change\): ST 3 against 5, 2 dice, the away coach chooses/);
+    // the Armour roll on a1 uses h1's Claws and Mighty Blow: 4+4 = 8 breaks AV 10 with Claws; injury 3+3+1 = 7 stunned
+    r = applyBoardAction(r, { type: 'armour', pieceId: 'a1' }, ctx('home', dice(face(4), face(4), face(3), face(3)).rng, { profiles: pr }));
+    expect(lastLog(r)).toMatch(/\(#\d H\d's Mighty Blow and Claws\): 4\+4 = 8 against 8\+: broken\. Injury roll 3\+3\+1 = 7: Stunned/);
+    // a coach can untick them
+    const plain = applyBoardAction(fail, { type: 'armour', pieceId: 'a1', plusOne: false, claws: false }, ctx('home', dice(face(4), face(4)).rng, { profiles: pr }));
+    expect(lastLog(plain)).toMatch(/= 8 against 10\+: holds/);
+  });
+
+  it('fouls with assists, and the referee spots doubles (Sneaky Git only escapes an armour double that holds)', () => {
+    let b = board();
+    put(b, 'h1', 5, 5); put(b, 'a1', 6, 5); put(b, 'h2', 7, 5);
+    pc(b, 'a1').status = 'prone';
+    expect(() => applyBoardAction(b, { type: 'foul', pieceId: 'h1', targetId: 'h2' }, ctx('home', () => 0.5))).toThrow(/other team/);
+    const pr = withProfiles(b, { 'h1': prof({ skills: ['Dirty Player'] }), 'a1': prof({ av: 9 }) });
+    // armour 3+4 +1 assist = 8, +1 Dirty Player = 9: broken; injury 2+3 = 5 stunned
+    let r = applyBoardAction(b, { type: 'foul', pieceId: 'h1', targetId: 'a1' }, ctx('home', dice(face(3), face(4), face(2), face(3)).rng, { profiles: pr }));
+    expect(lastLog(r)).toMatch(/fouls .*\(1 offensive assist\), Dirty Player: 3\+4\+1\+1 = 9 against 9\+: broken \(the \+1 went on armour\)\. Injury roll 2\+3 = 5: Stunned\.$/);
+    // a double on armour: sent off
+    r = applyBoardAction(b, { type: 'foul', pieceId: 'h1', targetId: 'a1' }, ctx('home', dice(face(2), face(2)).rng, { profiles: pr }));
+    expect(lastLog(r)).toMatch(/double on the Armour roll: the referee sends .* off/);
+    // Sneaky Git: an armour double that holds is fine
+    const git = withProfiles(b, { 'h1': prof({ skills: ['Sneaky Git'] }), 'a1': prof({ av: 9 }) });
+    r = applyBoardAction(b, { type: 'foul', pieceId: 'h1', targetId: 'a1' }, ctx('home', dice(face(2), face(2)).rng, { profiles: git }));
+    expect(lastLog(r)).toMatch(/but Sneaky Git: .* stays on/);
+    // a double on injury: sent off too
+    r = applyBoardAction(b, { type: 'foul', pieceId: 'h1', targetId: 'a1' }, ctx('home', dice(face(5), face(6), face(4), face(4)).rng, { profiles: git }));
+    expect(lastLog(r)).toMatch(/double on the Injury roll: the referee sends/);
+    // only Prone or Stunned players
+    pc(b, 'a1').status = 'standing';
+    expect(() => applyBoardAction(b, { type: 'foul', pieceId: 'h1', targetId: 'a1' }, ctx('home', () => 0.5))).toThrow(/Prone or Stunned/);
+  });
+
+  it('Iron Hard Skin still lets Mighty Blow add to the injury; Decay and Regeneration on casualties', () => {
+    let b = board();
+    put(b, 'a1', 6, 5);
+    const ihs = withProfiles(b, { 'a1': prof({ av: 8, skills: ['Iron Hard Skin', 'Decay', 'Regeneration'] }) });
+    // armour 4+4 = 8 breaks AV 8; injury 4+5+1 = 10 casualty; D16 face 8 +1 Decay = 9 Seriously Hurt; Lasting D6; Regeneration 2: no luck
+    let r = applyBoardAction(b, { type: 'armour', pieceId: 'a1', plusOne: true }, ctx('home', dice(face(4), face(4), face(4), face(5), face(8, 16), face(1), face(2)).rng, { profiles: ihs }));
+    expect(lastLog(r)).toMatch(/Injury roll 4\+5\+1 = 10: Casualty\. Casualty roll D16 8\+1 \(Decay\) = 9: Seriously Hurt.*Regeneration 2: no luck/);
+    expect(pc(r, 'a1').dugout).toBe('cas');
+    // Regeneration 5: back to Reserves
+    r = applyBoardAction(b, { type: 'armour', pieceId: 'a1' }, ctx('home', dice(face(4), face(4), face(5), face(5), face(3, 16), face(1), face(5)).rng, { profiles: ihs }));
+    expect(lastLog(r)).toMatch(/Regeneration 5: they recover and go to Reserves/);
+    expect(pc(r, 'a1').dugout).toBe('reserves');
+    expect(pc(r, 'a1').injury).toBeNull();
+  });
+});
+
+describe('Mighty Blow and Claws after a Both Down', () => {
+  it('are not used against the blocker', () => {
+    let b = board();
+    put(b, 'h1', 5, 0); put(b, 'a1', 6, 0);
+    const pr = { ...profiles, [profileKey(pc(b, 'a1'))]: prof({ skills: ['Mighty Blow', 'Claws'] }), [profileKey(pc(b, 'h1'))]: prof({ av: 10 }) };
+    b = applyBoardAction(b, { type: 'block', pieceId: 'h1', targetId: 'a1' }, ctx('home', dice(face(2)).rng, { profiles: pr }));
+    b = applyBoardAction(b, { type: 'armour', pieceId: 'h1' }, ctx('home', dice(face(4), face(4)).rng, { profiles: pr }));
+    expect(lastLog(b)).toMatch(/against #\d H\d: 4\+4 = 8 against 10\+: holds/);
   });
 });
