@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { api } from './api.ts';
 import { setCustomRosters } from '../shared/rules.ts';
 import type { TeamRoster } from '../shared/types.ts';
+import { setTierLists, type TierLists } from '../shared/tiers.ts';
 
 export type CustomRoster = TeamRoster & { custom: NonNullable<TeamRoster['custom']>; inUse: boolean };
 
@@ -14,6 +15,14 @@ export async function reloadRosters(): Promise<CustomRoster[]> {
   setCustomRosters(list.filter((r) => r.custom.status === 'approved'));
   for (const f of listeners) f();
   return list;
+}
+
+/** Fetches the league's tier lists (Sevens and Elevens) and puts them where the rules look. */
+export async function reloadTiers(): Promise<TierLists> {
+  const lists = await api.get<TierLists>('/tiers');
+  setTierLists(lists);
+  for (const f of listeners) f();
+  return lists;
 }
 
 /** Re-renders a component whenever the home-brew team types are reloaded. */

@@ -30,7 +30,8 @@ import { SpikedBall } from './art/Football.tsx';
 import { IconBook, IconCog, IconHelmet, IconPitch, IconScroll, IconStar, IconTrophy } from './art/Icons.tsx';
 import { SeriesPage } from './pages/Series.tsx';
 import { RosterDesignerPage } from './pages/RosterDesigner.tsx';
-import { reloadRosters, useRostersVersion } from './rosters.ts';
+import { reloadRosters, reloadTiers, useRostersVersion } from './rosters.ts';
+import { TiersPage } from './pages/Tiers.tsx';
 import { useLeague } from './util.tsx';
 
 export interface Me { id: number; name: string; is_admin: number }
@@ -103,7 +104,7 @@ function App() {
   useRostersVersion();
   useEffect(() => {
     if (!me) return;
-    reloadRosters().catch(() => undefined).finally(() => setRostersFor(me.id));
+    Promise.all([reloadRosters().catch(() => undefined), reloadTiers().catch(() => undefined)]).finally(() => setRostersFor(me.id));
   }, [me?.id]);
   if (state === 'loading' || (me && rostersFor !== me.id)) return <p className="boot">Loading the league…</p>;
   if (state === 'offline') {
@@ -135,6 +136,7 @@ function App() {
             <Route path="/practice/:id" element={<RequireAuth><BoardPage key="practice" practice /></RequireAuth>} />
             <Route path="/rosters/new" element={<RequireAuth><RosterDesignerPage /></RequireAuth>} />
             <Route path="/rosters/:id" element={<RequireAuth><RosterDesignerPage key="edit" /></RequireAuth>} />
+            <Route path="/tiers" element={<RequireAuth><TiersPage /></RequireAuth>} />
             <Route path="/series/:id" element={<RequireAuth><SeriesPage /></RequireAuth>} />
             <Route path="/history" element={<RequireAuth><HistoryPage /></RequireAuth>} />
             <Route path="/rules" element={<RequireAuth><RulesPage /></RequireAuth>} />

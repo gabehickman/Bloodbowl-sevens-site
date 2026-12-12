@@ -9,6 +9,7 @@ import {
 } from '../../shared/config.ts';
 import { FAQ, RULES_UPDATED, SEVENS_RULES, SOURCES, type Confidence } from '../../shared/reference.ts';
 import { isLinemanType } from '../../shared/engine.ts';
+import { tierName, tierOf } from '../../shared/tiers.ts';
 import { PositionStats, StatHeader, Skills, cats } from '../components/Bits.tsx';
 import rosterData from '../../shared/data/rosters.json';
 
@@ -89,15 +90,15 @@ function TeamsTab() {
     <>
       <div className="row" style={{ marginBottom: '1rem' }}>
         <select value={rid} onChange={(e) => setRid(e.target.value)} style={{ maxWidth: 300 }}>
-          {ROSTERS.map((x) => <option key={x.id} value={x.id}>{x.name}{x.sevensTier ? ` (Sevens tier ${x.sevensTier})` : ''}</option>)}
+          {ROSTERS.map((x) => <option key={x.id} value={x.id}>{x.name}{tierOf('sevens', x.id) != null ? ` (Sevens: ${tierName('sevens', tierOf('sevens', x.id))})` : ''}</option>)}
         </select>
       </div>
       {r && (
         <section className="panel">
           <h2><TeamCrest rosterId={r.id} size={30} /> {r.name}</h2>
           <div className="row">
-            {r.sevensTier ? <span className="badge gold">Sevens tier {r.sevensTier}</span> : null}
-            {r.tier ? <span className="badge">BB2025 tier {r.tier}</span> : null}
+            {tierOf('sevens', r.id) != null ? <Link to="/tiers" className="badge gold">Sevens: {tierName('sevens', tierOf('sevens', r.id))}</Link> : null}
+            {tierOf('elevens', r.id) != null ? <Link to="/tiers" className="badge">Elevens: {tierName('elevens', tierOf('elevens', r.id))}</Link> : null}
             {r.leagues.map((l) => <span key={l} className="badge blue">{l}</span>)}
             {r.specialRules.map((l) => <span key={l} className="badge">{l}</span>)}
             <span className="badge">{r.apothecary ? 'Apothecary allowed' : 'No apothecary'}</span>

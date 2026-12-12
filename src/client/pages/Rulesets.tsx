@@ -41,7 +41,10 @@ export function RulesetsPage() {
         kicker="League rules"
         title="Rulesets"
         sub={<span>Every team is built under one ruleset, and competitions only accept teams with theirs.</span>}
-        actions={me?.is_admin ? <button className="primary" onClick={() => setCreating(true)}><IconPlus size={18} /> New ruleset</button> : undefined}
+        actions={<>
+          <Link className="btn" to="/tiers">Tier lists</Link>
+          {me?.is_admin && <button className="primary" onClick={() => setCreating(true)}><IconPlus size={18} /> New ruleset</button>}
+        </>}
       />
       <div className="grid cards">
         {active.map((r) => <RulesetCard key={r.id} r={r} />)}

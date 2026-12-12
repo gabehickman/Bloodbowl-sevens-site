@@ -8,6 +8,7 @@ import type { Player, Team, TeamRoster } from '../shared/types.ts';
 import {
   RuleError, buildNewTeam, applyTeamAction, teamValue, pendingAdvancements, positionFor, compositionErrors, type TeamAction, type NewTeamRequest,
 } from '../shared/engine.ts';
+import { DEFAULT_TIER_LISTS, cleanTierLists, entryRefusal, setTierLists, tierLists } from '../shared/tiers.ts';
 import { changeProblems, checkRuleset, competitionEntryProblems } from '../shared/rulesetCheck.ts';
 import { applyMatch, finalScore, sppFor, teamAwards, validateReport, type MatchReport } from '../shared/postgame.ts';
 import { DEFAULT_RULESET, PRESETS, PRESET_IDS, sanitizeRuleset, type PresetId, type Ruleset, type RulesetData } from '../shared/ruleset.ts';
@@ -115,6 +116,12 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     setCustomRosters(rows.map(customRosterOf));
   };
   loadCustomRosters();
+  // ---------- the league's tier lists ----------
+  const loadTiers = () => {
+    const row = db.prepare(`SELECT value FROM settings WHERE key = 'tiers'`).get() as { value: string } | undefined;
+    setTierLists(row ? cleanTierLists(JSON.parse(row.value)) : DEFAULT_TIER_LISTS());
+  };
+  loadTiers();
   const rulesetFromRow = (r: RulesetRow): Ruleset & { archived: boolean } =>
     ({ ...sanitizeRuleset(JSON.parse(r.data)).data, id: r.id, archived: r.archived === 1 });
   const getRuleset = (id: number | null | undefined): (Ruleset & { archived: boolean }) | null => {
@@ -524,6 +531,18 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     res.json(next);
   }));
 
+  // ---------- tier lists ----------
+  api.get('/tiers', (_req, res) => { res.json(tierLists()); });
+  api.put('/tiers', requireAdmin, wrap((req, res) => {
+    const lists = cleanTierLists(req.body?.lists);
+    db.prepare(`INSERT INTO settings (key, value) VALUES ('tiers', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(JSON.stringify(lists));
+    setTierLists(lists);
+    // competitions still taking entries that no team could now enter
+    const open = db.prepare(`SELECT * FROM competitions WHERE status != 'finished'`).all() as unknown as CompRow[];
+    const warnings = open.flatMap((c) => competitionEntryProblems(rulesFor(c), compSettings(c.settings)).map((p) => `${c.name}: ${p}`));
+    res.json({ lists, warnings });
+  }));
+
   // ---------- rulesets ----------
   const rulesetUsage = (id: number) => ({
     teams: (db.prepare(`SELECT COUNT(*) AS n FROM teams WHERE ruleset_id = ? AND status != 'retired'`).get(id) as { n: number }).n,
@@ -882,7 +901,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     if (!rules) return res.status(400).json({ error: 'Choose the ruleset for this competition.' });
     if (rules.archived) return res.status(400).json({ error: `"${rules.name}" is archived.` });
     const settings = compSettings(raw);
-    const problems = [...validateStages(settings.stages), ...competitionEntryProblems(rules, settings.allowedRosters, settings.maxTeamValue)];
+    const problems = [...validateStages(settings.stages), ...competitionEntryProblems(rules, settings)];
     if (problems.length) return res.status(400).json({ error: problems[0], details: problems });
     const r = db.prepare('INSERT INTO competitions (name, format, settings, created_by, ruleset_id, state) VALUES (?, ?, ?, ?, ?, ?)')
       .run(name, formatOf(settings.stages), JSON.stringify(settings), req.coach!.id, rules.id, JSON.stringify({ stage: -1, stages: [], withdrawn: [] }));
@@ -974,8 +993,9 @@ export function createApp(db: DB, opts: AppOptions = {}) {
       if (!rules) return res.status(400).json({ error: 'Ruleset not found.' });
       rulesetId = rules.id;
     }
-    const entry = competitionEntryProblems(rulesFor({ ruleset_id: rulesetId }), settings.allowedRosters, settings.maxTeamValue);
-    if (entry.length && (JSON.stringify(settings.allowedRosters) !== JSON.stringify(old.allowedRosters) || settings.maxTeamValue !== old.maxTeamValue || rulesetId !== c.ruleset_id)) {
+    const entry = competitionEntryProblems(rulesFor({ ruleset_id: rulesetId }), settings);
+    const limitsOf = (x: CompetitionSettings) => JSON.stringify([x.allowedRosters, x.maxTeamValue, x.minTeamValue, x.allowedTiers, x.tierMaxTeamValue]);
+    if (entry.length && (limitsOf(settings) !== limitsOf(old) || rulesetId !== c.ruleset_id)) {
       return res.status(400).json({ error: entry[0], details: entry });
     }
     db.prepare('UPDATE competitions SET name = ?, settings = ?, ruleset_id = ?, format = ? WHERE id = ?').run(name, JSON.stringify(settings), rulesetId, formatOf(settings.stages), c.id);
@@ -1015,9 +1035,8 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     if (perCoach > 0 && current.filter((t) => t.coach_id === row.coach_id).length >= perCoach) {
       return res.status(400).json({ error: perCoach === 1 ? 'You already have a team in this competition.' : `Each coach may enter at most ${perCoach} teams in this competition.` });
     }
-    if (settings.allowedRosters.length && !settings.allowedRosters.includes(row.roster_id)) return res.status(400).json({ error: 'That team type is not allowed in this competition.' });
-    const v = teamValue(parseTeam(row), rulesFor(row));
-    if (settings.maxTeamValue && v.tv > settings.maxTeamValue) return res.status(400).json({ error: `Team Value ${v.tv / 1000}k exceeds the cap of ${settings.maxTeamValue / 1000}k.` });
+    const refusal = entryRefusal(settings, rulesFor(row), row.roster_id, teamValue(parseTeam(row), rulesFor(row)).tv);
+    if (refusal) return res.status(400).json({ error: refusal });
     db.prepare('INSERT INTO competition_teams (competition_id, team_id) VALUES (?, ?)').run(c.id, row.id);
     if (lateEntry) { st.stages[0].groups[0].push(row.id); saveState(c.id, st); } // a ladder's newcomers start at the bottom
     log(row.id, req.coach!.id, 'join', `Joined competition "${c.name}".`);
@@ -1654,6 +1673,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
   };
   const afterRestore = (req: Request, res: Response, r: { coaches: number; teams: number; safety: { name: string } }) => {
     loadCustomRosters(); // the restored league has its own home-brew team types
+    loadTiers();
     // everyone is logged out by a restore; keep the commissioner who did it logged in if they exist in the backup
     const me = db.prepare('SELECT id, is_admin FROM coaches WHERE name = ?').get(req.coach!.name) as { id: number; is_admin: number } | undefined;
     const stayed = !!me?.is_admin;

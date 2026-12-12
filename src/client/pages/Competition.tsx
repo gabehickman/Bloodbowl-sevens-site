@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import { TIER_FORMAT_LABEL, allowedTiersText, entryRefusal, tierFormat, tierName } from '../../shared/tiers.ts';
 import { ApiError, api } from '../api.ts';
 import { useAuth } from '../main.tsx';
 import { Loading, gp, useApi } from '../util.tsx';
@@ -52,7 +53,10 @@ export function CompetitionPage() {
   };
   const teamById = (tid: number) => data.teams.find((t) => t.id === tid);
   const mine = (allTeams.data ?? []).filter((t) => t.coachId === me?.id && t.status === 'active' && !data.teams.some((x) => x.id === t.id));
-  const joinable = mine.filter((t) => t.rulesetId === data.rulesetId && (!data.settings.allowedRosters.length || data.settings.allowedRosters.includes(t.rosterId)));
+  const sameRules = mine.filter((t) => t.rulesetId === data.rulesetId);
+  const refusedEntry = sameRules.flatMap((t) => { const why = entryRefusal(data.settings, data.rules, t.rosterId, t.tv); return why ? [{ t, why }] : []; });
+  const joinable = sameRules.filter((t) => !refusedEntry.some((x) => x.t.id === t.id));
+  const tf = tierFormat(data.rules);
   const wrongRuleset = mine.filter((t) => t.rulesetId !== data.rulesetId);
   const myInComp = data.teams.filter((t) => t.coachId === me?.id);
   const perCoach = teamsPerCoachLimit(data.settings);
@@ -92,6 +96,9 @@ export function CompetitionPage() {
             <span className="badge">{data.teams.length}{data.settings.maxTeams ? `/${data.settings.maxTeams}` : ''} teams</span>
             <span className="badge">W/D/L {data.settings.points.win}/{data.settings.points.draw}/{data.settings.points.loss} pts</span>
             {data.settings.maxTeamValue ? <span className="badge">TV cap {gp(data.settings.maxTeamValue)}</span> : null}
+            {data.settings.minTeamValue ? <span className="badge">TV at least {gp(data.settings.minTeamValue)}</span> : null}
+            {data.settings.allowedTiers.length ? <Link to="/tiers" className="badge">{TIER_FORMAT_LABEL[tf]}: {allowedTiersText(tf, data.settings.allowedTiers)}</Link> : null}
+            {Object.entries(data.settings.tierMaxTeamValue).map(([t, cap]) => <span key={t} className="badge">{tierName(tf, +t)} TV cap {gp(cap)}</span>)}
             <span className="badge">{perCoach ? `Max ${perCoach} team${perCoach > 1 ? 's' : ''} per coach` : 'Any number of teams per coach'}</span>
           </>
         }
@@ -181,7 +188,7 @@ export function CompetitionPage() {
           </ol>
         </section>
       )}
-      {canJoin && (joinable.length > 0 || wrongRuleset.length > 0) && (
+      {canJoin && (sameRules.length > 0 || wrongRuleset.length > 0) && (
         <section className="panel join-panel">
           <h2>Enter a team</h2>
           {atLimit ? (
@@ -196,6 +203,9 @@ export function CompetitionPage() {
             </div>
           ) : (
             <p className="muted" style={{ margin: 0 }}>None of your teams can enter yet.</p>
+          )}
+          {refusedEntry.length > 0 && !atLimit && (
+            <ul className="muted entry-refused">{refusedEntry.map(({ t, why }) => <li key={t.id}><b>{t.name}</b>: {why}</li>)}</ul>
           )}
           {wrongRuleset.length > 0 && (
             <p className="muted" style={{ margin: '0.5rem 0 0' }}>

@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { api, ApiError } from '../api.ts';
 import { Errors, Loading, gp, useRulesets, type RulesetInfo } from '../util.tsx';
 import { allRosters, getRoster } from '../../shared/rules.ts';
+import { TIER_FORMAT_LABEL, tierFormat, tierName, tierOf } from '../../shared/tiers.ts';
 import {
   buildNewTeam, creationCost, isLinemanType, positionMax, rerollDraftCost, RuleError, type NewTeamRequest,
 } from '../../shared/engine.ts';
@@ -75,8 +76,7 @@ function ChooseRoster({ rules, onPick, onBack }: { rules: RulesetInfo; onPick: (
                 <div className="title" style={{ color: 'var(--gold-light)' }}>{r.name}</div>
                 <div className="sub">{r.specialRules.join(' · ') || r.leagues.join(', ')}</div>
                 <div className="meta">
-                  {r.sevensTier && rules.maxPlayers <= 11 ? <span className="badge gold">Sevens tier {r.sevensTier}</span> : null}
-                  {r.tier ? <span className="badge">Tier {r.tier}</span> : null}
+                  {(() => { const f = tierFormat(rules), t = tierOf(f, r.id); return t != null ? <span className="badge gold">{TIER_FORMAT_LABEL[f]}: {tierName(f, t)}</span> : null; })()}
                   {!r.apothecary && <span className="badge red">No apothecary</span>}
                   {rules.rerollPricing === 'roster' && <span className="badge">Re-roll {gp(r.rerollCost)}</span>}
                 </div>

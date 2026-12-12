@@ -214,6 +214,12 @@ The full audit, with what the BB2025 rulebook, the NAF and the Blood Bowl video 
 
 A database from an earlier version is migrated automatically: the three presets are created, and existing teams and competitions are given the preset that matches the old league settings.
 
+## Tier lists and entry limits
+
+**Rulesets → Tier lists** shows the league's two tier lists: Sevens (used by rulesets with 7 players on the pitch) and Elevens (everything else). They start as the official GW lists. The commissioner can move any team type, home-brew ones included, to another tier, rename tiers ("Elite"), add up to 8 tiers or remove the last one, and go back to the official list. Saving warns about any unfinished competition that no team could enter any more.
+
+In the competition designer, **Tiers and Team Value by tier** sets which tiers may enter (including team types with no tier) and an optional Team Value cap per tier, so weaker tiers can be allowed a bigger team. With the overall Max and Min TV, a team is checked when it joins, and the join panel tells a coach why a team of theirs cannot enter.
+
 ## Playing online
 
 When you can't meet, open any fixture or friendly and press **Play online**. Both coaches open the same page; each sees the other's changes within a couple of seconds. The site does not enforce the rules of play: you know the rules, and the site is a shared table with the tools you would have on one.

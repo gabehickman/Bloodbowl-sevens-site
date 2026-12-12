@@ -6,6 +6,9 @@ import { Loading, Modal, gp, useApi, useRulesets } from '../util.tsx';
 import { allRosters } from '../../shared/rules.ts';
 import { DEFAULT_SETTINGS, cleanSettings, teamsPerCoachLimit, type CompetitionSettings } from '../../shared/competition.ts';
 import { formatOf } from '../../shared/stages.ts';
+import { competitionEntryProblems } from '../../shared/rulesetCheck.ts';
+import type { RulesetData } from '../../shared/ruleset.ts';
+import { TIER_FORMAT_LABEL, allowedTiersText, tierAllowed, tierFormat, tierGroups, type TierFormat } from '../../shared/tiers.ts';
 import { ScoringEditor, StageEditor, TemplatePicker, templateOf } from '../components/StageEditor.tsx';
 import { Empty, PageHeader, TeamCrest } from '../components/Ui.tsx';
 import { SeriesList } from './Series.tsx';
@@ -78,6 +81,8 @@ export function CompetitionsPage() {
                   <span className={`badge ${c.status === 'signup' ? 'green' : c.status === 'active' ? 'gold' : 'dark'}`}>{STATUS_LABEL[c.status] ?? c.status}</span>
                   <span className="badge">{c.teams}{c.settings.maxTeams ? `/${c.settings.maxTeams}` : ''} teams</span>
                   {c.settings.maxTeamValue ? <span className="badge">TV ≤ {gp(c.settings.maxTeamValue)}</span> : null}
+                  {c.settings.minTeamValue ? <span className="badge">TV ≥ {gp(c.settings.minTeamValue)}</span> : null}
+                  {c.settings.allowedTiers?.length ? <span className="badge">Some tiers only</span> : null}
                   <span className="badge">{teamsPerCoachLimit(c.settings) ? `${teamsPerCoachLimit(c.settings)} per coach` : 'Any number per coach'}</span>
                 </div>
               </div>
@@ -175,7 +180,8 @@ export function CompetitionForm({ onClose, existing, teamsJoined = 0 }: {
               onChange={(e) => setS({ ...s, maxTeamsPerCoach: Math.max(0, Math.floor(+e.target.value || 0)) })} />
           </div>
           <div className="field"><label>Max teams (0 = any)</label><input className="num" type="number" min={0} value={s.maxTeams} onChange={(e) => setS({ ...s, maxTeams: +e.target.value })} /></div>
-          <div className="field"><label>Max TV in k (0 = none)</label><input className="num" type="number" min={0} step={10} value={s.maxTeamValue / 1000} onChange={(e) => setS({ ...s, maxTeamValue: +e.target.value * 1000 })} /></div>
+          <div className="field"><label>Max TV in k (0 = none)</label><input className="num" type="number" min={0} step={10} value={s.maxTeamValue / 1000} onChange={(e) => setS({ ...s, maxTeamValue: Math.max(0, Math.round(+e.target.value || 0)) * 1000 })} /></div>
+          <div className="field"><label>Min TV in k (0 = none)</label><input className="num" type="number" min={0} step={10} value={s.minTeamValue / 1000} onChange={(e) => setS({ ...s, minTeamValue: Math.max(0, Math.round(+e.target.value || 0)) * 1000 })} /></div>
         </div>
         <label className="check"><input type="checkbox" checked={s.requireConfirmation} onChange={(e) => setS({ ...s, requireConfirmation: e.target.checked })} /> <span>Opponent must confirm submitted results</span></label>
         <details style={{ marginTop: '0.4rem' }}>
@@ -207,9 +213,60 @@ export function CompetitionForm({ onClose, existing, teamsJoined = 0 }: {
             })}
           </div>
         </details>
+        <TierLimits s={s} setS={setS} format={tierFormat(ruleset ?? { playersOnPitch: 7 })} rosterIds={rosterChoices.map((r) => r.id)} />
+        {ruleset && entryProblems(ruleset, s).map((p) => <div key={p} className="alert warn" style={{ marginTop: '0.6rem' }}>{p}</div>)}
         {err && <div className="alert error" style={{ marginTop: '0.8rem' }}>{err}</div>}
         <div className="btn-row" style={{ marginTop: '0.9rem' }}><button className="primary">{existing ? 'Save' : 'Create competition'}</button></div>
       </form>
     </Modal>
+  );
+}
+
+const entryProblems = (ruleset: RulesetData, s: CompetitionSettings) => competitionEntryProblems(ruleset, s);
+
+/** Which tiers of the league's tier list may enter, and a Team Value cap for each. */
+function TierLimits({ s, setS, format, rosterIds }: { s: CompetitionSettings; setS: (s: CompetitionSettings) => void; format: TierFormat; rosterIds: string[] }) {
+  const groups = tierGroups(format).map((g) => ({ ...g, rosterIds: g.rosterIds.filter((id) => rosterIds.includes(id)) }));
+  const capped = Object.keys(s.tierMaxTeamValue).length;
+  const summary = [
+    s.allowedTiers.length ? allowedTiersText(format, s.allowedTiers) : 'every tier',
+    capped ? `${capped} tier cap${capped > 1 ? 's' : ''}` : '',
+  ].filter(Boolean).join(' · ');
+  const toggle = (t: number) => {
+    const all = groups.map((g) => g.tier ?? 0);
+    const cur = s.allowedTiers.length ? s.allowedTiers : all;
+    const next = cur.includes(t) ? cur.filter((x) => x !== t) : [...cur, t];
+    setS({ ...s, allowedTiers: next.length === all.length ? [] : next.sort((a, b) => a - b) });
+  };
+  return (
+    <details style={{ marginTop: '0.4rem' }}>
+      <summary><IconFlag size={14} /> Tiers and Team Value by tier ({summary})</summary>
+      <p className="muted" style={{ margin: '0.5rem 0' }}>
+        Uses the league's <Link to="/tiers" target="_blank">{TIER_FORMAT_LABEL[format]} tier list</Link>. Untick a tier to keep it out. A tier's own cap replaces the Max TV above (leave 0 to use it), so weaker tiers can be allowed a higher Team Value.
+      </p>
+      <div className="tier-limits">
+        {groups.map((g) => {
+          const t = g.tier ?? 0;
+          const on = tierAllowed(s, g.tier);
+          return (
+            <div key={t} className="card">
+              <label className="check"><input type="checkbox" checked={on} onChange={() => toggle(t)} aria-label={`${g.name} may enter`} /> <span><b>{g.name}</b> <small className="muted">{g.rosterIds.length} team type{g.rosterIds.length === 1 ? '' : 's'}</small></span></label>
+              {g.tier != null && on && (
+                <div className="field" style={{ margin: 0 }}>
+                  <label>Max TV in k for {g.name}</label>
+                  <input className="num" type="number" min={0} step={10} aria-label={`Max TV for ${g.name}`} value={(s.tierMaxTeamValue[g.tier] ?? 0) / 1000}
+                    onChange={(e) => {
+                      const caps = { ...s.tierMaxTeamValue };
+                      const v = Math.max(0, Math.round(+e.target.value || 0)) * 1000;
+                      if (v) caps[g.tier!] = v; else delete caps[g.tier!];
+                      setS({ ...s, tierMaxTeamValue: caps });
+                    }} />
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </details>
   );
 }

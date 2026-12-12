@@ -69,10 +69,10 @@ describe('checking a ruleset', () => {
 
   it('spots competition entry limits that no team can meet', () => {
     const only = sevens({ allowedRosters: ['orc'] });
-    expect(competitionEntryProblems(only, ['dwarf'], 0)[0]).toMatch(/None of the team types/);
-    expect(competitionEntryProblems(only, [], 200_000)[0]).toMatch(/cap \(200k\) is below the cheapest legal team \(310k\)/);
-    expect(competitionEntryProblems(only, ['orc'], 320_000)).toEqual([]);
-    expect(competitionEntryProblems(sevens(), [], 0)).toEqual([]);
+    expect(competitionEntryProblems(only, { allowedRosters: ['dwarf'], maxTeamValue: 0 })[0]).toMatch(/None of the team types/);
+    expect(competitionEntryProblems(only, { allowedRosters: [], maxTeamValue: 200_000 })[0]).toMatch(/cap \(200k\) is below the cheapest legal team \(310k\)/);
+    expect(competitionEntryProblems(only, { allowedRosters: ['orc'], maxTeamValue: 320_000 })).toEqual([]);
+    expect(competitionEntryProblems(sevens(), { allowedRosters: [], maxTeamValue: 0 })).toEqual([]);
   });
 
   it('keeps the players on the pitch within the game\'s eleven', () => {

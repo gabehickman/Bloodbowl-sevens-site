@@ -996,3 +996,13 @@ tr.withdrawn td { opacity: 0.5; }
 .stat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(5.2rem, 1fr)); gap: 0 0.6rem; }
 .stat-grid input.num { width: 100%; }
 .cat-picks { display: flex; flex-wrap: wrap; gap: 0 0.6rem; }
+.tier-board { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr)); gap: 0.9rem; align-items: start; }
+.tier-board .panel { margin: 0; }
+.tier-col .panel-head input { flex: 1 1 auto; min-width: 0; width: auto; }
+.tier-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.3rem; }
+.tier-list li { display: flex; align-items: center; gap: 0.5rem; }
+.tier-list .tier-name { flex: 1 1 auto; min-width: 0; }
+.tier-list select { width: auto; max-width: 8.5rem; flex: none; }
+.tier-limits { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr)); gap: 0.5rem; }
+.tier-limits .card { display: grid; gap: 0.3rem; }
+.entry-refused { margin: 0.5rem 0 0; padding-left: 1.1rem; }

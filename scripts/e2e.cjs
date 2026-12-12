@@ -905,6 +905,50 @@ let browser;
     if (await b.locator('.custom-roster-list li:has-text("Badlands Border Raiders") button:has-text("Delete")').count()) errors.push('A team type in use can still be deleted');
   });
 
+  await step('tier lists: competitions by tier and Team Value, moving a team type', async () => {
+    // a competition for tier 1 only, with its own cap for tier 1
+    await a.goto(B + '/competitions');
+    await a.click('button:has-text("New competition")');
+    await a.fill('.modal input >> nth=0', 'Top Tier Invitational');
+    await a.click('.modal .template .title:text-is("League")');
+    await pick(a.locator('.modal'), /^Sevens \+ BB2025 progression/);
+    await a.click('.modal summary:has-text("Tiers and Team Value by tier")');
+    for (const t of ['Tier 2', 'Tier 3', 'Tier 4', 'No tier']) await a.locator(`.modal input[aria-label="${t} may enter"]`).uncheck();
+    await a.locator('.modal input[aria-label="Max TV for Tier 1"]').fill('900');
+    await a.locator('.modal .field', { hasText: 'Min TV in k' }).locator('input').fill('100');
+    await snap(a, 'comp-tiers');
+    await a.click('.modal button:has-text("Create competition")');
+    await a.waitForURL(/\/competitions\/\d+$/);
+    const id = Number(a.url().split('/').pop());
+    await a.waitForSelector('.page-head .badge:has-text("Sevens: Tier 1")');
+    // Sam's Orcs are tier 2, so they cannot enter, and Sam is told why
+    await b.goto(`${B}/competitions/${id}`);
+    await b.waitForSelector('.entry-refused li:has-text("Gouged Eye 7s")');
+    if (!(await b.locator('.entry-refused', { hasText: 'Orc is Tier 2' }).count())) errors.push('The join panel does not say why a tier 2 team cannot enter');
+    // the commissioner moves Orc to tier 1 and renames it
+    await a.goto(B + '/tiers');
+    await a.locator('select[aria-label="Tier for Orc"]').selectOption({ label: 'Tier 1' });
+    await a.locator('input[aria-label="Name of tier 1"]').fill('Elite');
+    await a.click('button:has-text("+ Add a tier")');
+    await a.click('button:has-text("Remove Tier 5")');
+    await a.click('button:has-text("Save tier lists")');
+    await okAlert(a, /Tier lists saved/);
+    await snap(a, 'tier-lists');
+    await a.click('.tabs button:has-text("Elevens")');
+    await a.waitForSelector('.tier-col input[aria-label="Name of tier 1"]');
+    await b.goto(`${B}/competitions/${id}`);
+    await pick(b.locator('.join-panel'), /Gouged Eye/);
+    // back to the official list for the rest of the run
+    await a.click('.tabs button:has-text("Sevens")');
+    await a.click('button:has-text("Back to the official Sevens list")');
+    await a.click('button:has-text("Save tier lists")');
+    await okAlert(a, /Tier lists saved/);
+    await a.goto(`${B}/competitions/${id}`);
+    await a.click('button:has-text("Delete")');
+    await a.waitForURL(/\/competitions$/);
+    gone.add(`/competitions/${id}`);
+  });
+
   await step('knockout: the final crowns the champion by itself', async () => {
     await a.goto(`${B}/competitions/${compOff}`);
     await a.waitForSelector('.bracket');

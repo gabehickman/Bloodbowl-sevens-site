@@ -5,6 +5,7 @@
  * settings that do nothing under the chosen progression, team types left unbuildable, a re-draft
  * cap below the starting budget.
  */
+import { TIER_FORMAT_LABEL, allowedTiersText, capFor, tierAllowed, tierFormat, tierLists, tierOf, type EntryLimits, type TierLists } from './tiers.ts';
 import { isLinemanType, positionMax } from './engine.ts';
 import { allRosters, getRoster, skillInfo } from './rules.ts';
 import type { Ruleset, RulesetData } from './ruleset.ts';
@@ -112,15 +113,28 @@ export function changeProblems(before: RulesetData, after: RulesetData, teamsUsi
 }
 
 /** Competition entry limits that leave no team able to enter. */
-export function competitionEntryProblems(rules: RulesetData, allowedRosters: string[], maxTeamValue: number): string[] {
+export function competitionEntryProblems(rules: RulesetData, limits: Partial<EntryLimits> & Pick<EntryLimits, 'allowedRosters' | 'maxTeamValue'>, lists: TierLists = tierLists()): string[] {
+  const l: EntryLimits = { minTeamValue: 0, allowedTiers: [], tierMaxTeamValue: {}, ...limits };
   const out: string[] = [];
   const ruleset = rostersAllowed(rules);
-  const pool = allowedRosters.length ? ruleset.filter((t) => allowedRosters.includes(t.id)) : ruleset;
-  if (allowedRosters.length && !pool.length) return [`None of the team types this competition allows are allowed by the "${rules.name}" ruleset.`];
-  if (maxTeamValue) {
-    const costs = pool.map((t) => cheapestTeam(t, rules)).flatMap((c) => ('cost' in c ? [c.cost] : []));
-    const low = costs.length ? Math.min(...costs) : Infinity;
-    if (low > maxTeamValue) out.push(`The Team Value cap (${k(maxTeamValue)}) is below the cheapest legal team${low < Infinity ? ` (${k(low)})` : ''}, so no team could enter.`);
+  const picked = l.allowedRosters.length ? ruleset.filter((t) => l.allowedRosters.includes(t.id)) : ruleset;
+  if (l.allowedRosters.length && !picked.length) return [`None of the team types this competition allows are allowed by the "${rules.name}" ruleset.`];
+  const format = tierFormat(rules);
+  const pool = picked.filter((t) => tierAllowed(l, tierOf(format, t.id, lists)));
+  if (!pool.length && l.allowedTiers.length) return [`No team type it allows is in ${allowedTiersText(format, l.allowedTiers, lists)} of the league's ${TIER_FORMAT_LABEL[format]} tier list.`];
+  const capped = Object.values(l.tierMaxTeamValue).filter((c) => c > 0);
+  for (const cap of [l.maxTeamValue, ...capped]) {
+    if (cap && l.minTeamValue > cap) return [`The minimum Team Value (${k(l.minTeamValue)}) is above a Team Value cap (${k(cap)}).`];
+  }
+  if (l.maxTeamValue || capped.length) {
+    const fits = pool.map((t) => ({ t, c: cheapestTeam(t, rules), cap: capFor(l, tierOf(format, t.id, lists)) }))
+      .filter((x) => 'cost' in x.c);
+    if (!fits.some((x) => !x.cap || ('cost' in x.c && x.c.cost <= x.cap))) {
+      const low = fits.length ? Math.min(...fits.map((x) => ('cost' in x.c ? x.c.cost : Infinity))) : Infinity;
+      out.push(capped.length
+        ? 'Every team type it allows costs more than its Team Value cap, so no team could enter.'
+        : `The Team Value cap (${k(l.maxTeamValue)}) is below the cheapest legal team${low < Infinity ? ` (${k(low)})` : ''}, so no team could enter.`);
+    }
   }
   return out;
 }

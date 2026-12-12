@@ -58,6 +58,12 @@ export interface CompetitionSettings {
   allowedRosters: string[];
   /** Max Team Value allowed to join/play (0 = unlimited). */
   maxTeamValue: number;
+  /** Min Team Value needed to join (0 = none). */
+  minTeamValue: number;
+  /** Tiers of the league's tier list that may enter (0 = team types with no tier; empty = all). */
+  allowedTiers: number[];
+  /** Team Value cap per tier (tier number → cap); a tier without one uses maxTeamValue. */
+  tierMaxTeamValue: Record<number, number>;
   /** Whether the opponent must confirm a submitted result before it is applied. */
   requireConfirmation: boolean;
   description: string;
@@ -90,6 +96,9 @@ export const DEFAULT_SETTINGS: CompetitionSettings = {
   maxTeamsPerCoach: 1,
   allowedRosters: [],
   maxTeamValue: 0,
+  minTeamValue: 0,
+  allowedTiers: [],
+  tierMaxTeamValue: {},
   requireConfirmation: true,
   description: '',
   deadlines: {},
@@ -107,6 +116,17 @@ export const DEFAULT_SETTINGS: CompetitionSettings = {
 export function teamsPerCoachLimit(s: Partial<CompetitionSettings>): number {
   if (typeof s.maxTeamsPerCoach === 'number' && Number.isFinite(s.maxTeamsPerCoach)) return Math.max(0, Math.floor(s.maxTeamsPerCoach));
   return s.oneTeamPerCoach === false ? 0 : 1;
+}
+
+/** Per-tier Team Value caps: only tiers 1–8 with a cap above 0. */
+function cleanTierCaps(raw: unknown): Record<number, number> {
+  const out: Record<number, number> = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const [t, cap] of Object.entries(raw as Record<string, unknown>)) {
+    const n = Number(t);
+    if (Number.isInteger(n) && n >= 1 && n <= 8 && typeof cap === 'number' && Number.isInteger(cap) && cap > 0) out[n] = cap;
+  }
+  return out;
 }
 
 const wholeNumber = (v: unknown, fallback: number, max = Number.MAX_SAFE_INTEGER) =>
@@ -134,6 +154,11 @@ export function cleanSettings(raw: unknown, format = 'league'): CompetitionSetti
     maxTeamsPerCoach: perCoach,
     allowedRosters: Array.isArray(v.allowedRosters) ? v.allowedRosters.filter((x): x is string => typeof x === 'string').slice(0, 100) : [],
     maxTeamValue: wholeNumber(v.maxTeamValue, d.maxTeamValue),
+    minTeamValue: wholeNumber(v.minTeamValue, d.minTeamValue),
+    allowedTiers: Array.isArray(v.allowedTiers)
+      ? [...new Set(v.allowedTiers.filter((t): t is number => Number.isInteger(t) && (t as number) >= 0 && (t as number) <= 8))].sort((a, b) => a - b)
+      : [],
+    tierMaxTeamValue: cleanTierCaps(v.tierMaxTeamValue),
     requireConfirmation: typeof v.requireConfirmation === 'boolean' ? v.requireConfirmation : d.requireConfirmation,
     description: typeof v.description === 'string' ? v.description.slice(0, 2000) : d.description,
     deadlines: cleanDeadlines(v.deadlines),
