@@ -26,6 +26,9 @@ interface CompDetail {
   nextStage: { index: number; name: string; ready: boolean; entrants: number[] | null } | null;
   /** A new season's divisions after promotion and relegation, in order. */
   presetOrder: number[] | null;
+  /** Games each team conceded, and the teams suspended for conceding too often. */
+  concessions: Record<number, number>;
+  suspended: number[];
 }
 /** A one-stage competition's stage is just its table, bracket or ladder. */
 const plainName = (cfg: StageConfig) => (cfg.type === 'ladder' ? 'Ladder' : isElimination(cfg.type) ? 'Bracket' : 'Table');
@@ -140,6 +143,14 @@ export function CompetitionPage() {
       )}
       {data.settings.description && <div className="panel rule-text">{data.settings.description}</div>}
       {err && <div className="alert error">{err}</div>}
+      {data.suspended.length > 0 && data.status !== 'finished' && (
+        <div className="alert warn">
+          Suspended for conceding {data.settings.concessionLimit} game{data.settings.concessionLimit > 1 ? 's' : ''}: their games wait until the commissioner lifts it.
+          <ul>{data.suspended.map((tid) => (
+            <li key={tid}>{teamById(tid)?.name ?? `Team ${tid}`}{me?.is_admin && <> <button className="small" onClick={() => act(() => api.post(`/competitions/${id}/lift-suspension`, { teamId: tid }))}>Lift suspension</button></>}</li>
+          ))}</ul>
+        </div>
+      )}
       {data.status === 'signup' && data.validation.length > 0 && me?.is_admin && (
         <div className="alert warn">Not ready to start with {data.teams.length} teams: <ul>{data.validation.map((v, i) => <li key={i}>{v}</li>)}</ul></div>
       )}
@@ -407,6 +418,12 @@ function FixtureList({ data, admin, act }: { data: CompDetail; admin: boolean; a
                   {r > 0 && (
                     <div className="round-head">
                       <h3 className="round-title">{roundName(r, inRound, !!cfg && isElimination(cfg.type))}</h3>
+                      {data.settings.holdRounds && r > data.settings.openRound && data.status !== 'finished' && (
+                        <span className="badge dark" title="The commissioner opens each round in turn">Held</span>
+                      )}
+                      {admin && data.settings.holdRounds && r === data.settings.openRound + 1 && data.status === 'active' && (
+                        <button className="small" onClick={() => act(() => api.post(`/competitions/${data.id}/open-round`, { round: r }))}>Open this round</button>
+                      )}
                       <PlayBy due={data.settings.deadlines[r]} open={inRound.some((m) => m.status === 'scheduled' || m.status === 'submitted')} admin={admin && data.status !== 'finished'}
                         onChange={(v) => act(() => {
                           const deadlines = { ...data.settings.deadlines };
@@ -449,7 +466,7 @@ function StandingsTable({ rows, data, myId, qualify = 0 }: { rows: Standing[]; d
                     {t && <TeamCrest rosterId={t.rosterId} colors={t.colors} image={t.image} crest={t.crest} size={30} />}
                     <div style={{ minWidth: 0 }}>
                       <Link to={`/teams/${s.teamId}`} className="pname">{t?.name}</Link>
-                      <div className="ppos">{t?.rosterName} · {t?.coachName}{out.has(s.teamId) ? ' · withdrawn' : ''}</div>
+                      <div className="ppos">{t?.rosterName} · {t?.coachName}{out.has(s.teamId) ? ' · withdrawn' : ''}{data.concessions[s.teamId] ? ` · conceded ${data.concessions[s.teamId]}` : ''}{data.suspended.includes(s.teamId) ? ' · suspended' : ''}</div>
                     </div>
                   </div>
                 </td>

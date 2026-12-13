@@ -1109,9 +1109,9 @@ describe('13. The virtual pitch', () => {
     refused(await act(bob, { type: 'move', pieceId: p1.id, x: 20, y: 0 }), 400, 'off the pitch');
     refused(await act(bob, { type: 'move', pieceId: p1.id, x: -1, y: 0 }), 400, 'off the pitch');
     refused(await act(bob, { type: 'move', pieceId: p1.id, x: p2.x, y: p2.y }), 400, 'taken');
-    s = await ok(bob, { type: 'move', pieceId: p1.id, x: 3, y: 5 });
+    s = await ok(bob, { type: 'move', pieceId: p1.id, x: 4, y: 5 });
     expect(s.version).toBe(v + 1);
-    expect(s.state.pieces.find((p: any) => p.id === p1.id)).toMatchObject({ x: 3, y: 5 });
+    expect(s.state.pieces.find((p: any) => p.id === p1.id)).toMatchObject({ x: 4, y: 5 });
     refused(await act(bob, { type: 'ball', x: 99, y: 99 }), 400, 'off the pitch');
     await ok(bob, { type: 'ball', x: 4, y: 5 });
     s = await ok(bob, { type: 'carry', pieceId: p1.id });

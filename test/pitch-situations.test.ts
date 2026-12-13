@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { applyBoardAction, comparePitch, newBoard, pitchTally, type ActContext, type BoardState } from '../src/shared/board.ts';
-import { activationPlan, armourCheck, injuryResult, planBlock, planTest, profileKey, testOutcome, type PitchProfile } from '../src/shared/pitchRules.ts';
+import { activationPlan, armourCheck, injuryResult, planBlock, planTest, profileKey, scrimmage, testOutcome, type PitchProfile } from '../src/shared/pitchRules.ts';
 
 const prof = (o: Partial<PitchProfile> = {}): PitchProfile => ({ ma: 6, st: 3, ag: 3, pa: 4, av: 9, skills: [], niggles: 0, ...o });
 const dice = (...faces: number[]) => { const q = [...faces]; return () => { const f = q.shift(); if (f == null) throw new Error('out of dice'); return f; }; };
@@ -288,9 +288,9 @@ describe('the rest of the turn', () => {
   it('a kick-off with good set-ups gives no warning', () => {
     let b = board();
     // three on the Line of Scrimmage in the centre field for each team
-    const half = b.length / 2;
-    ['h1', 'h2', 'h3'].forEach((id, i) => put(b, id, half - 1, 4 + i));
-    ['a1', 'a2', 'a3'].forEach((id, i) => put(b, id, half, 4 + i));
+    const los = scrimmage(b.length);
+    ['h1', 'h2', 'h3'].forEach((id, i) => put(b, id, los.home, 4 + i));
+    ['a1', 'a2', 'a3'].forEach((id, i) => put(b, id, los.away, 4 + i));
     for (const p of b.pieces.filter((x) => !['h1', 'h2', 'h3', 'a1', 'a2', 'a3'].includes(x.id))) { p.dugout = 'reserves'; p.x = null; p.y = null; }
     b = applyBoardAction(b, { type: 'kickoff' }, ctx('home', d(3, 4)));
     expect(b.log.some((l) => l.text.startsWith('set-up check'))).toBe(false);

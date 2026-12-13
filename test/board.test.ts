@@ -145,7 +145,7 @@ describe('virtual pitch', () => {
 
   it('marks players as moved: locked in place until the turn changes', () => {
     let b = ready();
-    b = applyBoardAction(b, { type: 'move', pieceId: 'h1', x: 3, y: 3 }, H);
+    b = applyBoardAction(b, { type: 'move', pieceId: 'h1', x: 4, y: 3 }, H);
     b = applyBoardAction(b, { type: 'moved', pieceId: 'h1', moved: true }, H);
     expect(at(b, 'h1').moved).toBe(true);
     expect(() => applyBoardAction(b, { type: 'move', pieceId: 'h1', x: 3, y: 4 }, H)).toThrow(/already moved/);

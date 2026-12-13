@@ -1005,6 +1005,19 @@ let browser;
     await snap(a, 'knockout-champion');
   });
 
+  await step('printable team sheet', async () => {
+    await a.goto(`${B}/teams/${gHuman}`);
+    await a.waitForSelector('text=Team value');
+    if (await a.locator('.team-sheet').isVisible()) errors.push('The printable team sheet shows on screen');
+    await a.emulateMedia({ media: 'print' });
+    const rows = await a.locator('.team-sheet .ts-players tbody tr:not(.ts-blank)').count();
+    if (!(await a.locator('.team-sheet').isVisible()) || rows < 7) errors.push(`Team sheet when printing: visible ${await a.locator('.team-sheet').isVisible()}, ${rows} players`);
+    if (await a.locator('.topbar').isVisible() || await a.locator('.stat-tiles').isVisible()) errors.push('The page around the team sheet is printed too');
+    await a.screenshot({ path: `${S}${String(++shot).padStart(2, '0')}-team-sheet-print.png`, fullPage: true });
+    await a.pdf({ path: `${S}team-sheet.pdf`, landscape: true }).catch(() => {});
+    await a.emulateMedia({ media: 'screen' });
+  });
+
   await step('team page: staff, adjust, chosen skill, characteristic, release, return, image', async () => {
     await a.goto(`${B}/teams/${gHuman}`);
     await a.waitForSelector('text=Team value');

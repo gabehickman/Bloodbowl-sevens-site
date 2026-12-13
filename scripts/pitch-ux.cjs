@@ -422,6 +422,51 @@ async function inView(page, locator, what) {
     await coach.waitForSelector('.piece-panel .rolls button:has-text("Foul ")');
     await panel.locator('button', { hasText: 'Foul ' }).first().click();
     await until(async () => / fouls .*against \d+\+/.test(await lastText()), 'the Foul button makes a foul with its Armour roll');
+    // a block result applied from its buttons: pick a result, a marked square for the push, then follow up or stay
+    // (the two players are put side by side again in No Man's Land, whatever the foul did)
+    const doAct = (action) => API[who].call('POST', `/boards/${M}/action`, { action, as: turn });
+    let pushRes = null;
+    for (let tries = 0; tries < 8 && !pushRes; tries++) {
+      const rr = await board(who, M);
+      let spot = null;
+      for (let x = 8; x < 11 && !spot; x++) for (let y = 3; y < 8 && !spot; y++) if (free(rr, x, y) && free(rr, x + 1, y)) spot = { x, y };
+      const [ax, fx] = turn === 'home' ? [spot.x, spot.x + 1] : [spot.x + 1, spot.x];
+      await doAct({ type: 'moved', pieceId: att.id, moved: false });
+      await doAct({ type: 'move', pieceId: att.id, x: ax, y: spot.y });
+      await doAct({ type: 'status', pieceId: att.id, status: 'standing' });
+      await doAct({ type: 'move', pieceId: foe.id, x: fx, y: spot.y });
+      await doAct({ type: 'status', pieceId: foe.id, status: 'standing' });
+      const b = await doAct({ type: 'block', pieceId: att.id, targetId: foe.id });
+      const results = b?.state?.lastRoll?.results ?? [];
+      if (results.some((x) => ['Push', 'Stumble', 'Pow'].includes(x))) pushRes = b.state.lastRoll;
+    }
+    check(!!pushRes, 'a block with a push result could be rolled');
+    if (pushRes) {
+      const chooserPage = pushRes.chooser === 'home' ? h : a;
+      await chooserPage.waitForSelector('.block-result button');
+      await review(chooserPage, 'laptop: block result buttons');
+      await snap(chooserPage, 'block-result');
+      await chooserPage.locator('.block-result button', { hasText: /^(Push|POW|Stumble)$/ }).first().click();
+      const attPage = turn === 'home' ? h : a;
+      await until(async () => /chose (Push|POW|Stumble)/.test((await board('hana', M)).state.log.map((l) => l.text).join('\n')), 'the result button applies the block result');
+      let st = (await board('hana', M)).state;
+      if (st.push?.stage === 'square') {
+        const pickPage = st.push.chooser === 'home' ? h : a;
+        await pickPage.waitForSelector('.push-opt');
+        await review(pickPage, 'laptop: push squares marked');
+        await snap(pickPage, 'push-squares');
+        const box = await pickPage.locator('.push-opt').first().boundingBox();
+        await pickPage.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+        await until(async () => (await board('hana', M)).state.push?.stage !== 'square', 'clicking a marked square pushes the player there');
+        st = (await board('hana', M)).state;
+      }
+      if (st.push?.stage === 'follow') {
+        await attPage.waitForSelector('.push-offer button:has-text("Follow up")');
+        await attPage.locator('.push-offer button', { hasText: 'Follow up' }).click();
+        await until(async () => !(await board('hana', M)).state.push, 'the follow-up button finishes the push');
+      }
+      check(/is pushed|stays put|follows up|Stand Firm/.test((await board('hana', M)).state.log.slice(-4).map((l) => l.text).join(' ')), 'the push is recorded in the log');
+    }
     // what the pitch counts, and a rules problem reported from the pitch
     await coach.click('button:has-text("What the pitch counts")');
     await coach.waitForSelector('.modal .rules-counted');

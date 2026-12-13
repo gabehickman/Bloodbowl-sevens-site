@@ -382,17 +382,77 @@ export function planFoul(pieces: PitchPiece[], fouler: PitchPiece, victim: Pitch
   return { offensive: off.map((p) => p.id), defensive: def.map((p) => p.id), mod: off.length - def.length, dirtyPlayer: has(prof(fouler), 'Dirty Player'), sneakyGit: has(prof(fouler), 'Sneaky Git') };
 }
 
+/**
+ * Each team's Line of Scrimmage: the column of squares at the front of the area it sets up in.
+ * Sevens: the pitch is three six-square zones between one-square End Zones, so each line is six squares in
+ * from its End Zone and No Man's Land, the six squares between them, belongs to neither team (NAF Sevens rules;
+ * Spike! Journal 22). Eleven-a-side: the two lines meet at halfway.
+ */
+export function scrimmage(length: number): Record<Side, number> {
+  if (length === 20) return { home: 6, away: 13 };
+  return { home: length / 2 - 1, away: length / 2 };
+}
+
+/** Is this column in No Man's Land (Sevens only: between the two Lines of Scrimmage)? */
+export const inNoMansLand = (length: number, x: number) => { const l = scrimmage(length); return x > l.home && x < l.away; };
+
+// ---------------------------------------------------------------- pushes
+
+export interface PushSquare { x: number; y: number; off: boolean }
+
+/**
+ * The three squares a player can be Pushed Back into: one square away from the player pushing them,
+ * not adjacent to that player (BB2025 "Pushed Players"). Squares off the pitch are marked `off`.
+ */
+export function pushSquares(from: { x: number; y: number }, target: { x: number; y: number }, length: number, width: number): PushSquare[] {
+  const dx = Math.sign(target.x - from.x), dy = Math.sign(target.y - from.y);
+  const raw = dx && dy
+    ? [[target.x + dx, target.y + dy], [target.x + dx, target.y], [target.x, target.y + dy]]
+    : dx
+      ? [[target.x + dx, target.y - 1], [target.x + dx, target.y], [target.x + dx, target.y + 1]]
+      : [[target.x - 1, target.y + dy], [target.x, target.y + dy], [target.x + 1, target.y + dy]];
+  return raw.map(([x, y]) => ({ x, y, off: x < 0 || y < 0 || x >= length || y >= width }));
+}
+
+export type PushChoice = { kind: 'squares'; squares: { x: number; y: number }[] } | { kind: 'crowd' } | { kind: 'chain'; squares: { x: number; y: number }[] } | { kind: 'none' };
+
+/**
+ * Where a pushed player can go: an unoccupied square if there is one; otherwise into the crowd if a push
+ * square is off the pitch; otherwise into an occupied square, which pushes that player on (a Chain Push).
+ * `blocked` squares hold a player who will not move (Stand Firm) and cannot be chain-pushed.
+ */
+export function pushChoice(squares: PushSquare[], occupied: (x: number, y: number) => boolean, blocked: (x: number, y: number) => boolean = () => false): PushChoice {
+  const on = squares.filter((q) => !q.off);
+  const free = on.filter((q) => !occupied(q.x, q.y)).map(({ x, y }) => ({ x, y }));
+  if (free.length) return { kind: 'squares', squares: free };
+  if (squares.some((q) => q.off)) return { kind: 'crowd' };
+  const chain = on.filter((q) => !blocked(q.x, q.y)).map(({ x, y }) => ({ x, y }));
+  return chain.length ? { kind: 'chain', squares: chain } : { kind: 'none' };
+}
+
+/** Unoccupied squares next to a player, on the pitch (Sidestep and Grab). */
+export function freeAround(at: { x: number; y: number }, length: number, width: number, occupied: (x: number, y: number) => boolean) {
+  const out: { x: number; y: number }[] = [];
+  for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+    const x = at.x + dx, y = at.y + dy;
+    if ((dx || dy) && x >= 0 && y >= 0 && x < length && y < width && !occupied(x, y)) out.push({ x, y });
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------- set-up
 
 /** Problems with a team's set-up before a kick-off (the pitch does not stop you; it warns). */
 export function setupProblems(pieces: PitchPiece[], side: Side, pitch: { length: number; width: number; wide: number }, playersOnPitch: number): string[] {
   const mine = pieces.filter((p) => p.side === side && p.dugout === null && p.x != null && p.y != null);
-  const half = pitch.length / 2;
-  const own = (p: PitchPiece) => (side === 'home' ? p.x! < half : p.x! >= half);
-  const los = side === 'home' ? half - 1 : half;
+  const lines = scrimmage(pitch.length);
+  const los = lines[side];
+  const own = (p: PitchPiece) => (side === 'home' ? p.x! <= los : p.x! >= los);
   const out: string[] = [];
   if (mine.length > playersOnPitch) out.push(`${mine.length} players on the pitch (at most ${playersOnPitch}).`);
-  const wrongHalf = mine.filter((p) => !own(p)).length;
+  const noMans = mine.filter((p) => p.x! > lines.home && p.x! < lines.away).length;
+  if (noMans) out.push(`${noMans} in No Man's Land (nobody may set up there).`);
+  const wrongHalf = mine.filter((p) => !own(p)).length - noMans;
   if (wrongHalf) out.push(`${wrongHalf} in the opponent's half.`);
   const onLos = mine.filter((p) => p.x === los && p.y! >= pitch.wide && p.y! < pitch.width - pitch.wide).length;
   const canField = Math.min(playersOnPitch, mine.length);
@@ -456,6 +516,7 @@ export const SKILLS_APPLIED: { skill: string; how: string }[] = [
   { skill: 'Arm Bar', how: 'pointed out when a dodge, jump or leap away from the player fails' },
   { skill: 'Big Hand', how: 'pick-ups ignore every negative modifier' },
   { skill: 'Bone Head / Really Stupid / Take Root', how: 'activation roll; a fail makes the player Distracted (Take Root: Rooted)' },
+  { skill: 'Block / Wrestle', how: 'on a Both Down, a player with Block stays up; Wrestle (a separate button) puts both players Prone with no Armour rolls' },
   { skill: 'Brawler', how: 're-roll one Both Down on a block (not a Blitz)' },
   { skill: 'Break Tackle', how: '+1/+2/+3 to a dodge by Strength, when you tick it (once per turn)' },
   { skill: 'Breathe Fire / Projectile Vomit / Stab', how: 'special actions, rolled for you' },
@@ -468,14 +529,17 @@ export const SKILLS_APPLIED: { skill: string; how: string }[] = [
   { skill: 'Disturbing Presence', how: '−1 to passes, catches and interceptions within 3 squares' },
   { skill: 'Diving Catch', how: '+1 to catch a pass in the target square' },
   { skill: 'Diving Tackle / Shadowing', how: 'pointed out after a dodge, jump or leap that left the player\'s square (only one may be used)' },
-  { skill: 'Dodge / Sure Feet / Sure Hands / Catch / Pass', how: 'the re-roll button after a fail (Dodge and Sure Feet once per turn)' },
+  { skill: 'Dodge / Sure Feet / Sure Hands / Catch / Pass', how: 'the re-roll button after a fail (Dodge and Sure Feet once per turn); Dodge turns a Stumble into a Push' },
   { skill: 'Extra Arms', how: '+1 to pick-ups, catches and interceptions' },
+  { skill: 'Fend', how: 'the blocker cannot follow up' },
   { skill: 'Foul Appearance', how: 'the blocker rolls 2+ first' },
+  { skill: 'Frenzy', how: 'follows up by itself, and is told to block again if the target is still standing' },
+  { skill: 'Grab', how: 'on a Block (not a Blitz), push the target to any free square next to them; stops Sidestep' },
   { skill: 'Guard', how: 'assists on blocks while marked (not on fouls)' },
   { skill: 'Horns', how: '+1 ST on a block when you tick Blitz' },
   { skill: 'Hypnotic Gaze', how: '3+ makes an adjacent opponent Distracted' },
   { skill: 'Iron Hard Skin', how: 'no modifiers to Armour rolls (Mighty Blow can still go on injury)' },
-  { skill: 'Juggernaut', how: 'pointed out on a Blitz' },
+  { skill: 'Juggernaut', how: 'on a Blitz: Both Down can be a Push, and the target cannot use Fend, Stand Firm or Wrestle' },
   { skill: 'Leap', how: 'a jump over any square, its negative modifiers 1 less (to −1 at best)' },
   { skill: 'Loner', how: 'rolled when the player uses a team re-roll; a fail loses the re-roll' },
   { skill: 'Mighty Blow', how: '+1 to armour, or injury if armour broke anyway (ticked for the player they just blocked)' },
@@ -484,6 +548,8 @@ export const SKILLS_APPLIED: { skill: string; how: string }[] = [
   { skill: 'Pro', how: '3+ to re-roll one die (once per turn); no other re-roll after' },
   { skill: 'Regeneration', how: 'rolled before the Casualty roll: 4+ sends the player to Reserves' },
   { skill: 'Safe Pass', how: 'a natural 1 keeps the ball' },
+  { skill: 'Sidestep', how: 'when pushed, its coach picks any free square next to it' },
+  { skill: 'Stand Firm', how: 'not pushed, including in a chain push (a POW still knocks the player down)' },
   { skill: 'Stunty', how: 'dodges ignore marking; −1 to interceptions; the Stunty injury table' },
   { skill: 'Tackle', how: 'no Dodge re-roll when leaving its tackle zone' },
   { skill: 'Thick Skull', how: 'the injury table' },

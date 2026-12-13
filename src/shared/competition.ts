@@ -5,8 +5,8 @@ import { cleanStages, legacyStages, type StageConfig } from './stages.ts';
 export type CompetitionFormat = string;
 
 /** What breaks a tie on points, in the order the commissioner chooses. */
-export type Tiebreaker = 'h2h' | 'td_diff' | 'cas_diff' | 'td_for' | 'cas_for' | 'td_against' | 'wins' | 'sos' | 'bonus';
-export const TIEBREAKERS: Tiebreaker[] = ['h2h', 'td_diff', 'cas_diff', 'td_for', 'cas_for', 'td_against', 'wins', 'sos', 'bonus'];
+export type Tiebreaker = 'h2h' | 'td_diff' | 'cas_diff' | 'td_for' | 'cas_for' | 'td_against' | 'wins' | 'sos' | 'buchholz_cut' | 'sb' | 'bonus';
+export const TIEBREAKERS: Tiebreaker[] = ['h2h', 'td_diff', 'cas_diff', 'td_for', 'cas_for', 'td_against', 'wins', 'sos', 'buchholz_cut', 'sb', 'bonus'];
 export const TIEBREAKER_LABEL: Record<Tiebreaker, string> = {
   h2h: 'Head to head (points in games between the tied teams)',
   td_diff: 'Touchdown difference',
@@ -15,7 +15,9 @@ export const TIEBREAKER_LABEL: Record<Tiebreaker, string> = {
   cas_for: 'Casualties caused',
   td_against: 'Fewest touchdowns conceded',
   wins: 'Most wins',
-  sos: 'Strength of schedule (opponents\' points)',
+  sos: 'Buchholz / strength of schedule (opponents\' points added up)',
+  buchholz_cut: 'Buchholz cut 1 (opponents\' points, leaving out the weakest opponent)',
+  sb: 'Sonneborn-Berger (points of the opponents you beat, plus half for draws)',
   bonus: 'Bonus points',
 };
 
@@ -83,6 +85,16 @@ export interface CompetitionSettings {
   playoffWinnings: number;
   /** Squad event: teams entered as squads; the squad table adds up its teams' results. */
   squads: Squad[];
+  /** Rounds are held until the commissioner opens them, so teams cannot play ahead (BB2, BB3). */
+  holdRounds: boolean;
+  /** With holdRounds: the last round open for play (rounds are numbered through the whole competition). */
+  openRound: number;
+  /** A team that concedes this many games is suspended from the competition until the commissioner lifts it (0 = off; BB2 Champion Ladder). */
+  concessionLimit: number;
+  /** Concessions already dealt with by the commissioner, by team: a suspension counts only those after. */
+  concessionsForgiven: Record<number, number>;
+  /** The Team Value cap is checked again before each game, not only on entry (BB3). */
+  tvCheckAtKickoff: boolean;
 }
 
 export interface Squad { name: string; teamIds: number[] }
@@ -110,7 +122,28 @@ export const DEFAULT_SETTINGS: CompetitionSettings = {
   stages: legacyStages('league'),
   playoffWinnings: 1,
   squads: [],
+  holdRounds: false,
+  openRound: 0,
+  concessionLimit: 0,
+  concessionsForgiven: {},
+  tvCheckAtKickoff: false,
 };
+
+/** A map of small whole numbers keyed by a whole number (team → count). */
+function cleanCounts(raw: unknown, max: number): Record<number, number> {
+  const out: Record<number, number> = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>).slice(0, 500)) {
+    const n = Number(k);
+    if (Number.isInteger(n) && n >= 0 && typeof v === 'number' && Number.isInteger(v) && v >= 0) out[n] = Math.min(v, max);
+  }
+  return out;
+}
+
+/** Is this round open for play? Always, unless the competition holds rounds; games with no round (open play, ladders) always are. */
+export function roundOpen(s: Pick<CompetitionSettings, 'holdRounds' | 'openRound'>, round: number | null | undefined): boolean {
+  return !s.holdRounds || !round || round <= s.openRound;
+}
 
 /** Teams-per-coach limit, honouring settings saved before the limit was a number. */
 export function teamsPerCoachLimit(s: Partial<CompetitionSettings>): number {
@@ -178,6 +211,11 @@ export function cleanSettings(raw: unknown, format = 'league'): CompetitionSetti
     stages: cleanStages(v.stages) ?? legacyStages(format, rounds),
     playoffWinnings: Math.max(1, wholeNumber(v.playoffWinnings, 1, 3)),
     squads: cleanSquads(v.squads),
+    holdRounds: typeof v.holdRounds === 'boolean' ? v.holdRounds : false,
+    openRound: wholeNumber(v.openRound, 0, 999),
+    concessionLimit: wholeNumber(v.concessionLimit, 0, 20),
+    concessionsForgiven: cleanCounts(v.concessionsForgiven, 999),
+    tvCheckAtKickoff: typeof v.tvCheckAtKickoff === 'boolean' ? v.tvCheckAtKickoff : false,
   };
 }
 
@@ -375,11 +413,21 @@ export function standings(teamIds: number[], results: ResultRow[], points = DEFA
     const s = table.get(Number(id));
     if (s) s.points += n;
   }
+  // Buchholz (sos), Buchholz cut 1 and Sonneborn-Berger all use the opponents' final points
+  const faced = new Map<number, { points: number; outcome: 'W' | 'D' | 'L' }[]>();
   for (const r of results) {
     const h = table.get(r.home);
     const a = table.get(r.away);
-    if (h && a) { h.sos += a.points; a.sos += h.points; }
+    if (!h || !a) continue;
+    h.sos += a.points; a.sos += h.points;
+    faced.set(h.teamId, [...(faced.get(h.teamId) ?? []), { points: a.points, outcome: outcomeFor(r, h.teamId) }]);
+    faced.set(a.teamId, [...(faced.get(a.teamId) ?? []), { points: h.points, outcome: outcomeFor(r, a.teamId) }]);
   }
+  const buchholzCut = (id: number) => {
+    const list = (faced.get(id) ?? []).map((f) => f.points);
+    return list.length > 1 ? list.reduce((x, y) => x + y, 0) - Math.min(...list) : list.reduce((x, y) => x + y, 0);
+  };
+  const sonnebornBerger = (id: number) => (faced.get(id) ?? []).reduce((t, f) => t + (f.outcome === 'W' ? f.points : f.outcome === 'D' ? f.points / 2 : 0), 0);
   const seed = new Map((opts.seedOrder ?? []).map((id, i) => [id, i]));
   const withdrawn = new Set(opts.withdrawn ?? []);
   const metric = (s: Standing, t: Tiebreaker | 'points'): number => {
@@ -392,6 +440,8 @@ export function standings(teamIds: number[], results: ResultRow[], points = DEFA
       case 'td_against': return -s.tdAgainst;
       case 'wins': return s.won;
       case 'sos': return s.sos;
+      case 'buchholz_cut': return buchholzCut(s.teamId);
+      case 'sb': return sonnebornBerger(s.teamId);
       case 'bonus': return s.bonus;
       default: return 0;
     }

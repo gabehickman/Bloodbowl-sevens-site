@@ -6,10 +6,10 @@ import { getRoster } from '../../shared/rules.ts';
 import { activePlayers, pitchProfile, playerProfile } from '../../shared/engine.ts';
 import {
   activationPlan, activationTraits, CATCH_SOURCE_LABEL, has, hasZone, lonerTarget, planBlock, planFoul, planTest, profileKey, SKILLS_APPLIED, SPECIAL_LABEL, specialsFor,
-  TEST_LABEL, turnsPerHalf, type CatchSource, type PitchProfile, type TestKind,
+  scrimmage, TEST_LABEL, turnsPerHalf, type CatchSource, type PitchProfile, type TestKind,
 } from '../../shared/pitchRules.ts';
 import {
-  AWARDS, BLOCK_FACES, DICE_LABEL, PASS_BANDS, REROLL_LABEL, passRange, pieceColors, squaresUnder, tackleZones,
+  AWARDS, BLOCK_FACES, DICE_LABEL, type BlockFace, PASS_BANDS, REROLL_LABEL, passRange, pieceColors, squaresUnder, tackleZones,
   type BoardAction, type RerollSource, type BoardState, type DiceKind, type DugoutBox, type Piece, type Side, type Square,
 } from '../../shared/board.ts';
 import type { Player, Team } from '../../shared/types.ts';
@@ -216,6 +216,12 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
       if (await act({ type: 'ruler', from: ruler.from, to: { x, y } })) setRuler(null);
       return;
     }
+    // a push in progress: clicking a marked square sends the player there
+    const push = state.push;
+    if (push?.stage === 'square' && data.sides.includes(push.chooser) && push.options.some((o) => o.x === x && o.y === y)) {
+      await act({ type: 'push_to', x, y }, push.chooser);
+      return;
+    }
     const occ = occupied(x, y);
     if (sel?.kind === 'ball') {
       if (occ) await act({ type: 'carry', pieceId: occ.id }); else await act({ type: 'ball', x, y });
@@ -300,7 +306,11 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
   );
   const panels = {
     dice: <DiceTray state={state} canAct={canAct} act={act} me={me}
-      reroll={<RerollOffer state={state} profiles={profiles} sides={canAct ? data.sides : []} act={act} labelOf={(p) => { const pl = playerOf(p); return pl ? `#${pl.number} ${pl.name}` : 'Unassigned'; }} />} />,
+      reroll={<>
+        <RerollOffer state={state} profiles={profiles} sides={canAct ? data.sides : []} act={act} labelOf={(p) => { const pl = playerOf(p); return pl ? `#${pl.number} ${pl.name}` : 'Unassigned'; }} />
+        <BlockResultOffer state={state} profiles={profiles} sides={canAct ? data.sides : []} act={act} />
+        <PushOffer state={state} sides={canAct ? data.sides : []} act={act} labelOf={(p) => { const pl = playerOf(p); return pl ? `#${pl.number} ${pl.name}` : 'Unassigned'; }} />
+      </>} />,
     team: selected ? (
       <PiecePanel piece={selected} team={teams[selected.side]} state={state} mine={canAct && data.sides.includes(selected.side)}
         canAct={canAct} act={(a) => act(a, sideFor(selected))} onClose={() => setSel(null)} color={colors[selected.side].fill}
@@ -417,10 +427,11 @@ function RulesCounted({ rules, close, report }: { rules: BoardResp['rules']; clo
           : `${rules.playersOnPitch}-a-side rules: 8 turns a half, the core kick-off table and set-up check, kick-offs deviate D6, throw-ins go 2D6 squares, the core Argue the Call table`}
         {rules.injuries === 'sevens' ? ', and the Sevens injury tables (no Casualty roll).' : ', and the core injury and Casualty tables.'}
       </p>
-      <p><b>Counted for you:</b> Strength and assists (players marked by another opponent don't assist), marking, Distracted players losing their tackle zone, weather, pass ranges and these skills:</p>
+      <p><b>Counted for you:</b> Strength and assists (players marked by another opponent don't assist), marking, Distracted players losing their tackle zone, weather, pass ranges,
+        block results (pick one after the dice: pushes with the squares marked, chain pushes, the crowd, follow-ups, and knock-downs with their Armour rolls) and these skills:</p>
       <table className="rules-counted"><tbody>{SKILLS_APPLIED.map((r) => <tr key={r.skill}><th>{r.skill}</th><td>{r.how}</td></tr>)}</tbody></table>
-      <p><b>Left to you</b> (use the modifier boxes, or the dice tray): Throw Team-mate and Kick Team-mate, Multiple Block (−2 Blocker ST), Frenzy's second block,
-        pushes, follow-ups and crowd surfs, Stand Firm, Fend, Wrestle and Sidestep, Bribes, and skills not in the list above.</p>
+      <p><b>Left to you</b> (use the modifier boxes, or the dice tray): Throw Team-mate and Kick Team-mate, Multiple Block (−2 Blocker ST), rolling Frenzy's second block,
+        a touchdown scored by a push, Bribes, and skills not in the list above. Any push can be stopped with <i>Do it by hand</i>.</p>
       <div className="btn-row"><button className="small" onClick={report}>Report a rules problem</button></div>
     </Modal>
   );
@@ -682,6 +693,7 @@ function Pitch({ size, state, colors, sel, me, hover, setHover, playerOf, teams,
     return { range, under, threats };
   })() : null;
   const centre = (p: Square) => { const c = pos(p.x, p.y); return { x: c.left + sq / 2, y: c.top + sq / 2 }; };
+  const los = scrimmage(L);
   const lineStyle = (at: number, along: 'length' | 'width'): CSSProperties =>
     (along === 'length') === !vertical ? { left: at * sq, top: 0, width: 2, height: rows * sq } : { top: at * sq, left: 0, height: 2, width: cols * sq };
 
@@ -689,7 +701,7 @@ function Pitch({ size, state, colors, sel, me, hover, setHover, playerOf, teams,
     <div ref={ref} className="pitch-wrap">
       <div key={`${vertical ? 'v' : 'h'}${sq}`} className={`pitch${vertical ? ' vertical' : ''}`} style={{ width: cols * sq, height: rows * sq, '--sq': `${sq}px` } as CSSProperties}>
         {squares.map(({ x, y }) => (
-          <button key={`${x}-${y}`} className={`sq${(x + y) % 2 ? ' alt' : ''}${x === 0 || x === L - 1 ? ' ez' : ''}`} style={{ ...pos(x, y), width: sq, height: sq }}
+          <button key={`${x}-${y}`} className={`sq${(x + y) % 2 ? ' alt' : ''}${x === 0 || x === L - 1 ? ' ez' : ''}${x > los.home && x < los.away ? ' nml' : ''}`} style={{ ...pos(x, y), width: sq, height: sq }}
             aria-label={`Square ${x + 1}, ${y + 1}`} onClick={() => onSquare(x, y)} tabIndex={-1}
             onMouseEnter={() => setHoverSq({ x, y })} />
         ))}
@@ -717,9 +729,14 @@ function Pitch({ size, state, colors, sel, me, hover, setHover, playerOf, teams,
           </>
         )}
         {ruler && !ruler.to && <div className="ruler-from" style={{ ...pos(ruler.from.x, ruler.from.y), width: sq, height: sq }} />}
+        {state.push?.stage === 'square' && state.push.options.map((o) => (
+          <div key={`push${o.x},${o.y}`} className={`push-opt${me === state.push!.chooser ? ' mine' : ''}`} style={{ ...pos(o.x, o.y), width: sq, height: sq }} aria-hidden="true" />
+        ))}
         <div className="pline" style={lineStyle(1, 'length')} />
         <div className="pline" style={lineStyle(L - 1, 'length')} />
-        <div className="pline los" style={lineStyle(L / 2, 'length')} />
+        {/* each Line of Scrimmage is drawn on the front edge of its team's area; in Sevens No Man's Land lies between them */}
+        <div className="pline los" style={lineStyle(los.home + 1, 'length')} />
+        {los.away !== los.home + 1 && <div className="pline los" style={lineStyle(los.away, 'length')} />}
         <div className="pline wide" style={lineStyle(wide, 'width')} />
         <div className="pline wide" style={lineStyle(W - wide, 'width')} />
         {state.ball && !state.carrier && (
@@ -1516,6 +1533,69 @@ const SPECIAL_HELP: Record<string, string> = {
   fire: 'D6 (−1 against ST 5+): 1 your player is Knocked Down, 2–3 nothing, 4+ they are Placed Prone, a natural 6 Knocked Down',
   gaze: 'D6: 3+ makes them Distracted (no tackle zone)',
 };
+
+/** After a block roll: one button per result rolled, for the coach who chooses (Wrestle and Juggernaut as their own choices). */
+function BlockResultOffer({ state, profiles, sides, act }: { state: BoardResp['state']; profiles: Profiles; sides: Side[]; act: Act }) {
+  const last = state.lastRoll;
+  const lb = state.lastBlock;
+  if (!last || last.kind !== 'block' || !lb || last.pieceId !== lb.attacker || last.targetId !== lb.defender || !sides.includes(last.chooser) || state.push) return null;
+  const a = state.pieces.find((p) => p.id === lb.attacker);
+  const t = state.pieces.find((p) => p.id === lb.defender);
+  if (!a || !t) return null;
+  const pa = a.playerId ? profiles[profileKey(a)] : undefined;
+  const pt = t.playerId ? profiles[profileKey(t)] : undefined;
+  const faces = [...new Set(last.results)] as BlockFace[];
+  const jugg = last.blitz && has(pa, 'Juggernaut');
+  const opts: { label: string; action: BoardAction; title?: string }[] = [];
+  for (const f of faces) {
+    if (f === 'Both Down') {
+      opts.push({ label: 'Both Down', action: { type: 'block_result', face: f }, title: 'Both players are Knocked Down, unless they have Block' });
+      if (has(pa, 'Wrestle') || (has(pt, 'Wrestle') && !jugg)) opts.push({ label: 'Both Down: Wrestle', action: { type: 'block_result', face: f, wrestle: true }, title: 'Both players are Placed Prone, no Armour rolls' });
+      if (jugg) opts.push({ label: 'Both Down as a Push (Juggernaut)', action: { type: 'block_result', face: f, juggernaut: true } });
+    } else opts.push({ label: f === 'Pow' ? 'POW' : f, action: { type: 'block_result', face: f } });
+  }
+  return (
+    <div className="reroll-offer block-result" role="group" aria-label="Block result">
+      <span>{last.results.length > 1 ? `The ${last.chooser} coach chooses a result:` : 'Apply the result:'}</span>
+      <div className="btn-row">
+        {opts.map((o) => <button key={o.label} className="small" title={o.title} onClick={() => act(o.action, last.chooser)}>{o.label}</button>)}
+      </div>
+    </div>
+  );
+}
+
+/** A push being applied: pick a marked square (or the crowd), then follow up or stay. */
+function PushOffer({ state, sides, act, labelOf }: { state: BoardResp['state']; sides: Side[]; act: Act; labelOf: (p: Piece) => string }) {
+  const push = state.push;
+  if (!push) return null;
+  const cur = state.pieces.find((p) => p.id === push.current);
+  const a = state.pieces.find((p) => p.id === push.attacker);
+  if (!cur || !a) return null;
+  if (push.stage === 'follow') {
+    if (!sides.includes(a.side)) return <div className="reroll-offer push-offer" role="status">Waiting: does {labelOf(a)} follow up?</div>;
+    return (
+      <div className="reroll-offer push-offer" role="group" aria-label="Follow up">
+        <span>Does {labelOf(a)} follow up into the empty square?</span>
+        <div className="btn-row">
+          <button className="small primary" onClick={() => act({ type: 'follow_up', follow: true }, a.side)}>Follow up</button>
+          <button className="small" onClick={() => act({ type: 'follow_up', follow: false }, a.side)}>Stay</button>
+        </div>
+      </div>
+    );
+  }
+  const mine = sides.includes(push.chooser);
+  return (
+    <div className="reroll-offer push-offer" role="group" aria-label="Push">
+      <span>{mine ? `Pick where ${labelOf(cur)} is pushed: click a marked square` : `Waiting: the ${push.chooser} coach picks where ${labelOf(cur)} is pushed`}{push.note ? ` (${push.note})` : ''}.</span>
+      {mine && (
+        <div className="btn-row">
+          {push.crowd && <button className="small danger" onClick={() => act({ type: 'push_to', crowd: true }, push.chooser)}>Into the crowd</button>}
+          <button className="small ghost" title="Stop the push and move the players by hand" onClick={() => act({ type: 'push_cancel' }, push.chooser)}>Do it by hand</button>
+        </div>
+      )}
+    </div>
+  );
+}
 
 /** Re-rolls for the last test or block, when they could still help. */
 function RerollOffer({ state, profiles, sides, act, labelOf }: { state: BoardResp['state']; profiles: Profiles; sides: Side[]; act: Act; labelOf: (p: Piece) => string }) {

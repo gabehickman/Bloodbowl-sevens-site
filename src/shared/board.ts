@@ -8,7 +8,7 @@ import { ARGUE_THE_CALL_SEVENS, KICKOFF_CORE, KICKOFF_SEVENS, WEATHER, lookup } 
 import type { InjuryCode } from './postgame.ts';
 import {
   SPECIAL_LABEL, SPECIAL_SKILL, TEST_LABEL, activationPlan, armourCheck, blockDice, casualtyResult, has, hasZone, injuryResult, lonerTarget, planBlock,
-  planFoul, profileKey, planTest, setupProblems, testOutcome, turnsPerHalf,
+  freeAround, planFoul, profileKey, planTest, pushChoice, pushSquares, scrimmage, setupProblems, testOutcome, turnsPerHalf,
   type ActivationTrait, type CatchSource, type PitchProfile, type SpecialKind, type TestKind, type TestPlan, type Weather,
 } from './pitchRules.ts';
 
@@ -106,6 +106,33 @@ export interface BoardState {
   veteranUsed?: Record<Side, boolean>;
   /** A "You're outta here!" means that coach cannot Argue the Call again this game. */
   argueBanned?: Record<Side, boolean>;
+  /** A block result being applied: where the pushed player goes, then whether the blocker follows up. */
+  push?: PendingPush | null;
+}
+
+/**
+ * A Push Back in progress. `stage: 'square'`: the chooser picks where `current` is pushed (one of `options`,
+ * or the crowd); a pick on an occupied square pushes that player on. `stage: 'follow'`: the blocker may follow up.
+ * Nothing moves until the whole chain is decided; the target is knocked down after the follow-up (BB2025).
+ */
+export interface PendingPush {
+  stage: 'square' | 'follow';
+  attacker: string;
+  defender: string;
+  /** Knock the target down once the push is done (POW, or Stumble against a player without Dodge). */
+  knock: boolean;
+  follow: 'may' | 'must' | 'no';
+  blitz: boolean;
+  /** Where each player in the push started, to check nobody has been moved by hand meanwhile. */
+  at: Record<string, Square>;
+  /** Pushes decided so far, in order: the target first, then any chain-pushed players. */
+  chain: { id: string; to: Square | 'crowd' }[];
+  current: string;
+  chooser: Side;
+  options: Square[];
+  crowd: boolean;
+  /** Skills that shaped the choice, for the coaches. */
+  note?: string;
 }
 
 /** A roll that can still be re-rolled. */
@@ -160,11 +187,16 @@ export type BoardAction =
   | { type: 'apothecary_pick'; pieceId: string; pick: 'first' | 'second' }
   | { type: 'apothecaries'; side: Side; delta: number }
   | { type: 'ko_recovery'; bonus?: Partial<Record<Side, number>> }
-  | { type: 'block'; pieceId: string; targetId: string; extra?: { attacker?: number; defender?: number }; blitz?: boolean };
+  | { type: 'block'; pieceId: string; targetId: string; extra?: { attacker?: number; defender?: number }; blitz?: boolean }
+  | { type: 'block_result'; face: BlockFace; juggernaut?: boolean; wrestle?: boolean }
+  | { type: 'push_to'; x?: number; y?: number; crowd?: boolean }
+  | { type: 'follow_up'; follow: boolean }
+  | { type: 'push_cancel' };
 
 export class BoardError extends Error {}
 
 export const BLOCK_FACES = ['Player Down', 'Both Down', 'Push', 'Push', 'Stumble', 'Pow'] as const;
+export type BlockFace = (typeof BLOCK_FACES)[number];
 /** D8 scatter: 1 2 3 across the top, 4 and 5 left/right, 6 7 8 along the bottom. */
 export const SCATTER_ARROWS = ['↖', '↑', '↗', '←', '→', '↙', '↓', '↘'] as const;
 export const DICE_LABEL: Record<DiceKind, string> = { d3: 'D3', d6: 'D6', '2d6': '2D6', d8: 'D8', d16: 'D16', block: 'Block', scatter: 'Scatter' };
@@ -179,8 +211,8 @@ export function pitchFor(playersOnPitch: number) {
 
 /** Default formation: pieces spread over the back of their own half, the line of scrimmage left clear. */
 export function formation(side: Side, count: number, length: number, width: number): { x: number; y: number }[] {
-  const half = length / 2;
-  const cols = side === 'home' ? [half - 2, half - 4, half - 6, half - 8] : [half + 1, half + 3, half + 5, half + 7];
+  const los = scrimmage(length)[side];
+  const cols = side === 'home' ? [los - 1, los - 3, los - 5, los - 7] : [los + 1, los + 3, los + 5, los + 7];
   const spots: { x: number; y: number }[] = [];
   const mid = Math.floor(width / 2);
   const rows: number[] = [mid];
@@ -367,6 +399,7 @@ function turnChanged(s: BoardState, active: Side, at: string) {
   s.ruler = null;
   s.lastBlock = null;
   s.lastRoll = null;
+  s.push = null;
   for (const p of s.pieces) { delete p.moved; delete p.from; delete p.used; }
 }
 
@@ -467,15 +500,28 @@ export function applyBoardAction(input: BoardState, action: BoardAction, ctx: Ac
     const armourDouble = dice[0] === dice[1];
     const armText = saw ? `${arm.text} (Chainsaw: +3 against them.)` : arm.text;
     if (!arm.broken) return { text: armText, results, broken: false, armourDouble, injuryDouble: false };
-    const i1 = d6(), i2 = d6();
     const injMod = o.plusOne && !arm.usedPlusOne && !o.unmodified ? 1 : 0;
+    const inj = sufferInjury(p, prof, injMod, results);
+    return { text: `${armText} ${inj.text}`, results, broken: true, armourDouble, injuryDouble: inj.double };
+  };
+  /**
+   * The Injury roll and what follows: Stunned, KO'd or a Casualty (Regeneration first, then the Casualty roll).
+   * `crowd`: Injury by the Crowd, where a Stunned player goes to the Reserves box instead.
+   */
+  const sufferInjury = (p: Piece, prof: PitchProfile, injMod: number, results: string[], crowd = false) => {
+    const i1 = d6(), i2 = d6();
     const inj = injuryResult(i1 + i2 + injMod, ctx.injuries ?? 'core', prof);
-    let text = `${armText} Injury roll ${i1}+${i2}${injMod ? '+1' : ''} = ${i1 + i2 + injMod}: ${inj.label}.`;
+    let text = `Injury roll ${i1}+${i2}${injMod ? '+1' : ''} = ${i1 + i2 + injMod}: ${inj.label}${crowd && inj.step === 'stunned' ? ', so to the Reserves box' : ''}.`;
     results.push(`inj ${i1}+${i2}${injMod ? '+1' : ''}`);
-    if (inj.step === 'stunned') { stun(s, p); delete p.rooted; dropBall(p); }
-    else {
+    if (inj.step === 'stunned' && !crowd) { stun(s, p); delete p.rooted; dropBall(p); }
+    else if (inj.step === 'stunned') {
       dropBall(p);
-      p.lastSquare = { x: p.x!, y: p.y! };
+      if (p.x != null && p.y != null) p.lastSquare = { x: p.x, y: p.y };
+      p.x = null; p.y = null; p.status = 'standing'; p.dugout = 'reserves';
+      delete p.rooted; delete p.distracted;
+    } else {
+      dropBall(p);
+      if (p.x != null && p.y != null) p.lastSquare = { x: p.x, y: p.y };
       p.x = null; p.y = null; p.status = 'standing';
       delete p.rooted; delete p.distracted;
       if (inj.step === 'ko') p.dugout = 'ko';
@@ -501,12 +547,135 @@ export function applyBoardAction(input: BoardState, action: BoardAction, ctx: Ac
         }
       }
     }
-    return { text, results, broken: true, armourDouble, injuryDouble: i1 === i2 };
+    return { text, double: i1 === i2 };
   };
   const near = (a: Piece, b: Piece) => a.dugout === null && b.dugout === null && a.x != null && b.x != null && Math.max(Math.abs(a.x - b.x!), Math.abs(a.y! - b.y!)) === 1;
   const activated = (p: Piece) => { if (p.side === side) delete p.distracted; };
   const dropBall = (p: Piece) => {
     if (s.carrier === p.id) { s.carrier = null; s.ball = p.x != null && p.y != null ? { x: p.x, y: p.y } : s.ball; }
+  };
+
+
+  // ---------- pushes (BB2025 "Pushed Players", "Chain Pushes", "Pushed into the Crowd", "Follow-up") ----------
+  /** The squares the player being pushed can go to now, and who picks. `first`: the target of the block itself. */
+  const offerPush = (p: Piece, pusher: Piece, first: boolean) => {
+    const pp = s.push!;
+    const from = { x: pusher.x!, y: pusher.y! };
+    const atNow = { x: p.x!, y: p.y! };
+    pp.at[p.id] = atNow;
+    const a = s.pieces.find((x) => x.id === pp.attacker)!;
+    const ap = profileOf(a), prof = profileOf(p);
+    // nobody has moved yet: a square is taken if a player is in it or a push already decided ends there
+    const taken = (x: number, y: number) => !!occupant(x, y) || pp.chain.some((c) => c.to !== 'crowd' && c.to.x === x && c.to.y === y);
+    const standFirm = (x: number, y: number) => {
+      const q = occupant(x, y);
+      return !!q && q.status === 'standing' && has(profileOf(q), 'Stand Firm') && !(pp.blitz && has(ap, 'Juggernaut') && q.side !== a.side);
+    };
+    pp.current = p.id; pp.chooser = a.side; pp.crowd = false; pp.note = undefined;
+    const around = freeAround(atNow, s.length, s.width, taken);
+    if (has(prof, 'Sidestep') && p.status === 'standing' && !has(ap, 'Grab') && around.length) { pp.chooser = p.side; pp.options = around; pp.note = 'Sidestep: any free square next to them'; return; }
+    if (first && has(ap, 'Grab') && !pp.blitz && around.length) { pp.options = around; pp.note = 'Grab: any free square next to them'; return; }
+    const choice = pushChoice(pushSquares(from, atNow, s.length, s.width), taken, standFirm);
+    pp.options = choice.kind === 'squares' || choice.kind === 'chain' ? choice.squares : [];
+    pp.crowd = choice.kind === 'crowd';
+    if (choice.kind === 'chain') pp.note = 'no free square: a chain push';
+  };
+  /** The players have not been moved by hand since the push began. */
+  const checkPush = (pp: PendingPush) => {
+    for (const [id, q] of Object.entries(pp.at)) {
+      const p = s.pieces.find((x) => x.id === id);
+      if (!p || p.dugout !== null || p.x !== q.x || p.y !== q.y) {
+        s.push = null;
+        throw new BoardError('Players have moved since the push began: finish it by hand.');
+      }
+    }
+  };
+  /** Decides where the current player goes; an occupied square pushes its player on. */
+  const pushStep = (to: Square | 'crowd') => {
+    const pp = s.push!;
+    const cur = s.pieces.find((x) => x.id === pp.current)!;
+    pp.chain.push({ id: cur.id, to });
+    const next = to === 'crowd' ? undefined : s.pieces.find((q) => q.dugout === null && q.x === to.x && q.y === to.y && !pp.chain.some((c) => c.id === q.id));
+    if (next) { offerPush(next, cur, false); return; }
+    applyPushes();
+  };
+  /** Applies a forced choice by itself (one square, only the crowd, or nowhere to go). */
+  const autoPush = (): BoardState => {
+    for (let guard = 0; guard < 30 && s.push?.stage === 'square'; guard++) {
+      const pp = s.push;
+      if (pp.options.length === 1 && !pp.crowd) pushStep(pp.options[0]);
+      else if (!pp.options.length && pp.crowd) pushStep('crowd');
+      else if (!pp.options.length) finishStay(pp.chain.length > 0);
+      else break;
+    }
+    return s;
+  };
+  /** The push can't happen (nowhere to go, or a chain blocked by Stand Firm): nobody moves, and a POW still knocks the target down. */
+  const finishStay = (chain: boolean) => {
+    const pp = s.push!;
+    const a = s.pieces.find((x) => x.id === pp.attacker)!;
+    const t = s.pieces.find((x) => x.id === pp.defender)!;
+    s.push = null;
+    say(`${chain ? 'The chain push is blocked, so nobody moves' : `${label(t)} has nowhere to be pushed and stays put`}.${pp.knock ? ` ${knockText(t, a)}` : ''}`);
+  };
+  const knockText = (p: Piece, by: Piece) => {
+    const prof = profileOf(p);
+    if (!prof) { p.status = 'prone'; dropBall(p); return `${label(p)} is Knocked Down (no roster player: roll their armour by hand).`; }
+    const bp = profileOf(by);
+    const r = knockDown(p, prof, { plusOne: has(bp, 'Mighty Blow'), claws: has(bp, 'Claws') });
+    return `${label(p)} is Knocked Down. Armour: ${r.text}`;
+  };
+  /** Moves everyone in the chain, last first; the crowd injures whoever goes into it. */
+  const applyPushes = () => {
+    const pp = s.push!;
+    const parts: string[] = [];
+    let ballHit = false;
+    for (const c of [...pp.chain].reverse()) {
+      const p = s.pieces.find((x) => x.id === c.id)!;
+      if (c.to === 'crowd') {
+        const carried = s.carrier === p.id;
+        const prof = profileOf(p);
+        const results: string[] = [];
+        const r = prof ? sufferInjury(p, prof, 0, results, true) : null;
+        if (!prof) { dropBall(p); p.lastSquare = { x: p.x!, y: p.y! }; p.x = null; p.y = null; p.dugout = 'reserves'; }
+        parts.push(`${label(p)} is pushed into the crowd${r ? `: ${r.text}` : ' (no roster player: roll the injury by hand)'}${carried ? ' The ball is thrown in from where they left.' : ''}${p.side === s.active ? ' Turnover.' : ''}`);
+        continue;
+      }
+      p.x = c.to.x; p.y = c.to.y;
+      if (s.carrier === p.id) s.ball = { x: p.x, y: p.y };
+      else if (s.ball && !s.carrier && s.ball.x === p.x && s.ball.y === p.y) ballHit = true;
+      parts.push(`${label(p)} is pushed to ${sq(c.to)}.`);
+    }
+    if (ballHit) {
+      const dir = 1 + Math.floor(rng() * 8);
+      parts.push(`They land on the ball, which bounces ${SCATTER_ARROWS[dir - 1]}: ${travel([SCATTER_DIRS[dir - 1]])}`);
+    }
+    const t = s.pieces.find((x) => x.id === pp.defender)!;
+    const a = s.pieces.find((x) => x.id === pp.attacker)!;
+    say(parts.join(' '));
+    // the follow-up is decided before the target is knocked down (they may follow even into a square left for the crowd)
+    pp.stage = 'follow'; pp.options = []; pp.crowd = false; pp.chooser = a.side; pp.note = undefined;
+    if (pp.follow === 'no' || a.rooted) {
+      if (pp.follow === 'no') say(`${label(t)} has Fend: ${label(a)} cannot follow up.`);
+      finishPush(false);
+    } else if (pp.follow === 'must') finishPush(true, 'Frenzy: ');
+  };
+  /** Follow-up or not, then the target is knocked down if it was a POW; Frenzy blocks again. */
+  const finishPush = (follow: boolean, why = '') => {
+    const pp = s.push!;
+    const a = s.pieces.find((x) => x.id === pp.attacker)!;
+    const t = s.pieces.find((x) => x.id === pp.defender)!;
+    const vacated = pp.at[t.id];
+    s.push = null;
+    const parts: string[] = [];
+    if (follow && vacated && !occupant(vacated.x, vacated.y)) {
+      a.x = vacated.x; a.y = vacated.y;
+      if (s.carrier === a.id) s.ball = { x: a.x, y: a.y };
+      parts.push(`${why}${label(a)} follows up to ${sq(vacated)}.`);
+    } else if (pp.follow !== 'no' && !a.rooted) parts.push(`${label(a)} stays where they are.`);
+    if (pp.knock && t.dugout === null) parts.push(knockText(t, a));
+    if (has(profileOf(a), 'Frenzy') && t.dugout === null && t.status === 'standing' && near(a, t)) parts.push(`Frenzy: ${label(a)} must block ${label(t)} again.`);
+    if (parts.length) say(parts.join(' '));
   };
 
   /** Moves the loose ball one square per step; it stops at the last square on the pitch if it goes out. */
@@ -1224,6 +1393,7 @@ export function applyBoardAction(input: BoardState, action: BoardAction, ctx: Ac
       activated(a);
       s.lastBlock = { attacker: a.id, defender: t.id };
       s.lastRoll = null;
+      s.push = null;
       const pre: string[] = [];
       const preDice: string[] = [];
       if (plan.foulAppearance) {
@@ -1251,6 +1421,88 @@ export function applyBoardAction(input: BoardState, action: BoardAction, ctx: Ac
       const assists = (ids: string[]) => (ids.length ? ` (${ids.length} assist${ids.length > 1 ? 's' : ''})` : '');
       const counted = [...pre, ...plan.notes.filter((n) => !n.startsWith('Dauntless') && !n.startsWith('Foul Appearance'))];
       say(`${label(a)} ${action.blitz ? 'blitzes' : 'blocks'} ${label(t)}${counted.length ? ` (${counted.join('; ')})` : ''}: ST ${aSt}${assists(plan.offensive)} against ${plan.defenderSt}${assists(plan.defensive)}, ${dice} ${dice > 1 ? 'dice' : 'die'}${dice > 1 ? `, the ${chooser} chooses` : ''}: ${results.join(', ')}.`, { kind: 'block', results: [...preDice, ...results] });
+      return s;
+    }
+    case 'block_result': {
+      const lb = s.lastBlock;
+      if (!lb) throw new BoardError('Roll a block first.');
+      const a = s.pieces.find((x) => x.id === lb.attacker)!;
+      const t = s.pieces.find((x) => x.id === lb.defender)!;
+      const last = s.lastRoll?.kind === 'block' && s.lastRoll.pieceId === a.id && s.lastRoll.targetId === t.id ? s.lastRoll : null;
+      const chooser = last ? last.chooser : a.side;
+      if (side !== chooser) throw new BoardError(`The ${chooser} coach chooses the block result.`);
+      if (!BLOCK_FACES.includes(action.face)) throw new BoardError('Unknown block result.');
+      if (last && !last.results.includes(action.face)) throw new BoardError(`${action.face} was not rolled.`);
+      if (!near(a, t) || a.status !== 'standing' || t.status !== 'standing') throw new BoardError('The two players are no longer standing next to each other: apply the result by hand.');
+      const blitz = !!last?.blitz;
+      const ap = profileOf(a), tp = profileOf(t);
+      const jugg = blitz && has(ap, 'Juggernaut');
+      remember();
+      s.lastRoll = null;
+      s.push = null;
+      let face: BlockFace = action.face;
+      if (face === 'Both Down' && jugg && action.juggernaut) face = 'Push';
+      if (face === 'Player Down') {
+        say(`chose Player Down: ${knockText(a, t)} Turnover.`);
+        return s;
+      }
+      if (face === 'Both Down') {
+        const wrestle = action.wrestle && (has(ap, 'Wrestle') || (has(tp, 'Wrestle') && !jugg));
+        if (wrestle) {
+          for (const p of [a, t]) { p.status = 'prone'; dropBall(p); delete p.rooted; }
+          say(`chose Both Down, and Wrestle puts both players Prone (no Armour rolls).${s.ball && !s.carrier ? ' If the ball fell, bounce it.' : ''}`);
+          return s;
+        }
+        const parts: string[] = [];
+        const aDown = !has(ap, 'Block');
+        if (has(ap, 'Block')) parts.push(`${label(a)} has Block and stays up.`);
+        if (has(tp, 'Block')) parts.push(`${label(t)} has Block and stays up.`);
+        else parts.push(knockText(t, a));
+        if (aDown) parts.push(`${knockText(a, t)} Turnover.`);
+        say(`chose Both Down: ${parts.join(' ')}`);
+        return s;
+      }
+      // Push, Stumble (a Push against a player with Dodge, else a POW) and POW
+      const dodged = face === 'Stumble' && has(tp, 'Dodge');
+      const knock = face === 'Pow' || (face === 'Stumble' && !dodged);
+      const words = face === 'Stumble' ? (dodged ? 'Stumble (Dodge: a Push)' : 'Stumble (no Dodge: a POW)') : face === 'Pow' ? 'POW' : action.face === 'Both Down' ? 'Both Down as a Push (Juggernaut)' : 'Push';
+      const follow: PendingPush['follow'] = has(tp, 'Fend') && !jugg && !has(ap, 'Ball & Chain') ? 'no' : has(ap, 'Frenzy') ? 'must' : 'may';
+      if (has(tp, 'Stand Firm') && !jugg) {
+        say(`chose ${words}: ${label(t)} has Stand Firm and stays put.${knock ? ` ${knockText(t, a)}` : ''}${has(ap, 'Frenzy') && t.status === 'standing' ? ` Frenzy: ${label(a)} must block again.` : ''}`);
+        return s;
+      }
+      const at = { [a.id]: { x: a.x!, y: a.y! }, [t.id]: { x: t.x!, y: t.y! } };
+      s.push = { stage: 'square', attacker: a.id, defender: t.id, knock, follow, blitz, at, chain: [], current: t.id, chooser: a.side, options: [], crowd: false };
+      offerPush(t, a, true);
+      say(`chose ${words}: ${s.push.chooser === a.side ? 'the ' + a.side + ' coach picks' : `${label(t)} has Sidestep: the ${t.side} coach picks`} where ${label(t)} is pushed${s.push.note ? ` (${s.push.note})` : ''}.`);
+      return autoPush();
+    }
+    case 'push_to': {
+      const pp = s.push;
+      if (!pp || pp.stage !== 'square') throw new BoardError('There is no push to apply.');
+      if (side !== pp.chooser) throw new BoardError(`The ${pp.chooser} coach picks where the player is pushed.`);
+      checkPush(pp);
+      if (action.crowd) {
+        if (!pp.crowd) throw new BoardError('This player cannot be pushed into the crowd: pick one of the marked squares.');
+      } else if (!pp.options.some((o) => o.x === action.x && o.y === action.y)) throw new BoardError('Pick one of the marked squares.');
+      remember();
+      pushStep(action.crowd ? 'crowd' : { x: action.x!, y: action.y! });
+      return autoPush();
+    }
+    case 'follow_up': {
+      const pp = s.push;
+      if (!pp || pp.stage !== 'follow') throw new BoardError('There is no follow-up to decide.');
+      const a = s.pieces.find((x) => x.id === pp.attacker)!;
+      if (side !== a.side) throw new BoardError(`The ${a.side} coach decides whether to follow up.`);
+      remember();
+      finishPush(action.follow);
+      return s;
+    }
+    case 'push_cancel': {
+      if (!s.push) throw new BoardError('There is no push to cancel.');
+      remember();
+      s.push = null;
+      say('stopped applying the push: move the players by hand.');
       return s;
     }
     case 'undo': {

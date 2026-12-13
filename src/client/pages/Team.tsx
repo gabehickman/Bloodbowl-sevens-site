@@ -11,6 +11,7 @@ import {
 } from '../../shared/engine.ts';
 import type { Ruleset } from '../../shared/ruleset.ts';
 import { randomPlayerName } from '../../shared/names.ts';
+import { TeamSheet } from '../components/TeamSheet.tsx';
 import { ProOffers, RedraftModal, SevensPanel, VeteranPicker, type Act } from '../components/TeamPanels.tsx';
 import type { Player, Team } from '../../shared/types.ts';
 import { PositionStats, Skill, Skills, StatHeader, StatTable, Statline, cats } from '../components/Bits.tsx';
@@ -94,15 +95,21 @@ export function TeamPage() {
             {data.competitions.map((c) => <Link key={c.id} to={`/competitions/${c.id}`} className="badge blue">{c.name}</Link>)}
           </>
         }
-        actions={editable && (
+        actions={(
           <>
-            <button className="primary" onClick={() => setModal({ kind: 'hire' })}><IconPlus size={16} /> Hire player</button>
-            <button onClick={() => setModal({ kind: 'friendly' })}><IconSwords size={16} /> Friendly</button>
-            <button className="ghost" onClick={() => setModal({ kind: 'identity' })}><IconShield size={16} /> Name & colours</button>
-            {isAdmin && <button className="ghost" onClick={() => setModal({ kind: 'adjust' })}>Adjust</button>}
+            {editable && (
+              <>
+                <button className="primary" onClick={() => setModal({ kind: 'hire' })}><IconPlus size={16} /> Hire player</button>
+                <button onClick={() => setModal({ kind: 'friendly' })}><IconSwords size={16} /> Friendly</button>
+                <button className="ghost" onClick={() => setModal({ kind: 'identity' })}><IconShield size={16} /> Name & colours</button>
+                {isAdmin && <button className="ghost" onClick={() => setModal({ kind: 'adjust' })}>Adjust</button>}
+              </>
+            )}
+            <button className="ghost" onClick={() => window.print()} title="A one-page team sheet to take to the table">Print team sheet</button>
           </>
         )}
       />
+      <TeamSheet team={team} value={value} rules={rules} coach={summary.coachName} ruleset={summary.rulesetName || rules.name} />
 
       <div className="stat-tiles">
         <Tile label="Team value" icon={<IconTrophy size={16} />} value={gp(value.tv)}>{value.ctv !== value.tv && <small className="muted">Current {gp(value.ctv)}</small>}</Tile>

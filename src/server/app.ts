@@ -9,13 +9,13 @@ import {
   RuleError, buildNewTeam, applyTeamAction, teamValue, pendingAdvancements, positionFor, compositionErrors, type TeamAction, type NewTeamRequest,
   pitchProfile,
 } from '../shared/engine.ts';
-import { DEFAULT_TIER_LISTS, cleanTierLists, entryRefusal, setTierLists, tierLists } from '../shared/tiers.ts';
+import { DEFAULT_TIER_LISTS, cleanTierLists, entryRefusal, kickoffTvRefusal, setTierLists, tierLists } from '../shared/tiers.ts';
 import { changeProblems, checkRuleset, competitionEntryProblems } from '../shared/rulesetCheck.ts';
 import { applyMatch, finalScore, sppFor, teamAwards, validateReport, type MatchReport } from '../shared/postgame.ts';
 import { DEFAULT_RULESET, PRESETS, PRESET_IDS, sanitizeRuleset, type PresetId, type Ruleset, type RulesetData } from '../shared/ruleset.ts';
 import {
   DEFAULT_SETTINGS, teamsPerCoachLimit, cleanSettings, standings, type CompetitionFormat, type CompetitionSettings, type ResultRow,
-  squadStandings, cleanSeries, seriesStandings,
+  squadStandings, cleanSeries, seriesStandings, roundOpen,
 } from '../shared/competition.ts';
 import {
   cleanStages, formatOf, isElimination, isFreePlay, legacyStages, stageName, usesGroups, validateStages, type StageConfig,
@@ -196,6 +196,64 @@ export function createApp(db: DB, opts: AppOptions = {}) {
         concededBy: o.concededBy ?? null, walkover: !!o.walkover, bothLose: !!o.bothLose,
       };
     });
+
+  /** The lowest round with games still to play, if any. */
+  const firstUnplayedRound = (compId: number): number | null =>
+    (db.prepare(`SELECT MIN(round) AS r FROM matches WHERE competition_id = ? AND status IN ('scheduled','submitted') AND round IS NOT NULL`).get(compId) as { r: number | null }).r;
+  /** A competition that holds rounds opens its first round when it starts. */
+  const openFirstRound = (compId: number) => {
+    const c = getComp(compId)!;
+    const s = compSettings(c.settings);
+    if (!s.holdRounds || s.openRound >= 1) return;
+    s.openRound = firstUnplayedRound(compId) ?? 1;
+    db.prepare('UPDATE competitions SET settings = ? WHERE id = ?').run(JSON.stringify(s), compId);
+  };
+
+  /** Games each team conceded in a competition (concessions "without penalty" are not counted). */
+  const concessionsIn = (compId: number): Record<number, number> => {
+    const out: Record<number, number> = {};
+    const rows = db.prepare(`SELECT outcome, report FROM matches WHERE competition_id = ? AND status = 'confirmed'`).all(compId) as { outcome: string; report: string | null }[];
+    for (const r of rows) {
+      const o = JSON.parse(r.outcome) as { concededBy?: number | null };
+      const rep = r.report ? JSON.parse(r.report) as MatchReport : null;
+      if (o.concededBy != null && !rep?.concededWithoutPenalty) out[o.concededBy] = (out[o.concededBy] ?? 0) + 1;
+    }
+    return out;
+  };
+  /** Teams suspended for conceding too often: the count since the commissioner last lifted it reached the limit. */
+  const suspendedIn = (compId: number, s: CompetitionSettings): number[] => {
+    if (!s.concessionLimit) return [];
+    return Object.entries(concessionsIn(compId)).filter(([t, n]) => n - (s.concessionsForgiven[Number(t)] ?? 0) >= s.concessionLimit).map(([t]) => Number(t));
+  };
+  /**
+   * Why this competition game can't be played yet, or null: its round is held, a team is suspended for
+   * conceding, or a team is over the Team Value cap checked before each game. The commissioner is never stopped.
+   */
+  const playBlock = (m: MatchRow): string | null => {
+    if (!m.competition_id || m.status !== 'scheduled') return null;
+    const c = getComp(m.competition_id);
+    if (!c) return null;
+    const s = compSettings(c.settings);
+    if (!roundOpen(s, m.round)) return `Round ${m.round} is not open yet: the commissioner opens each round in turn.`;
+    const sides = [getTeamRow(m.home_team_id)!, getTeamRow(m.away_team_id)!];
+    const out = suspendedIn(c.id, s);
+    const susp = sides.find((t) => out.includes(t.id));
+    if (susp) return `${susp.name} is suspended from ${c.name} after conceding ${s.concessionLimit} game${s.concessionLimit > 1 ? 's' : ''}; the commissioner can lift it.`;
+    if (s.tvCheckAtKickoff) {
+      for (const t of sides) {
+        const why = kickoffTvRefusal(s, rulesFor(t), t.roster_id, teamValue(parseTeam(t), rulesFor(t)).tv);
+        if (why) return `${t.name}: ${why}, checked before each game. Release players (or ask the commissioner) to get under it.`;
+      }
+    }
+    return null;
+  };
+  /** Refuses the request (true) when the game can't be played yet and the coach is not the commissioner. */
+  const blocked = (req: Request, res: Response, m: MatchRow): boolean => {
+    if (req.coach!.is_admin === 1) return false;
+    const why = playBlock(m);
+    if (why) res.status(400).json({ error: why });
+    return !!why;
+  };
 
   // ---------- competition stages ----------
   const compState = (c: CompRow): CompState => {
@@ -982,6 +1040,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     res.json({
       id: c.id, name: c.name, format: c.format, status: c.status, settings, rulesetId: c.ruleset_id, rules, teams, matches, standings: table, squads: squadStandings(settings.squads, table), leaders: leaders(c.id, rules),
       stage: st.stage, stages, withdrawn: st.withdrawn, nextStage, champion: championIdOf(c.id), presetOrder: st.presetOrder ?? null,
+      concessions: concessionsIn(c.id), suspended: suspendedIn(c.id, settings),
       validation: c.status === 'signup' ? validateStages(settings.stages, teams.length) : [],
     });
   }));
@@ -1018,6 +1077,8 @@ export function createApp(db: DB, opts: AppOptions = {}) {
       body.stages = [{ ...old.stages[0], legs: body.rounds === 2 ? 2 : 1 }];
     }
     const settings = compSettings({ ...old, ...body });
+    // holding rounds from now on: the rounds already being played stay open
+    if (settings.holdRounds && !old.holdRounds && settings.openRound < 1) settings.openRound = firstUnplayedRound(c.id) ?? 1;
     const entered = new Set(compTeamIds(c.id));
     settings.squads = settings.squads.map((q) => ({ ...q, teamIds: q.teamIds.filter((t) => entered.has(t)) })).filter((q) => q.teamIds.length);
     if (JSON.stringify(settings.stages) !== JSON.stringify(old.stages)) {
@@ -1159,6 +1220,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     const err = startStage(c, 0, st, req.body.shuffle === false, req.body.order);
     if (err) return res.status(400).json({ error: err });
     db.prepare(`UPDATE competitions SET status = 'active' WHERE id = ?`).run(c.id);
+    openFirstRound(c.id);
     advance(c.id);
     res.json({ ok: true });
   }));
@@ -1301,6 +1363,32 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     res.json({ ok: true, champion: championIdOf(c.id) });
   }));
 
+  /** Rounds held by the commissioner: open the next one (or any round given), so its games can be played. */
+  api.post('/competitions/:id/open-round', requireAdmin, wrap((req, res) => {
+    const c = getComp(Number(req.params.id));
+    if (!c) return res.status(404).json({ error: 'Competition not found.' });
+    const s = compSettings(c.settings);
+    if (!s.holdRounds) return res.status(400).json({ error: 'This competition does not hold rounds: every round is open.' });
+    const round = req.body.round == null ? s.openRound + 1 : Math.trunc(Number(req.body.round));
+    if (!Number.isInteger(round) || round < 0 || round > 999) return res.status(400).json({ error: 'Pick a round.' });
+    s.openRound = round;
+    db.prepare('UPDATE competitions SET settings = ? WHERE id = ?').run(JSON.stringify(s), c.id);
+    res.json({ ok: true, openRound: round });
+  }));
+
+  /** Lifts a team's suspension for conceding: the concessions so far no longer count towards the limit. */
+  api.post('/competitions/:id/lift-suspension', requireAdmin, wrap((req, res) => {
+    const c = getComp(Number(req.params.id));
+    if (!c) return res.status(404).json({ error: 'Competition not found.' });
+    const teamId = Number(req.body.teamId);
+    if (!compTeamIds(c.id).includes(teamId)) return res.status(400).json({ error: 'That team is not in this competition.' });
+    const s = compSettings(c.settings);
+    s.concessionsForgiven[teamId] = concessionsIn(c.id)[teamId] ?? 0;
+    db.prepare('UPDATE competitions SET settings = ? WHERE id = ?').run(JSON.stringify(s), c.id);
+    log(teamId, req.coach!.id, 'adjust', `Suspension for conceding in "${c.name}" lifted by the commissioner.`);
+    res.json({ ok: true });
+  }));
+
   api.post('/competitions/:id/finish', requireAdmin, wrap((req, res) => {
     const c = getComp(Number(req.params.id));
     if (!c) return res.status(404).json({ error: 'Competition not found.' });
@@ -1413,6 +1501,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
       canDecline: m.status === 'scheduled' && !!comp && m.stage != null && isFreePlay(compSettings(comp.settings).stages[m.stage]?.type ?? 'round_robin') && canPlay(req, m, 'away')
         ? { isLoss: compSettings(comp.settings).stages[m.stage].declineIsLoss } : null,
       canSubmit: canPlay(req, m, 'home') || canPlay(req, m, 'away'),
+      playBlock: playBlock(m),
       canConfirm: m.status === 'submitted' && (req.coach!.is_admin === 1 || ((canPlay(req, m, 'home') || canPlay(req, m, 'away')) && m.submitted_by !== req.coach!.id)),
       canRevert: (m.status === 'confirmed' || m.status === 'forfeit') && req.coach!.is_admin === 1,
       pitch: pitchRecord(m.id),
@@ -1475,6 +1564,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     const away = getTeamRow(m.away_team_id)!;
     const may = { home: canPlay(req, m, 'home'), away: canPlay(req, m, 'away') };
     if (!may.home && !may.away) return res.status(403).json({ error: 'Only the two coaches (or the commissioner) can use the pre-game tools.' });
+    if (blocked(req, res, m)) return;
     const ctx = { home: parseTeam(home), away: parseTeam(away), rules: matchRules(m) };
     try {
       const next = applyGameNight(parseGameNight(m.gamenight), req.body as GameNightAction, ctx, { may: (s) => may[s], admin: req.coach!.is_admin === 1 });
@@ -1495,6 +1585,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     const homeRow = getTeamRow(m.home_team_id)!;
     const awayRow = getTeamRow(m.away_team_id)!;
     if (!canPlay(req, m, 'home') && !canPlay(req, m, 'away')) return res.status(403).json({ error: 'Only the two coaches (or the commissioner) can enter results.' });
+    if (blocked(req, res, m)) return;
     const report = req.body.report as MatchReport;
     const errors = validateReport(parseTeam(homeRow), parseTeam(awayRow), report, matchRules(m));
     if (errors.length) return res.status(400).json({ error: 'The match report has problems.', details: errors });
@@ -1977,6 +2068,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
   api.post('/boards/:matchId/action', wrap((req, res) => {
     const m = getMatch(Number(req.params.matchId));
     if (!m) return res.status(404).json({ error: 'Match not found.' });
+    if (blocked(req, res, m)) return;
     actOnBoard(req, res, () => matchBoard(req, getMatch(m.id)!));
   }));
 

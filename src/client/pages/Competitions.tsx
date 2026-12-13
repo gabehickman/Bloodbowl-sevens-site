@@ -185,6 +185,15 @@ export function CompetitionForm({ onClose, existing, teamsJoined = 0 }: {
           <div className="field"><label>Min TV in k (0 = none)</label><input className="num" type="number" min={0} step={10} value={s.minTeamValue / 1000} onChange={(e) => setS({ ...s, minTeamValue: Math.max(0, Math.round(+e.target.value || 0)) * 1000 })} /></div>
         </div>
         <label className="check"><input type="checkbox" checked={s.requireConfirmation} onChange={(e) => setS({ ...s, requireConfirmation: e.target.checked })} /> <span>Opponent must confirm submitted results</span></label>
+        <label className="check"><input type="checkbox" checked={s.tvCheckAtKickoff} onChange={(e) => setS({ ...s, tvCheckAtKickoff: e.target.checked })} /> <span>Check the Team Value cap before every game, not only on entry (a team over it can't play until it gets back under)</span></label>
+        <label className="check"><input type="checkbox" checked={s.holdRounds} onChange={(e) => setS({ ...s, holdRounds: e.target.checked })} /> <span>Hold each round until the commissioner opens it (no playing ahead)</span></label>
+        <div className="form-grid">
+          <div className="field">
+            <label htmlFor="concession-limit">Suspend a team after this many concessions (0 = never)</label>
+            <input id="concession-limit" className="num" type="number" min={0} max={20} value={s.concessionLimit}
+              onChange={(e) => setS({ ...s, concessionLimit: Math.max(0, Math.min(20, Math.floor(+e.target.value || 0))) })} />
+          </div>
+        </div>
         <details style={{ marginTop: '0.4rem' }}>
           <summary><IconFlag size={14} /> Restrict team types ({s.allowedRosters.length ? `${s.allowedRosters.length} allowed` : `all ${rosterChoices.length} the ruleset allows`})</summary>
           <div className="row" style={{ marginTop: '0.6rem', flexWrap: 'wrap' }}>

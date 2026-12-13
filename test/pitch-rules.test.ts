@@ -133,14 +133,16 @@ describe('blocks and set-up', () => {
   it('warns about the Line of Scrimmage, wide zones and too many players', () => {
     const pitch = { length: 20, width: 11, wide: 2 };
     const mk = (id: string, x: number, y: number): Piece => ({ id, side: 'home', playerId: null, x, y, status: 'standing', dugout: null });
-    const ok = [mk('1', 9, 4), mk('2', 9, 5), mk('3', 9, 6), mk('4', 6, 0), mk('5', 6, 10)];
+    // Sevens: the home Line of Scrimmage is 6 squares in from the End Zone (column 6); columns 7 to 12 are No Man's Land
+    const ok = [mk('1', 6, 4), mk('2', 6, 5), mk('3', 6, 6), mk('4', 3, 0), mk('5', 3, 10)];
     expect(setupProblems(ok, 'home', pitch, 7)).toEqual([]);
-    const bad = [mk('1', 9, 4), mk('2', 5, 0), mk('3', 5, 1), mk('4', 12, 5)];
+    const bad = [mk('1', 6, 4), mk('2', 2, 0), mk('3', 2, 1), mk('4', 15, 5), mk('5', 9, 5)];
     const out = setupProblems(bad, 'home', pitch, 7).join(' ');
-    expect(out).toMatch(/opponent's half/);
+    expect(out).toMatch(/1 in the opponent's half/);
+    expect(out).toMatch(/1 in No Man's Land/);
     expect(out).toMatch(/only 1 on the Line of Scrimmage/);
     expect(out).toMatch(/2 in the top wide zone \(at most 1\)/);
-    expect(setupProblems(Array.from({ length: 8 }, (_, i) => mk(String(i), 9, i + 2)), 'home', pitch, 7).join(' ')).toMatch(/8 players on the pitch/);
+    expect(setupProblems(Array.from({ length: 8 }, (_, i) => mk(String(i), 6, i + 2)), 'home', pitch, 7).join(' ')).toMatch(/8 players on the pitch/);
     expect(turnsPerHalf(7)).toBe(6);
     expect(turnsPerHalf(11)).toBe(8);
   });
@@ -565,7 +567,7 @@ describe('the pitch engine: fouls, blocks, armour, Regeneration and Decay', () =
 describe('Mighty Blow and Claws after a Both Down', () => {
   it('are used against the blocker, who was knocked down as if the target had blocked (BB2025)', () => {
     let b = board();
-    put(b, 'h1', 5, 0); put(b, 'a1', 6, 0);
+    put(b, 'h1', 9, 0); put(b, 'a1', 10, 0);
     const pr = { ...profiles, [profileKey(pc(b, 'a1'))]: prof({ skills: ['Mighty Blow', 'Claws'] }), [profileKey(pc(b, 'h1'))]: prof({ av: 10 }) };
     b = applyBoardAction(b, { type: 'block', pieceId: 'h1', targetId: 'a1' }, ctx('home', dice(face(2)).rng, { profiles: pr }));
     b = applyBoardAction(b, { type: 'armour', pieceId: 'h1' }, ctx('home', dice(face(4), face(4), face(1), face(1)).rng, { profiles: pr }));

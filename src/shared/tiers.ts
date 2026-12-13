@@ -92,6 +92,12 @@ export function capFor(limits: EntryLimits, tier: number | null): number {
   return (tier != null && limits.tierMaxTeamValue[tier]) || limits.maxTeamValue;
 }
 
+/** Before a game (when the competition checks it): the team's Team Value against its cap, nothing else. */
+export function kickoffTvRefusal(limits: EntryLimits, rules: Pick<RulesetData, 'playersOnPitch'>, rosterId: string, tv: number, lists: TierLists = current): string | null {
+  const cap = capFor(limits, tierOf(tierFormat(rules), rosterId, lists));
+  return cap && tv > cap ? `Team Value ${k(tv)} is over this competition's cap of ${k(cap)}` : null;
+}
+
 /** Whether a tier may enter (tier 0 in the allowed list stands for "no tier"). */
 export const tierAllowed = (limits: Pick<EntryLimits, 'allowedTiers'>, tier: number | null) =>
   !limits.allowedTiers.length || limits.allowedTiers.includes(tier ?? 0);

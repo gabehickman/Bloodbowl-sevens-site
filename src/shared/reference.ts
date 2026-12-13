@@ -29,7 +29,7 @@ export const SEVENS_RULES: RuleSection[] = [
     id: 'game',
     title: 'Playing a Sevens game',
     items: [
-      { title: 'Pitch', text: 'Centre field 7 squares wide with a 2-square Wide Zone on each side (11 wide), two Lines of Scrimmage with No Man\'s Land between them. The board on this site is 20 squares long.', confidence: 'medium', source: 'Spike! Journal 22 (the length is not in the transcription)' },
+      { title: 'Pitch', text: '20 squares long and 11 wide. Lengthwise: a 1-square End Zone, three 6-square zones and the other End Zone. Each team\'s Line of Scrimmage is 6 squares in from its End Zone, and No Man\'s Land is the 6 squares between the two lines. Centre field 7 squares wide with a 2-square Wide Zone on each side.', confidence: 'high', source: 'Spike! Journal 22; NAF Blood Bowl Sevens rules (2016, 2019)' },
       { title: 'Turns', text: '6 turns per half; up to 7 players on the pitch.', confidence: 'high', source: 'Spike! Journal 22' },
       { title: 'Set-up', text: 'At least 3 players in the centre field next to your Line of Scrimmage, at most 1 in each Wide Zone, none in No Man\'s Land.', confidence: 'high', source: 'Spike! Journal 22' },
       { title: 'Fan Factor', text: 'Before the game each team rolls a D3 and adds its Dedicated Fans. Both added together are the Fan Attendance, used for winnings.', confidence: 'high', source: 'BB2025 rulebook' },

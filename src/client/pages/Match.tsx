@@ -22,6 +22,8 @@ interface MatchDetail extends MatchSummary {
   outcome: { score: [number, number]; cas: [number, number]; winner: number | null; summary: { home: string[]; away: string[] } } | null;
   homeTeam: Team; awayTeam: Team; homeValue: TeamValue; awayValue: TeamValue; rules: Ruleset;
   requireConfirmation: boolean; canSubmit: boolean; canConfirm: boolean; canRevert: boolean;
+  /** Why the game can't be played yet (held round, suspension, Team Value over the cap), if so. */
+  playBlock: string | null;
   competitionFormat: string | null;
   /** For a game in an elimination stage: the tie it belongs to and what a level score needs. */
   knockout: { games: number; type: 'best_of' | 'aggregate'; game: number; final: boolean; winnerOnDraw: boolean; aggregateBefore: [number, number] | null } | null;
@@ -118,6 +120,7 @@ export function MatchPage() {
       )}
 
       {data.status === 'void' && <div className="alert">This fixture was voided.</div>}
+      {data.playBlock && <div className="alert warn" role="status">{data.playBlock}{me?.is_admin ? ' As commissioner you can still enter it.' : ''}</div>}
       {data.knockout && <div className="alert">{data.playoff ? <b>Play-off game. </b> : null}{tieText(data.knockout)}{data.playoff && data.playoff.winnings > 1 ? ` Winnings are multiplied by ${data.playoff.winnings}.` : ''}</div>}
       {data.status === 'forfeit' && (
         <div className="alert warn">
