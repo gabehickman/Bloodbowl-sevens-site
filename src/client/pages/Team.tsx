@@ -109,7 +109,6 @@ export function TeamPage() {
           </>
         )}
       />
-      <TeamSheet team={team} value={value} rules={rules} coach={summary.coachName} ruleset={summary.rulesetName || rules.name} />
 
       <div className="stat-tiles">
         <Tile label="Team value" icon={<IconTrophy size={16} />} value={gp(value.tv)}>{value.ctv !== value.tv && <small className="muted">Current {gp(value.ctv)}</small>}</Tile>
@@ -288,6 +287,7 @@ export function TeamPage() {
       {modal?.kind === 'adjust' && <AdjustModal team={team} rules={rules} onClose={() => setModal(null)} act={act} />}
       {modal?.kind === 'identity' && <IdentityModal team={team} teamId={Number(id)} image={summary.image} onImage={reload} onClose={() => setModal(null)} act={act} />}
       {modal?.kind === 'redraft' && <RedraftModal team={team} rules={rules} onClose={() => setModal(null)} act={act} />}
+      <TeamSheet team={team} value={value} rules={rules} coach={summary.coachName} ruleset={summary.rulesetName || rules.name} />
     </div>
   );
 }

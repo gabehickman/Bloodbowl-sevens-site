@@ -444,6 +444,12 @@ async function inView(page, locator, what) {
     if (pushRes) {
       const chooserPage = pushRes.chooser === 'home' ? h : a;
       await chooserPage.waitForSelector('.block-result button');
+      // the page polls, so wait until it shows this roll's faces rather than an earlier block's
+      const want = [...new Set(pushRes.results.map((f) => (f === 'Pow' ? 'POW' : f)))].sort().join('|');
+      await until(async () => {
+        const shown = await chooserPage.locator('.block-result button').allInnerTexts();
+        return [...new Set(shown.filter((t) => !t.includes(':') && !t.includes('(')))].sort().join('|') === want;
+      }, 'the block result buttons show the faces rolled');
       await review(chooserPage, 'laptop: block result buttons');
       await snap(chooserPage, 'block-result');
       await chooserPage.locator('.block-result button', { hasText: /^(Push|POW|Stumble)$/ }).first().click();

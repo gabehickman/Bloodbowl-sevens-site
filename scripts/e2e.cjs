@@ -1038,7 +1038,7 @@ let browser;
     }
     if (await a.locator('.stat-tiles button:not([disabled])').count()) errors.push('Staff still buyable after 20 purchases');
     // player #1: chosen primary skill, then a characteristic roll
-    const row1 = a.locator('table tbody tr').first();
+    const row1 = a.locator('table.roster tbody tr').first();
     await row1.locator('button.level-up').click();
     // a random skill rolled earlier may still be waiting to be picked
     await a.waitForSelector('.modal');
@@ -1070,7 +1070,7 @@ let browser;
     await a.locator('.modal button.primary', { hasText: /^\s*Roll (?!D8)/ }).first().click(); // the first Primary category
     await keepRolledSkill(a, 'random-skill-pick');
     // release the last player, show them, bring them back
-    const lastRow = a.locator('table tbody tr').last();
+    const lastRow = a.locator('table.roster tbody tr').last();
     const name = (await lastRow.locator('button.pname').innerText()).trim();
     await lastRow.locator('button:text-is("Edit")').click();
     await a.click('.modal button:has-text("Release player")');
@@ -1085,7 +1085,7 @@ let browser;
     for (const btn of await a.locator('.modal button:has-text("Clear Miss Next Game"), .modal button:has-text("Remove injury")').all()) await btn.click();
     await a.click('.modal button[aria-label="Close"]');
     await a.locator('label.check:has-text("Show dead & released") input').uncheck();
-    if (!(await a.locator('table tbody tr', { hasText: name }).count())) errors.push(`${name} not back on the roster`);
+    if (!(await a.locator('table.roster tbody tr', { hasText: name }).count())) errors.push(`${name} not back on the roster`);
     // image: remove it again
     await a.click('button:has-text("Name & colours")');
     await a.click('.modal button:has-text("Remove image")');
