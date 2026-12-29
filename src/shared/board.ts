@@ -210,27 +210,59 @@ export function pitchFor(playersOnPitch: number) {
 }
 
 /** Default formation: pieces spread over the back of their own half, the line of scrimmage left clear. */
+/**
+ * A legal kick-off set-up: three players on the Line of Scrimmage in the centre field, the rest behind them, with no
+ * more in each Wide Zone than the rules allow (one in Sevens, two otherwise). The spots come in this order: the
+ * Line of Scrimmage first, then the centre behind it, then the wide zones.
+ */
 export function formation(side: Side, count: number, length: number, width: number): { x: number; y: number }[] {
   const los = scrimmage(length)[side];
-  const cols = side === 'home' ? [los - 1, los - 3, los - 5, los - 7] : [los + 1, los + 3, los + 5, los + 7];
-  const spots: { x: number; y: number }[] = [];
+  const back = (n: number) => (side === 'home' ? los - n : los + n);
   const mid = Math.floor(width / 2);
-  const rows: number[] = [mid];
-  for (let d = 2; rows.length < width; d += 2) {
-    if (mid - d >= 0) rows.push(mid - d);
-    if (mid + d < width) rows.push(mid + d);
-    if (mid - d < 0 && mid + d >= width) break;
-  }
-  for (const x of cols) for (const y of rows) if (spots.length < count && x >= 0 && x < length) spots.push({ x, y });
-  return spots;
+  const wide = Math.max(0, Math.floor((width - 7) / 2));
+  const sevens = width <= 11;
+  const line = [[0, mid], [0, mid - 1], [0, mid + 1]];
+  const centre = sevens ? [[3, mid - 2], [3, mid + 2]] : [[2, mid - 2], [2, mid + 2], [4, mid], [6, mid]];
+  const flanks = [[2, wide - 1], [2, width - wide]];
+  if (!sevens) flanks.push([4, wide - 3], [4, width - wide + 2]);
+  // more players than a full team (extra circles): keep filling the centre further back
+  const extra = [[5, mid - 2], [5, mid + 2], [7, mid - 1], [7, mid + 1], [8, mid]];
+  return [...line, ...centre, ...flanks, ...extra]
+    .map(([d, y]) => ({ x: back(d), y }))
+    .filter((p) => p.x > 0 && p.x < length - 1 && p.y >= 0 && p.y < width)
+    .slice(0, count);
 }
 
-export function newBoard(playersOnPitch: number, rerolls: Record<Side, number>, apothecaries: Record<Side, number> = { home: 0, away: 0 }): BoardState {
+/** A player as the automatic line-up sees them. */
+export interface LineupCandidate { id: string; number: number; value: number; st: number; ma: number }
+
+/**
+ * The automatic line-up: the most valuable players start (ties to the lower shirt number), the rest wait in Reserves.
+ * Among the starters the strongest (then the slowest) take the front spots of the formation, the fast ones the back.
+ * Returns the player ids in circle order: starters first, in formation order, then the reserves.
+ */
+export function lineupOrder(players: LineupCandidate[], onPitch: number): string[] {
+  const byValue = [...players].sort((a, b) => b.value - a.value || a.number - b.number);
+  const starters = byValue.slice(0, onPitch).sort((a, b) => b.st - a.st || a.ma - b.ma || a.number - b.number);
+  const reserves = byValue.slice(onPitch).sort((a, b) => a.number - b.number);
+  return [...starters, ...reserves].map((p) => p.id);
+}
+
+/**
+ * A new pitch with each team in its kick-off formation. With `lineups` (player ids in circle order, see lineupOrder)
+ * the circles are filled from the rosters straight away, and players beyond those on the pitch get circles in Reserves.
+ */
+export function newBoard(playersOnPitch: number, rerolls: Record<Side, number>, apothecaries: Record<Side, number> = { home: 0, away: 0 },
+  lineups?: Record<Side, string[]>): BoardState {
   const { length, width, wide } = pitchFor(playersOnPitch);
   const pieces: Piece[] = [];
   for (const side of ['home', 'away'] as const) {
-    formation(side, playersOnPitch, length, width).forEach((p, i) =>
-      pieces.push({ id: `${side[0]}${i + 1}`, side, playerId: null, x: p.x, y: p.y, status: 'standing', dugout: null }));
+    const ids = lineups?.[side] ?? [];
+    const spots = formation(side, playersOnPitch, length, width);
+    spots.forEach((p, i) =>
+      pieces.push({ id: `${side[0]}${i + 1}`, side, playerId: ids[i] ?? null, x: p.x, y: p.y, status: 'standing', dugout: null }));
+    ids.slice(spots.length).forEach((playerId, i) =>
+      pieces.push({ id: `${side[0]}${spots.length + i + 1}`, side, playerId, x: null, y: null, status: 'standing', dugout: 'reserves' }));
   }
   return {
     length, width, wide, pieces, ball: null, carrier: null, half: 1, turns: { home: 0, away: 0 }, active: 'home',

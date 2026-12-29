@@ -1296,3 +1296,42 @@ button.link.pname { padding-block: 0.2rem; }
 .push-opt.mine { animation: push-pulse 1.2s ease-in-out infinite; }
 @keyframes push-pulse { 50% { background: rgba(255, 214, 92, 0.42); } }
 @media (prefers-reduced-motion: reduce) { .push-opt.mine { animation: none; } }
+
+/* Level-ups on the pitch: a number under the circle, and a ring that gets grander with each level-up:
+   1 bronze, 2 silver, 3 gold, 4 gold with a beaded band, 5 or more gold with a spiked crown.
+   The rings are drawn on the square's button, inside its edges, so they never spill into the next square. */
+.piece[data-lvl] { --o: calc(var(--d, 32px) * 0.055); }
+.piece[data-lvl]::before, .piece[data-lvl]::after {
+  content: ''; position: absolute; left: 50%; top: 50%; border-radius: 50%; pointer-events: none; box-sizing: border-box;
+  width: calc(var(--d, 32px) + 2 * var(--r)); height: calc(var(--d, 32px) + 2 * var(--r)); transform: translate(-50%, -50%);
+  transition: transform 0.15s ease;
+}
+.piece[data-lvl]::before { --r: var(--o); border: 2px solid var(--lvl-metal); box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.8), inset 0 0 0 1px rgba(0, 0, 0, 0.6); }
+.piece[data-lvl].prone::before, .piece[data-lvl].stunned::before,
+.piece[data-lvl].prone::after, .piece[data-lvl].stunned::after { transform: translate(-50%, -50%) scaleY(0.62); }
+.piece[data-lvl="1"] { --lvl-metal: #c07a3c; --lvl-light: #e6a66a; }
+.piece[data-lvl="2"] { --lvl-metal: #c3c8cf; --lvl-light: #eef1f4; }
+.piece[data-lvl="3"], .piece[data-lvl="4"], .piece[data-lvl="5"] { --lvl-metal: #d6a83a; --lvl-light: #f1cd6b; }
+.piece[data-lvl="2"]::after { --r: calc(var(--o) * 2); border: 1px solid var(--lvl-light); box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5); }
+.piece[data-lvl="3"]::before, .piece[data-lvl="4"]::before, .piece[data-lvl="5"]::before { border: 3px double var(--lvl-light); }
+.piece[data-lvl="4"]::after { --r: calc(var(--o) * 2.1); border: 2px dotted var(--lvl-light); }
+.piece[data-lvl="5"]::after {
+  --r: calc(var(--o) * 2.2);
+  background: repeating-conic-gradient(var(--lvl-light) 0 9deg, transparent 9deg 30deg);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 4px), #000 calc(100% - 4px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 4px), #000 calc(100% - 4px));
+  filter: drop-shadow(0 0 3px rgba(241, 205, 107, 0.9));
+}
+.piece .lvl {
+  position: absolute; left: 50%; bottom: 0; transform: translateX(-50%); z-index: 1;
+  min-width: 1.35em; padding: 0.12em 0.32em; border-radius: 999px; text-align: center;
+  font: 700 max(0.72rem, 0.44em)/1 var(--label); color: #14110e;
+  background: linear-gradient(180deg, var(--lvl-light, #f1cd6b), var(--lvl-metal, #d6a83a));
+  border: 1px solid #14110e; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
+}
+.mini-piece[data-lvl] { outline: 2px solid var(--lvl-metal); outline-offset: 1px; }
+.mini-piece[data-lvl="1"] { --lvl-metal: #c07a3c; }
+.mini-piece[data-lvl="2"] { --lvl-metal: #c3c8cf; }
+.mini-piece[data-lvl="3"], .mini-piece[data-lvl="4"], .mini-piece[data-lvl="5"] { --lvl-metal: #d6a83a; }
+.mini-piece[data-lvl="4"], .mini-piece[data-lvl="5"] { outline-style: double; outline-width: 3px; }
+.lineup-swap > summary { cursor: pointer; font-weight: 600; margin: 0.2rem 0 0.4rem; }

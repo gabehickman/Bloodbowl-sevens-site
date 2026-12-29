@@ -152,7 +152,7 @@ const lastDice = async (who, id) => [...(await board(who, id)).state.log].revers
 /** Runs one part of the suite; a failure is reported and the rest still runs. */
 const ONLY = process.env.ONLY ? new RegExp(process.env.ONLY, 'i') : null; // run some steps only, while fixing them
 async function step(name, fn) {
-  if (ONLY && !ONLY.test(name) && !/line-up: fill/.test(name)) return;
+  if (ONLY && !ONLY.test(name) && !/line-up: filled/.test(name)) return;
   try { await fn(); } catch (e) {
     const at = (e.stack ?? '').split('\n').find((l) => l.includes('pitch-ux.cjs:'))?.match(/pitch-ux\.cjs:(\d+)/)?.[1];
     fail(`step "${name}" failed${at ? ` (line ${at})` : ''}: ${e.message.split('\n')[0]}`);
@@ -162,7 +162,7 @@ async function step(name, fn) {
 async function inView(page, locator, what) {
   const b = await locator.boundingBox();
   const vp = page.viewportSize();
-  check(b && b.x >= -1 && b.y >= -1 && b.x + b.width <= vp.width + 1 && b.y + b.height <= vp.height + 1, `${what} is not fully on the screen`);
+  check(b && b.x >= -1 && b.y >= -1 && b.x + b.width <= vp.width + 1 && b.y + b.height <= vp.height + 1, `${what} is not fully on the screen${b ? ` (box ${Math.round(b.x)},${Math.round(b.y)} ${Math.round(b.width)}x${Math.round(b.height)}, screen ${vp.width}x${vp.height})` : ""}`);
 }
 
 // ------------------------------------------------------------------ the run
@@ -215,9 +215,9 @@ async function inView(page, locator, what) {
     await h.mouse.wheel(0, -2000);
   });
 
-  await step('line-up: fill in roster order, both coaches see it', async () => {
-    await h.click('button:has-text("Fill in roster order")');
-    await a.click('button:has-text("Fill in roster order")');
+  await step('line-up: filled in automatically, both coaches see it', async () => {
+    check(!(await h.locator('button:has-text("Fill the empty circles")').count()), 'a lined-up pitch still offers to fill empty circles');
+    check(!(await h.locator('.lineup-swap[open]').count()), 'the swap-players list starts closed');
     await until(async () => (await board('hana', M)).state.pieces.filter((p) => p.dugout === null).every((p) => p.playerId), 'every circle has a player');
     await h.waitForFunction(() => !document.querySelector('.piece.empty'), null, { timeout: 6000 });
     await a.waitForFunction(() => !document.querySelector('.piece.empty'), null, { timeout: 6000 });

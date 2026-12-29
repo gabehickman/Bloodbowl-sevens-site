@@ -230,13 +230,14 @@ describe('more of the virtual pitch', () => {
 
   it('resets a formation, putting everyone back on their feet and dropping the ball', async () => {
     let s = await bob.ok('GET', `/boards/${match}`);
-    const mine = s.state.pieces.filter((p: any) => p.side === 'home');
-    await ok(bob, { type: 'move', pieceId: mine[0].id, x: 15, y: 1 });
+    const mine = s.state.pieces.filter((p: any) => p.side === 'home' && p.dugout === null);
+    await ok(bob, { type: 'move', pieceId: mine[0].id, x: 17, y: 5 });
     await ok(bob, { type: 'status', pieceId: mine[1].id, status: 'prone' });
     await ok(bob, { type: 'ball', x: 0, y: 0 });
     await ok(bob, { type: 'carry', pieceId: mine[2].id });
     s = await ok(bob, { type: 'reset_positions' });
-    const after = s.state.pieces.filter((p: any) => p.side === 'home');
+    const after = s.state.pieces.filter((p: any) => p.side === 'home' && p.dugout === null);
+    expect(after).toHaveLength(mine.length);
     for (const p of after) {
       expect(p.status).toBe('standing');
       expect(p.x).toBeLessThan(10);

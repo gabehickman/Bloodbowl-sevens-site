@@ -156,7 +156,12 @@ describe('rules-aware rolls on the pitch', () => {
     b = applyBoardAction(b, { type: 'kickoff' }, ctx('home', dice(face(4), face(4), face(3), face(4)).rng));
     expect(b.kickoff?.name).toBe('Changing Weather');
     expect(b.weather?.name).toBe('Perfect Conditions');
-    expect(b.log.some((l) => /set-up check/.test(l.text))).toBe(true); // the default formation leaves the Line of Scrimmage empty
+    expect(b.log.some((l) => /set-up check/.test(l.text))).toBe(false); // the default formation is a legal set-up
+    // a player stepping off the Line of Scrimmage leaves too few on it
+    const front = b.pieces.find((p) => p.side === 'home' && p.x === 6)!;
+    b = applyBoardAction(b, { type: 'move', pieceId: front.id, x: 2, y: 5 }, ctx('home', () => 0.5));
+    b = applyBoardAction(b, { type: 'kickoff' }, ctx('home', dice(face(1), face(2)).rng));
+    expect(b.log.some((l) => /set-up check, home team: only 2 on the Line of Scrimmage/.test(l.text))).toBe(true);
   });
 
   it('rolls a Dodge with the right target and refuses unassigned or off-pitch players', () => {
@@ -503,7 +508,7 @@ describe('the pitch engine: fouls, blocks, armour, Regeneration and Decay', () =
 
   it('rolls Dauntless and Foul Appearance with a block, and remembers the blocker for the Armour roll', () => {
     let b = board();
-    put(b, 'h1', 5, 5); put(b, 'a1', 6, 5);
+    put(b, 'h1', 9, 0); put(b, 'a1', 10, 0);
     const pr = withProfiles(b, { 'h1': prof({ st: 3, skills: ['Dauntless', 'Mighty Blow', 'Claws'] }), 'a1': prof({ st: 5, av: 10, skills: ['Foul Appearance'] }) });
     // Foul Appearance 1: wasted
     let r = applyBoardAction(b, { type: 'block', pieceId: 'h1', targetId: 'a1' }, ctx('home', dice(face(1)).rng, { profiles: pr }));
@@ -525,7 +530,7 @@ describe('the pitch engine: fouls, blocks, armour, Regeneration and Decay', () =
 
   it('fouls with assists, and the referee spots doubles (Sneaky Git only escapes an armour double that holds)', () => {
     let b = board();
-    put(b, 'h1', 5, 5); put(b, 'a1', 6, 5); put(b, 'h2', 7, 5);
+    put(b, 'h1', 9, 0); put(b, 'a1', 10, 0); put(b, 'h2', 11, 0);
     pc(b, 'a1').status = 'prone';
     expect(() => applyBoardAction(b, { type: 'foul', pieceId: 'h1', targetId: 'h2' }, ctx('home', () => 0.5))).toThrow(/other team/);
     const pr = withProfiles(b, { 'h1': prof({ skills: ['Dirty Player'] }), 'a1': prof({ av: 9 }) });

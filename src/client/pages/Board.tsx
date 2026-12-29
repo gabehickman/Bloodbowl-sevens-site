@@ -102,6 +102,7 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
   const [error, setError] = useState('');
   const [flash, setFlash] = useState('');
   const [sel, setSel] = useState<Sel>(null);
+  const [swapOpen, setSwapOpen] = useState(false);
   const [hover, setHover] = useState<string | null>(null);
   const [actingAs, setActingAs] = useState<Side | null>(null);
   const [showZones, setShowZones] = useState(() => localStorage.getItem('pitch-zones') === '1');
@@ -318,7 +319,7 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
         rolls={<PlayerRolls key={selected.id} piece={selected} state={state} profiles={profiles} canAct={canAct} me={me} mine={canAct && data.sides.includes(selected.side)}
           act={act} labelOf={(p) => { const pl = playerOf(p); return pl ? `#${pl.number} ${pl.name}` : 'Unassigned'; }}
           measure={() => { setRuler({ from: { x: selected.x!, y: selected.y! } }); }} />} />
-    ) : canAct ? <LineUp side={me!} team={teams[me!]} state={state} act={act} select={(pid) => setSel({ kind: 'piece', id: pid })} /> : null,
+    ) : canAct ? <LineUp side={me!} team={teams[me!]} state={state} act={act} select={(pid) => setSel({ kind: 'piece', id: pid })} swapOpen={swapOpen} setSwapOpen={setSwapOpen} /> : null,
     spp: <SppPanel state={state} teams={teams} sides={data.readOnly ? [] : data.sides} act={act} spp={data.rules.sppAwards} practice={!!data.practice} />,
     log: <BoardLog state={state} canAct={canAct} act={act} teams={teams} />,
   };
@@ -748,15 +749,17 @@ function Pitch({ size, state, colors, sel, me, hover, setHover, playerOf, teams,
           const pl = playerOf(p);
           const c = colors[p.side];
           const isSel = sel?.kind === 'piece' && sel.id === p.id;
+          const ups = pl?.advancements.length ?? 0;
           return (
-            <button key={p.id} className={`piece ${p.status}${isSel ? ' selected' : ''}${p.side === me ? ' mine' : ''}${pl ? '' : ' empty'}${p.moved ? ' moved' : ''}${measure?.threats.has(p.id) ? ' threat' : ''}`}
+            <button key={p.id} data-lvl={levelTier(ups) || undefined} className={`piece ${p.status}${isSel ? ' selected' : ''}${p.side === me ? ' mine' : ''}${pl ? '' : ' empty'}${p.moved ? ' moved' : ''}${measure?.threats.has(p.id) ? ' threat' : ''}`}
               style={{ ...pos(p.x!, p.y!), width: sq, height: sq, '--d': `${Math.round(sq * 0.8)}px`, '--fill': c.fill, '--ring': c.ring, fontSize: Math.max(13, sq * 0.38) } as CSSProperties}
-              aria-label={`${p.side} ${pl ? `#${pl.number} ${pl.name}` : 'unassigned circle'}${p.status !== 'standing' ? ` (${p.status})` : ''}${p.moved ? ' (moved)' : ''}`}
+              aria-label={`${p.side} ${pl ? `#${pl.number} ${pl.name}` : 'unassigned circle'}${ups ? `, ${ups} level-up${ups > 1 ? 's' : ''}` : ''}${p.status !== 'standing' ? ` (${p.status})` : ''}${p.moved ? ' (moved)' : ''}`}
               onClick={() => { if (hold.current?.fired) { hold.current = null; return; } onSquare(p.x!, p.y!); }}
               onPointerDown={(e) => startHold(p, e)} onPointerMove={moveHold} onPointerUp={endHold} onPointerCancel={endHold}
               onContextMenu={(e) => { e.preventDefault(); if (hold.current) return; setHover(null); onMenu(p, e.clientX, e.clientY); }}
               onMouseEnter={() => { setHover(p.id); setHoverSq({ x: p.x!, y: p.y! }); }} onMouseLeave={() => setHover(null)} onFocus={() => setHover(p.id)} onBlur={() => setHover(null)}>
               <span className="disc">{pl ? pl.number : '?'}</span>
+              {ups > 0 && <span className="lvl" title={`${ups} level-up${ups > 1 ? 's' : ''}`} aria-hidden="true">{ups}</span>}
               {p.status !== 'standing' && <span className="st">{p.status === 'prone' ? 'P' : 'S'}</span>}
               {(p.distracted || p.rooted) && <span className="cond" title={[p.distracted ? 'Distracted: no tackle zone' : '', p.rooted ? 'Rooted' : ''].filter(Boolean).join(', ')}>{p.distracted ? 'D' : ''}{p.rooted ? 'R' : ''}</span>}
               {state.carrier === p.id && <span className="carry" onClick={(e) => { e.stopPropagation(); onBall(); }}><SpikedBall size={Math.round(sq * 0.42)} /></span>}
@@ -778,8 +781,20 @@ function HoverCard({ piece, player, team, at, sq, pitchW, pitchH }: {
   const W = 240;
   const left = Math.max(0, Math.min(pitchW - W, at.left + sq + 6 > pitchW - W ? at.left - W - 6 : at.left + sq + 6));
   const top = Math.max(0, Math.min(pitchH - 150, at.top - 10));
+  // keep the whole card inside the window: a circle at the bottom (or top) of the screen pushes it up (or down)
+  const ref = useRef<HTMLDivElement>(null);
+  const [nudge, setNudge] = useState(0);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    const base = r.top - nudge;
+    const below = base + r.height - window.innerHeight;
+    const next = below > 0 ? -below - 4 : base < 0 ? -base + 4 : 0;
+    if (next !== nudge) setNudge(next);
+  });
   return (
-    <div className="hover-card" style={{ left, top, width: W }}>
+    <div ref={ref} className="hover-card" style={{ left, top: top + nudge, width: W }}>
       <PlayerInfo player={player} team={team} piece={piece} compact />
     </div>
   );
@@ -882,28 +897,39 @@ function PiecePanel({ piece, team, state, mine, canAct, act, onClose, color, spp
   );
 }
 
-function LineUp({ side, team, state, act, select }: { side: Side; team: Team; state: BoardResp['state']; act: (a: BoardAction) => Promise<boolean>; select: (id: string) => void }) {
+/** The ring a circle wears for its player's level-ups: 1, 2, 3, 4, then 5 or more. */
+const levelTier = (ups: number) => Math.min(5, Math.max(0, ups));
+
+function LineUp({ side, team, state, act, select, swapOpen, setSwapOpen }: {
+  side: Side; team: Team; state: BoardResp['state']; act: (a: BoardAction) => Promise<boolean>; select: (id: string) => void;
+  /** Kept by the page, so the list stays open while a circle is selected and let go again. */
+  swapOpen: boolean; setSwapOpen: (open: boolean) => void;
+}) {
   const mine = state.pieces.filter((p) => p.side === side);
   const empty = mine.filter((p) => !p.playerId).length;
   const roster = getRoster(team.rosterId);
   const options = activePlayers(team).sort((a, b) => a.number - b.number);
   return (
     <section className="panel">
-      <h2><IconUsers size={18} /> Your line-up</h2>
-      {empty > 0 && <p style={{ marginTop: 0 }}><b>{empty}</b> circle{empty > 1 ? 's have' : ' has'} no player yet. Pick one for each, or fill them in roster order.</p>}
-      <div className="lineup">
-        {mine.map((p) => (
-          <div key={p.id} className="lineup-row">
-            <button className="tiny ghost" onClick={() => select(p.id)} title="Select on the pitch">{p.dugout ? BOXES.find((b) => b.box === p.dugout)!.label : 'Pitch'}</button>
-            <select aria-label={`Player for circle ${p.id}`} value={p.playerId ?? ''} onChange={(e) => act({ type: 'assign', pieceId: p.id, playerId: e.target.value || null })}>
-              <option value="">— unassigned —</option>
-              {options.map((o) => <option key={o.id} value={o.id}>#{o.number} {o.name} ({roster?.positions.find((x) => x.id === o.positionId)?.name})</option>)}
-            </select>
-          </div>
-        ))}
-      </div>
+      <h2><IconUsers size={18} /> Your team</h2>
+      <p style={{ marginTop: 0 }}>Your players are lined up already: the most valuable start, the rest wait in Reserves. Move them as usual before kick-off, or swap who is in which circle below.</p>
+      {empty > 0 && <p><b>{empty}</b> circle{empty > 1 ? 's have' : ' has'} no player.</p>}
+      <details className="lineup-swap" open={swapOpen || empty > 0} onToggle={(e) => setSwapOpen((e.currentTarget as HTMLDetailsElement).open)}>
+        <summary>Swap players</summary>
+        <div className="lineup">
+          {mine.map((p) => (
+            <div key={p.id} className="lineup-row">
+              <button className="tiny ghost" onClick={() => select(p.id)} title="Select on the pitch">{p.dugout ? BOXES.find((b) => b.box === p.dugout)!.label : 'Pitch'}</button>
+              <select aria-label={`Player for circle ${p.id}`} value={p.playerId ?? ''} onChange={(e) => act({ type: 'assign', pieceId: p.id, playerId: e.target.value || null })}>
+                <option value="">— unassigned —</option>
+                {options.map((o) => <option key={o.id} value={o.id}>#{o.number} {o.name} ({roster?.positions.find((x) => x.id === o.positionId)?.name})</option>)}
+              </select>
+            </div>
+          ))}
+        </div>
+      </details>
       <div className="btn-row" style={{ marginTop: '0.6rem' }}>
-        {empty > 0 && <button className="small primary" onClick={() => act({ type: 'auto_assign' })}>Fill in roster order</button>}
+        {empty > 0 && <button className="small primary" onClick={() => act({ type: 'auto_assign' })}>Fill the empty circles</button>}
         <button className="small ghost" onClick={() => act({ type: 'add_piece' })}>+ Reserve circle</button>
         <button className="small ghost" onClick={() => confirm('Move your players on the pitch back to the default formation?') && act({ type: 'reset_positions' })}>Reset formation</button>
         {state.undoSide === side && <button className="small ghost" onClick={() => act({ type: 'undo' })}>Undo</button>}
@@ -945,7 +971,8 @@ function Dugout({ side, team, state, colors, sel, setSel, playerOf }: {
                   const isSel = sel?.kind === 'piece' && sel.id === p.id;
                   return (
                     <button key={p.id} className={`mini-piece${isSel ? ' selected' : ''}`} style={{ '--fill': c.fill, '--ring': c.ring } as CSSProperties}
-                      title={pl ? `#${pl.number} ${pl.name}` : 'Unassigned'} onClick={() => setSel(isSel ? null : { kind: 'piece', id: p.id })}>
+                      data-lvl={levelTier(pl?.advancements.length ?? 0) || undefined}
+                      title={pl ? `#${pl.number} ${pl.name}${pl.advancements.length ? ` (${pl.advancements.length} level-up${pl.advancements.length > 1 ? 's' : ''})` : ''}` : 'Unassigned'} onClick={() => setSel(isSel ? null : { kind: 'piece', id: p.id })}>
                       {pl ? pl.number : '?'}
                     </button>
                   );

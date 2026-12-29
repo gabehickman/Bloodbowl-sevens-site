@@ -19,11 +19,13 @@ describe('the Sevens pitch', () => {
     expect(inNoMansLand(26, 12) || inNoMansLand(26, 13)).toBe(false);
   });
 
-  it('lines teams up behind their own line, never in No Man\'s Land', () => {
+  it('lines teams up legally: three on their own Line of Scrimmage, never in No Man\'s Land', () => {
     for (const side of ['home', 'away'] as const) {
       const spots = formation(side, 7, 20, 11);
       expect(spots).toHaveLength(7);
-      for (const s of spots) expect(side === 'home' ? s.x < 6 : s.x > 13).toBe(true);
+      for (const s of spots) expect(side === 'home' ? s.x <= 6 : s.x >= 13).toBe(true);
+      const pieces = spots.map((s, i) => ({ id: String(i), side, playerId: null, x: s.x, y: s.y, status: 'standing', dugout: null }));
+      expect(setupProblems(pieces, side, { length: 20, width: 11, wide: 2 }, 7)).toEqual([]);
     }
   });
 

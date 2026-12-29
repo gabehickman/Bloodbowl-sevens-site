@@ -1116,11 +1116,11 @@ describe('13. The virtual pitch', () => {
     await ok(bob, { type: 'ball', x: 4, y: 5 });
     s = await ok(bob, { type: 'carry', pieceId: p1.id });
     expect(s.state.carrier).toBe(p1.id);
-    s = await ok(bob, { type: 'move', pieceId: p1.id, x: 6, y: 6 });
-    expect(s.state.ball).toEqual({ x: 6, y: 6 });
+    s = await ok(bob, { type: 'move', pieceId: p1.id, x: 5, y: 6 });
+    expect(s.state.ball).toEqual({ x: 5, y: 6 });
     s = await ok(bob, { type: 'status', pieceId: p1.id, status: 'prone' }); // knocked down: the ball comes loose
     expect(s.state.carrier).toBeNull();
-    expect(s.state.ball).toEqual({ x: 6, y: 6 });
+    expect(s.state.ball).toEqual({ x: 5, y: 6 });
     await ok(bob, { type: 'status', pieceId: p1.id, status: 'standing' });
     s = await ok(bob, { type: 'ball_off' });
     expect(s.state.ball).toBeNull();

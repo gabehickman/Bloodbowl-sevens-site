@@ -394,8 +394,9 @@ let browser;
   await a.waitForSelector('.pitch .piece');
   const boardUrl = a.url();
   await snap(a, 'board-start');
-  await a.click('button:has-text("Fill in roster order")');
-  await a.waitForTimeout(300);
+  // the teams come lined up: every circle already has a player
+  if (await a.locator('.pitch .piece.empty').count()) errors.push('A new pitch has circles without players');
+  if (await a.locator('.lineup-swap[open]').count()) errors.push('The swap-players list is open on a lined-up pitch');
   await a.locator('.piece.mine').first().click();
   await a.waitForSelector('.piece-panel');
   await snap(a, 'board-selected', false);
@@ -412,7 +413,6 @@ let browser;
   await login(b2, 'Sam', '5678');
   await b2.goto(boardUrl);
   await b2.waitForSelector('.pitch .piece');
-  await b2.click('button:has-text("Fill in roster order")');
   if (await b2.locator('button:has-text("End turn")').count()) errors.push('Away coach can end the home turn');
   await a.click('button:has-text("End turn")');
   await b2.waitForSelector('button:has-text("End turn")', { timeout: 6000 });
@@ -531,10 +531,7 @@ let browser;
     ownBoard = a.url();
     await snap(a, 'board-both-sides', false);
     await a.click('.acting-as button:has-text("Grudgebearers")');
-    await a.click('button:has-text("Fill in roster order")');
-    await a.click('.acting-as button:has-text("Undercity Runners")');
-    await a.click('button:has-text("Fill in roster order")');
-    await a.click('.acting-as button:has-text("Follow the turn")');
+    await a.click('summary:has-text("Swap players")');
     // a reserve circle: add it, select it from the line-up, remove it
     const before = await a.locator('.lineup-row').count();
     await a.click('button:has-text("+ Reserve circle")');
@@ -544,7 +541,8 @@ let browser;
     await a.waitForFunction((n) => document.querySelectorAll('.lineup-row').length === n, before);
     // line-up select: swap the first circle's player
     await a.locator('.lineup-row select').first().selectOption({ index: 0 });
-    await a.click('button:has-text("Fill in roster order")');
+    await a.click('button:has-text("Fill the empty circles")');
+    await a.click('.acting-as button:has-text("Follow the turn")');
     // status buttons, dugout boxes, back onto the pitch
     await a.locator('.piece.mine').first().click();
     await a.click('.piece-panel button:has-text("Stunned")');
@@ -708,7 +706,7 @@ let browser;
     await a.waitForSelector('text=Practice only');
     for (const i of [0, 1]) {
       await a.locator('.acting-as button').nth(i).click();
-      const fill = a.locator('button:has-text("Fill in roster order")');
+      const fill = a.locator('button:has-text("Fill the empty circles")');
       if (await fill.count()) await fill.click();
       await a.waitForTimeout(300);
     }
