@@ -135,3 +135,9 @@ export function report(sides: Partial<Record<'home' | 'away', { players?: Lines 
 }
 
 export const PNG_1PX = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+
+/** Both coaches press Start the match on a fixture's pitch (needed before anything but set-up when two coaches play). */
+export async function startMatch(home: Coach, away: Coach, matchId: number) {
+  await home.ok('POST', `/boards/${matchId}/action`, { action: { type: 'ready', ready: true }, as: 'home' });
+  await away.ok('POST', `/boards/${matchId}/action`, { action: { type: 'ready', ready: true }, as: 'away' });
+}

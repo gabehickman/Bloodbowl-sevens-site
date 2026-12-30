@@ -3,7 +3,8 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api } from '../api.ts';
 import { useAuth } from '../main.tsx';
 import { Loading, Modal, fmtDate, gp, useApi } from '../util.tsx';
-import { ROSTERS, getRoster, categoryName } from '../../shared/rules.ts';
+import { ROSTERS, getRoster, categoryName, skillInfo } from '../../shared/rules.ts';
+import { SkillPicker, SkillText } from '../components/SkillPicker.tsx';
 import { MAX_ADVANCEMENTS } from '../../shared/config.ts';
 import {
   HATRED_BANNED, advancementCost, activePlayers, canLevelUp, eligibleSkills, isLinemanType, nextAdvancementAt, playerProfile, positionMax,
@@ -110,6 +111,24 @@ export function TeamPage() {
         )}
       />
 
+      {/* a report waiting to be confirmed locks the roster: say which, and who it waits for */}
+      {data.matches.filter((m) => m.status === 'submitted').map((m) => {
+        const mine = m.waitingFor?.coachId === me?.id;
+        return (
+          <div key={m.id} className="alert warn team-alert">
+            <span><b>Roster locked.</b> The report of {m.home?.name} v {m.away?.name} is waiting for {mine ? 'you' : m.waitingFor?.coachName ?? 'the other coach'} to confirm it.
+              Until it is confirmed or rejected, level-ups, hiring and buying wait.</span>
+            <Link className="btn small" to={`/matches/${m.id}`}>{mine ? 'Review and confirm' : 'Open the match'}</Link>
+          </div>
+        );
+      })}
+      {data.matches.filter((m) => m.online).map((m) => (
+        <div key={m.id} className="alert team-alert">
+          <span><span className="live-pill">{m.online === 'live' ? 'Live' : 'Waiting'}</span>{' '}
+            {m.home?.name} v {m.away?.name} {m.online === 'live' ? 'is being played on the virtual pitch.' : 'is waiting for both coaches to press Start the match on the virtual pitch.'}</span>
+          <Link className="btn small" to={`/matches/${m.id}/board`}>Go to the pitch</Link>
+        </div>
+      ))}
       <div className="stat-tiles">
         <Tile label="Team value" icon={<IconTrophy size={16} />} value={gp(value.tv)}>{value.ctv !== value.tv && <small className="muted">Current {gp(value.ctv)}</small>}</Tile>
         <Tile label="Treasury" icon={<IconCoin size={16} />} value={gp(team.treasury)} />
@@ -280,7 +299,8 @@ export function TeamPage() {
       {tab === 'notes' && <Notes team={team} canEdit={canEdit} save={(notes) => act({ type: 'notes', notes }, 'Notes saved.')} />}
 
       {modal?.kind === 'hire' && <HireModal team={team} rules={rules} onClose={() => setModal(null)} act={act} />}
-      {modal?.kind === 'advance' && <AdvanceModal team={team} rules={rules} player={playerById(modal.playerId)} onClose={() => setModal(null)} act={act} />}
+      {modal?.kind === 'advance' && <AdvanceModal team={team} rules={rules} player={playerById(modal.playerId)} onClose={() => setModal(null)} act={act}
+        locked={data.matches.find((m) => m.status === 'submitted')} meId={me?.id} />}
       {modal?.kind === 'edit' && <EditPlayerModal team={team} player={playerById(modal.playerId)} onClose={() => setModal(null)} act={act} canRelease={rules.allowFiring} rulesName={rules.name} coreInjuries={rules.injuries === 'core'} />}
       {modal?.kind === 'player' && <PlayerCard team={team} rules={rules} player={playerById(modal.playerId)} image={summary.image} onClose={() => setModal(null)} />}
       {modal?.kind === 'friendly' && <FriendlyModal teamId={Number(id)} rulesetId={summary.rulesetId} counts={rules.friendliesCount} onClose={() => setModal(null)} />}
@@ -408,7 +428,9 @@ function HireModal({ team, rules, onClose, act }: { team: Team; rules: Ruleset; 
   );
 }
 
-function AdvanceModal({ team, rules, player, onClose, act }: { team: Team; rules: Ruleset; player: Player; onClose: () => void; act: Act }) {
+function AdvanceModal({ team, rules, player, onClose, act, locked, meId }: {
+  team: Team; rules: Ruleset; player: Player; onClose: () => void; act: Act; locked?: MatchSummary; meId?: number;
+}) {
   const prof = playerProfile(team, player);
   const pos = getRoster(team.rosterId)!.positions.find((x) => x.id === player.positionId)!;
   const [primarySkill, setPrimarySkill] = useState('');
@@ -427,15 +449,9 @@ function AdvanceModal({ team, rules, player, onClose, act }: { team: Team; rules
   const done = async (a: TeamAction) => { if (await act(a)) onClose(); };
   const cap = Math.min(MAX_ADVANCEMENTS, rules.maxAdvancements);
 
-  const skillSelect = (list: typeof prim, value: string, set: (s: string) => void) => (
-    <select aria-label="Skill" value={value} onChange={(e) => set(e.target.value)} style={{ flex: '1 1 200px', width: 'auto', minWidth: 0 }}>
-      <option value="">— choose a skill —</option>
-      {[...new Set(list.map((s) => s.category))].map((c: string) => (
-        <optgroup key={c} label={categoryName(c)}>
-          {list.filter((s) => s.category === c).map((s) => <option key={s.name} value={s.name}>{s.name}{s.elite ? ' (elite)' : ''}</option>)}
-        </optgroup>
-      ))}
-    </select>
+  // hovering a skill in the list (or moving to it with the arrow keys) shows what it does
+  const skillSelect = (list: typeof prim, value: string, set: (s: string) => void, label = 'Skill') => (
+    <SkillPicker options={list} value={value} onChange={set} label={label} />
   );
   const option = (title: string, spp: number | null, body: ReactNode) => (
     <div className={`card advance-option${spp != null && avail >= spp ? ' affordable' : ''}`}>
@@ -452,6 +468,13 @@ function AdvanceModal({ team, rules, player, onClose, act }: { team: Team; rules
         <span className="badge">{player.advancements.length}/{cap} advancements · {prof.level}</span>
         <span className="badge">Primary {cats(pos.primary)} · Secondary {cats(pos.secondary)}</span>
       </div>
+      {locked && (
+        <div className="alert warn team-alert">
+          <span>The roster is locked until the report of {locked.home?.name} v {locked.away?.name} is confirmed
+            {locked.waitingFor ? <> (waiting for {locked.waitingFor.coachId === meId ? 'you' : locked.waitingFor.coachName})</> : null}. You can look through the skills, but level-ups wait until then.</span>
+          <Link className="btn small" to={`/matches/${locked.id}`}>{locked.waitingFor?.coachId === meId ? 'Review and confirm' : 'Open the match'}</Link>
+        </div>
+      )}
       {player.pendingRandomSkill ? (
         <>
           <div className="alert warn">
@@ -459,9 +482,10 @@ function AdvanceModal({ team, rules, player, onClose, act }: { team: Team; rules
           </div>
           <div className="btn-row">
             {player.pendingRandomSkill.options.map((sk) => (
-              <button key={sk} className="primary" onClick={() => done({ type: 'pick_random_skill', playerId: player.id, skill: sk })}>Take {sk}</button>
+              <button key={sk} className="primary" title={skillInfo(sk)?.summary} onClick={() => done({ type: 'pick_random_skill', playerId: player.id, skill: sk })}>Take {sk}</button>
             ))}
           </div>
+          <div className="skill-texts">{player.pendingRandomSkill.options.map((sk) => <SkillText key={sk} name={sk} />)}</div>
         </>
       ) : pending ? (
         <>
@@ -477,11 +501,11 @@ function AdvanceModal({ team, rules, player, onClose, act }: { team: Team; rules
           </div>
           <h3 style={{ marginTop: '1rem' }}>…or a skill instead</h3>
           <div className="row">
-            {skillSelect(prim, primarySkill, setPrimarySkill)}
+            {skillSelect(prim, primarySkill, setPrimarySkill, 'Primary skill')}
             <button disabled={!primarySkill} onClick={() => done({ type: 'advance_skill', playerId: player.id, source: 'primary', method: 'chosen', skill: primarySkill, viaCharacteristic: true })}>Take primary</button>
           </div>
           <div className="row" style={{ marginTop: '0.4rem' }}>
-            {skillSelect(sec, secondarySkill, setSecondarySkill)}
+            {skillSelect(sec, secondarySkill, setSecondarySkill, 'Secondary skill')}
             <button disabled={!secondarySkill} onClick={() => done({ type: 'advance_skill', playerId: player.id, source: 'secondary', method: 'chosen', skill: secondarySkill, viaCharacteristic: true })}>Take secondary</button>
           </div>
         </>
@@ -507,14 +531,14 @@ function AdvanceModal({ team, rules, player, onClose, act }: { team: Team; rules
           ))}
           {option('Chosen Primary skill', cost.chosenPrimary, (
             <div className="row">
-              {skillSelect(prim, primarySkill, setPrimarySkill)}
+              {skillSelect(prim, primarySkill, setPrimarySkill, 'Primary skill')}
               <button className="primary" disabled={!primarySkill || cost.chosenPrimary == null || avail < cost.chosenPrimary}
                 onClick={() => done({ type: 'advance_skill', playerId: player.id, source: 'primary', method: 'chosen', skill: primarySkill })}>Take</button>
             </div>
           ))}
           {option('Chosen Secondary skill', cost.chosenSecondary, (
             <div className="row">
-              {skillSelect(sec, secondarySkill, setSecondarySkill)}
+              {skillSelect(sec, secondarySkill, setSecondarySkill, 'Secondary skill')}
               <button className="primary" disabled={!secondarySkill || cost.chosenSecondary == null || avail < cost.chosenSecondary}
                 onClick={() => done({ type: 'advance_skill', playerId: player.id, source: 'secondary', method: 'chosen', skill: secondarySkill })}>Take</button>
             </div>

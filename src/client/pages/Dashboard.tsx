@@ -12,11 +12,15 @@ interface CompLite { id: number; name: string; format: string; status: string; r
 
 export function Dashboard() {
   const { me } = useAuth();
-  const { data, error } = useApi<{ myTeams: TeamSummary[]; myMatches: MatchSummary[]; recent: MatchSummary[]; competitions: CompLite[] }>('/dashboard');
+  const { data, error } = useApi<{ myTeams: TeamSummary[]; myMatches: MatchSummary[]; recent: MatchSummary[]; competitions: CompLite[]; live?: MatchSummary[] }>('/dashboard');
   if (!data) return <Loading error={error} />;
   const levelUps = data.myTeams.reduce((s, t) => s + t.pending, 0);
-  const confirmList = data.myMatches.filter((m) => m.status === 'submitted' && m.submittedBy !== me?.id);
+  const confirmList = data.myMatches.filter((m) => m.status === 'submitted' && (m.waitingFor ? m.waitingFor.coachId === me?.id : m.submittedBy !== me?.id));
   const toConfirm = confirmList.length;
+  // reports you entered that wait for the other coach: until then both rosters are locked
+  const theirList = data.myMatches.filter((m) => m.status === 'submitted' && !confirmList.includes(m));
+  const myLive = data.myMatches.filter((m) => m.online);
+  const live = data.live ?? [];
   const levelTeams = data.myTeams.filter((t) => t.pending > 0);
   return (
     <>
@@ -29,7 +33,18 @@ export function Dashboard() {
               {/* each thing waiting on you goes straight to where it is done */}
               {levelUps > 0 && <Link to={levelTeams.length === 1 ? `/teams/${levelTeams[0].id}` : '/teams'}>{levelUps} level-up{levelUps > 1 ? 's' : ''} waiting in your locker room</Link>}
               {toConfirm > 0 && <Link to={`/matches/${confirmList[0].id}`}>{toConfirm} result{toConfirm > 1 ? 's' : ''} need{toConfirm > 1 ? '' : 's'} your confirmation</Link>}
-              {!levelUps && !toConfirm ? 'The crowd is restless. Time to get some blood on the pitch.' : ''}
+              {theirList.length > 0 && (
+                <Link to={`/matches/${theirList[0].id}`} title="Rosters stay locked until it is confirmed">
+                  {theirList.length === 1 ? `Your result is waiting for ${theirList[0].waitingFor?.coachName ?? 'your opponent'} to confirm` : `${theirList.length} results are waiting for your opponents to confirm`}
+                </Link>
+              )}
+              {myLive.length > 0 && (
+                <Link to={`/matches/${myLive[0].id}/board`}>
+                  {myLive[0].online === 'live' ? `Your game ${myLive[0].home?.name} v ${myLive[0].away?.name} is live on the pitch` : `${myLive[0].home?.name} v ${myLive[0].away?.name}: waiting for kick-off on the pitch`}
+                  {myLive.length > 1 ? ` (+${myLive.length - 1} more)` : ''}
+                </Link>
+              )}
+              {!levelUps && !toConfirm && !theirList.length && !myLive.length ? 'The crowd is restless. Time to get some blood on the pitch.' : ''}
             </p>
           </div>
           <div className="btn-row">
@@ -38,6 +53,13 @@ export function Dashboard() {
           </div>
         </div>
       </section>
+
+      {live.length > 0 && (
+        <section className="panel flush live-now">
+          <h2><span className="live-pill">Live</span> On the virtual pitch now</h2>
+          {live.map((m) => <Fixture key={m.id} m={m} showComp to={`/matches/${m.id}/board`} />)}
+        </section>
+      )}
 
       <div className="grid cols-2">
         <section className="panel">

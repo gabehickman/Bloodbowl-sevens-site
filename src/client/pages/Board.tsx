@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api } from '../api.ts';
+import { useAuth } from '../main.tsx';
 import { Loading, Modal } from '../util.tsx';
 import { getRoster } from '../../shared/rules.ts';
 import { activePlayers, pitchProfile, playerProfile } from '../../shared/engine.ts';
@@ -33,6 +34,8 @@ interface BoardResp {
   rules: { name: string; playersOnPitch: number; sppAwards: Record<string, number>; injuries?: string; from?: string };
   /** Set when the pitch's size does not match the ruleset's players-a-side. */
   mismatch?: string | null;
+  /** Two different coaches play the sides: both press Start the match before it begins. */
+  needsReady?: boolean;
 }
 type Sel = { kind: 'piece'; id: string } | { kind: 'ball' } | null;
 type Act = (a: BoardAction, as?: Side | null) => Promise<boolean>;
@@ -103,6 +106,7 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
   const [flash, setFlash] = useState('');
   const [sel, setSel] = useState<Sel>(null);
   const [swapOpen, setSwapOpen] = useState(false);
+  const auth = useAuth();
   const [hover, setHover] = useState<string | null>(null);
   const [actingAs, setActingAs] = useState<Side | null>(null);
   const [showZones, setShowZones] = useState(() => localStorage.getItem('pitch-zones') === '1');
@@ -202,6 +206,9 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
   const { state, homeTeam, awayTeam, match } = data;
   const teams: Record<Side, Team> = { home: homeTeam, away: awayTeam };
   const canAct = !!me && !data.readOnly;
+  // before both coaches press Start the match only the set-up tools work
+  const waiting = !!data.needsReady && !state.started && !data.readOnly;
+  const canPlay = canAct && !waiting;
   const colors = pieceColors(teamColors(homeTeam.rosterId, homeTeam.colors), teamColors(awayTeam.rosterId, awayTeam.colors));
   const playerOf = (p: Piece) => (p.playerId ? teams[p.side].players.find((x) => x.id === p.playerId) ?? null : null);
   const selected = sel?.kind === 'piece' ? state.pieces.find((p) => p.id === sel.id) ?? null : null;
@@ -306,7 +313,7 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
     </>
   );
   const panels = {
-    dice: <DiceTray state={state} canAct={canAct} act={act} me={me}
+    dice: <DiceTray state={state} canAct={canPlay} waiting={waiting} act={act} me={me}
       reroll={<>
         <RerollOffer state={state} profiles={profiles} sides={canAct ? data.sides : []} act={act} labelOf={(p) => { const pl = playerOf(p); return pl ? `#${pl.number} ${pl.name}` : 'Unassigned'; }} />
         <BlockResultOffer state={state} profiles={profiles} sides={canAct ? data.sides : []} act={act} />
@@ -336,7 +343,7 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
 
   return (
     <div className={`board-page${narrow ? ' narrow' : ''}`}>
-      <BoardHeader data={data} colors={colors} me={me} act={act} canAct={canAct} skew={skew.current} />
+      <BoardHeader data={data} colors={colors} me={me} act={act} canAct={canPlay} skew={skew.current} />
       {data.readOnly && <div className="alert plain">This match is finished, so the pitch is read-only.</div>}
       {!data.sides.length && <div className="alert plain">You are watching. {data.practice ? 'Only the coach who set up this practice pitch can play on it.' : 'Only the two coaches can move pieces.'}</div>}
       {data.practice && data.sides.length > 0 && <div className="alert plain">Practice only: nothing on this pitch reaches a match report or a team.</div>}
@@ -346,6 +353,7 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
           {canAct && <button className="small" onClick={() => { if (confirm('Switch the pitch to the ruleset\'s size? Players on the pitch line up again; score, turns and the log stay.')) void act({ type: 'refit' }); }}>Switch the pitch</button>}
         </div>
       )}
+      {waiting && <StartGate data={data} admin={!!auth.me?.is_admin} meId={auth.me?.id} act={act} />}
       {flash && <div className="alert error board-flash" role="alert">{flash}<button className="tiny ghost" aria-label="Dismiss" onClick={() => setFlash('')}>✕</button></div>}
 
       <div className="board-layout">
@@ -395,7 +403,7 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
         )}
       </div>
       {narrow && (
-        <PhoneDock sheet={sheet} setSheet={setSheet} canAct={canAct} me={me} state={state} act={act} lastRoll={lastRoll}
+        <PhoneDock sheet={sheet} setSheet={setSheet} canAct={canPlay} me={me} state={state} act={act} lastRoll={lastRoll}
           selected={selected} sel={sel} ballPanel={ballPanel} panels={panels} teams={teams} playerOf={playerOf} sideFor={sideFor}
           link={<div className="btn-row" style={{ marginTop: '0.5rem' }}>{pageLink}{rulesLinks}</div>}
           clear={() => setSel(null)} />
@@ -411,6 +419,43 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
       {rulesInfo === 'counts' && <RulesCounted rules={data.rules} close={() => setRulesInfo(null)} report={() => setRulesInfo('report')} />}
       {rulesInfo === 'report' && <RulesReport base={base} log={state.log} close={() => setRulesInfo(null)} />}
     </div>
+  );
+}
+
+/** Before the match: who has pressed Start the match, and the buttons to press it (or, for the commissioner, to skip the wait). */
+function StartGate({ data, admin, meId, act }: { data: BoardResp; admin: boolean; meId?: number; act: Act }) {
+  const { state, match } = data;
+  const ready = state.ready ?? { home: false, away: false };
+  const team = (s: Side) => (s === 'home' ? data.homeTeam : data.awayTeam).name;
+  const coach = (s: Side) => match?.loans?.[s]?.coachName ?? match?.[s]?.coachName ?? `the ${s} coach`;
+  // each coach presses only their own side's button (the commissioner, who may move either side, has the override below)
+  const mine = (s: Side) => data.sides.includes(s) && (match?.loans?.[s]?.coachId ?? match?.[s]?.coachId) === meId;
+  return (
+    <section className="start-gate" role="status" aria-label="Waiting for kick-off">
+      <div className="sg-head">
+        <IconWhistle size={22} />
+        <div>
+          <b>Waiting for both coaches</b>
+          <div className="muted">The match starts when both press <i>Start the match</i>. Until then you can line up, set up your players and chat; dice, kick-off and turns unlock once it starts.</div>
+        </div>
+      </div>
+      <div className="sg-sides">
+        {(['home', 'away'] as const).map((s) => (
+          <div key={s} className={`sg-side${ready[s] ? ' is-ready' : ''}`}>
+            <span className="sg-team">{team(s)}</span>
+            <span className="sg-coach">{coach(s)}</span>
+            <span className="sg-state">{ready[s] ? '✓ Ready' : 'Not ready yet'}</span>
+            {mine(s) && (ready[s]
+              ? <button className="small ghost" onClick={() => act({ type: 'ready', ready: false }, s)}>Not ready yet</button>
+              : <button className="small primary" onClick={() => act({ type: 'ready', ready: true }, s)}>Start the match</button>)}
+          </div>
+        ))}
+      </div>
+      {admin && (
+        <button className="small ghost" title="Commissioner: start without waiting for both coaches"
+          onClick={() => confirm('Start this match without waiting for both coaches?') && act({ type: 'force_start' })}>Start without waiting (commissioner)</button>
+      )}
+    </section>
   );
 }
 
@@ -986,7 +1031,7 @@ function Dugout({ side, team, state, colors, sel, setSel, playerOf }: {
   );
 }
 
-function DiceTray({ state, canAct, act, me, reroll }: { state: BoardResp['state']; canAct: boolean; act: Act; me: Side | null; reroll?: ReactNode }) {
+function DiceTray({ state, canAct, act, me, reroll, waiting }: { state: BoardResp['state']; canAct: boolean; act: Act; me: Side | null; reroll?: ReactNode; waiting?: boolean }) {
   const last = [...state.log].reverse().find((l) => l.dice);
   const [kegs, setKegs] = useState(0);
   const kod = state.pieces.filter((p) => p.dugout === 'ko').length;
@@ -1008,7 +1053,7 @@ function DiceTray({ state, canAct, act, me, reroll }: { state: BoardResp['state'
         <div className="dice-buttons">
           {DICE.map((d) => <button key={d.label} className="small" title={d.key ? `Shortcut: ${d.key}` : undefined} onClick={() => act({ type: 'roll', kind: d.kind, count: d.count })}>{d.label}{d.key && <> {kbd(d.key)}</>}</button>)}
         </div>
-      ) : <p className="muted" style={{ margin: 0 }}>Coaches roll here; results appear for both of you.</p>}
+      ) : <p className="muted" style={{ margin: 0 }}>{waiting ? 'The dice unlock once both coaches press Start the match.' : 'Coaches roll here; results appear for both of you.'}</p>}
       {(state.weather || state.kickoff) && (
         <div className="game-rolls-now">
           {state.weather && <div><b>Weather:</b> {state.weather.name}</div>}

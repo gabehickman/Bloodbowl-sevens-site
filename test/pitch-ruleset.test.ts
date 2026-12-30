@@ -4,7 +4,7 @@
  * and a pitch whose size no longer matches is rebuilt if untouched or flagged if in use.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { CLASSIC, Coach, HYBRID, TestServer, lineman, teamBody, times } from './helpers.ts';
+import { CLASSIC, Coach, HYBRID, TestServer, lineman, teamBody, startMatch, times } from './helpers.ts';
 
 describe('the pitch follows the ruleset', () => {
   const srv = new TestServer();
@@ -52,6 +52,7 @@ describe('the pitch follows the ruleset', () => {
       expect(big.state.length).toBe(26);
       expect(big.mismatch).toBeNull();
       // used, then changed back: the pitch stays and says so; the rolls follow the ruleset
+      await startMatch(bob, ana, id);
       await bob.ok('POST', `/boards/${id}/action`, { action: { type: 'roll', kind: 'd6' } });
       srv.db.prepare('UPDATE rulesets SET data = ? WHERE id = ?').run(row.data, HYBRID);
       const used = await bob.ok('GET', `/boards/${id}`);

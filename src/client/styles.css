@@ -1335,3 +1335,70 @@ button.link.pname { padding-block: 0.2rem; }
 .mini-piece[data-lvl="3"], .mini-piece[data-lvl="4"], .mini-piece[data-lvl="5"] { --lvl-metal: #d6a83a; }
 .mini-piece[data-lvl="4"], .mini-piece[data-lvl="5"] { outline-style: double; outline-width: 3px; }
 .lineup-swap > summary { cursor: pointer; font-weight: 600; margin: 0.2rem 0 0.4rem; }
+
+/* a fixture being played on the virtual pitch */
+.live-pill { display: inline-flex; align-items: center; gap: 0.3em; margin-top: 0.2rem; padding: 0.1rem 0.45rem; border-radius: 999px; font: 700 0.72rem/1.3 var(--label); letter-spacing: 0.04em; text-transform: uppercase; color: #fff; background: #b3261e; white-space: nowrap; }
+.live-pill::before { content: ''; width: 0.5em; height: 0.5em; border-radius: 50%; background: currentColor; animation: live-blink 1.4s ease-in-out infinite; }
+.live-pill.waiting { background: #6b5a2e; }
+.live-pill.waiting::before { animation: none; }
+@keyframes live-blink { 50% { opacity: 0.25; } }
+@media (prefers-reduced-motion: reduce) { .live-pill::before { animation: none; } }
+.panel h2 .live-pill { margin: 0 0.5rem 0 0; vertical-align: middle; }
+.team-alert { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 1rem; }
+.team-alert::before { flex-basis: 100%; margin-bottom: 0 !important; }
+
+/* before an online match: who has pressed Start the match */
+.start-gate { margin: 0 0 0.8rem; padding: 0.8rem 1rem; border: 2px solid var(--gold, #d6a83a); border-radius: 8px; background: linear-gradient(180deg, rgba(30, 24, 16, 0.96), rgba(20, 17, 14, 0.96)); color: #f3e9d2; display: grid; gap: 0.7rem; }
+.start-gate .muted { color: #cdbf9f; }
+.sg-head { display: flex; gap: 0.7rem; align-items: flex-start; }
+.sg-head svg { flex: none; color: var(--gold-light, #f1cd6b); margin-top: 0.1rem; }
+.sg-head b { font: 700 1.05rem/1.2 var(--label); letter-spacing: 0.02em; }
+.sg-sides { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 0.6rem; }
+.sg-side { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.15rem 0.6rem; align-items: center; padding: 0.55rem 0.7rem; border-radius: 6px; border: 1px solid rgba(214, 168, 58, 0.35); background: rgba(255, 255, 255, 0.04); }
+.sg-side .sg-team { font-weight: 700; overflow-wrap: anywhere; }
+.sg-side .sg-coach { grid-column: 1; color: #cdbf9f; font-size: 0.875rem; }
+.sg-side .sg-state { grid-column: 2; grid-row: 1; font: 700 0.82rem/1 var(--label); color: #cdbf9f; }
+.sg-side.is-ready { border-color: var(--ok, #4caf50); }
+.sg-side.is-ready .sg-state { color: #8fdc8f; }
+.sg-side button { grid-column: 2; grid-row: 2; }
+.start-gate > button { justify-self: start; }
+
+/* skill picker: a list grouped by category whose highlighted skill shows its rule text alongside */
+.skill-picker { flex: 1 1 220px; min-width: 0; display: grid; gap: 0.35rem; container-type: inline-size; }
+.sp-trigger { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; width: 100%; min-height: 2.4rem; padding: 0.45rem 0.6rem;
+  font: 500 1rem/1.3 var(--body); text-transform: none; letter-spacing: 0; text-align: left;
+  color: var(--field-fg); background: var(--field); border: 1px solid var(--field-border); border-radius: 3px; box-shadow: inset 0 2px 3px rgba(0, 0, 0, 0.15); }
+.sp-trigger:hover:not(:disabled) { filter: none; transform: none; border-color: var(--gold); }
+.sp-trigger:not(.chosen) .sp-value { color: var(--muted); }
+.sp-trigger.chosen .sp-value { font-weight: 700; }
+.sp-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sp-caret { flex: none; opacity: 0.7; }
+.sp-pop { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); grid-template-rows: auto minmax(0, 1fr); gap: 0.4rem 0.6rem;
+  padding: 0.5rem; border: 1px solid var(--field-border); border-radius: 4px; background: var(--field); color: var(--field-fg); box-shadow: 0 8px 22px rgba(0, 0, 0, 0.35); }
+.sp-search { grid-column: 1 / -1; min-height: 2rem; padding: 0.3rem 0.5rem; }
+.sp-list { max-height: 15rem; overflow-y: auto; overscroll-behavior: contain; border-right: 1px solid var(--line); padding-right: 0.3rem; }
+.sp-cat { position: sticky; top: 0; z-index: 1; padding: 0.25rem 0.4rem 0.15rem; font: 700 0.75rem/1.2 var(--label); letter-spacing: 0.06em; text-transform: uppercase; color: var(--gold); background: var(--field); }
+.sp-opt { display: flex; align-items: center; justify-content: space-between; gap: 0.4rem; padding: 0.3rem 0.5rem; border-radius: 3px; cursor: pointer; }
+.sp-opt.active { background: rgba(214, 168, 58, 0.22); }
+.sp-opt.chosen { font-weight: 700; }
+.sp-opt.chosen::after { content: '✓'; margin-left: auto; color: var(--gold); }
+.sp-elite { font: 700 0.68rem/1 var(--label); text-transform: uppercase; letter-spacing: 0.05em; padding: 0.1rem 0.3rem; border-radius: 2px; background: var(--blood); color: #fff; }
+.sp-none { padding: 0.5rem; }
+.skill-text { font-size: 0.9rem; line-height: 1.4; overflow-wrap: anywhere; }
+.skill-text b { font-weight: 700; }
+.skill-text .st-kind { color: var(--muted); font-size: 0.82rem; }
+.sp-preview { align-self: start; max-height: 15rem; overflow-y: auto; padding: 0.15rem 0.2rem; }
+.sp-chosen { padding: 0.35rem 0.55rem; border-left: 3px solid var(--gold); background: rgba(214, 168, 58, 0.08); border-radius: 0 3px 3px 0; }
+.skill-texts { display: grid; gap: 0.4rem; margin-top: 0.4rem; }
+.skill-texts .skill-text { padding: 0.35rem 0.55rem; border-left: 3px solid var(--gold); background: rgba(214, 168, 58, 0.08); }
+@container (max-width: 440px) {
+  .sp-pop { grid-template-columns: minmax(0, 1fr); }
+  .sp-list { max-height: 11rem; border-right: 0; padding-right: 0; border-bottom: 1px solid var(--line); }
+  .sp-preview { max-height: none; }
+}
+@media (max-width: 560px) {
+  .sp-pop { grid-template-columns: minmax(0, 1fr); }
+  .sp-list { max-height: 11rem; border-right: 0; padding-right: 0; border-bottom: 1px solid var(--line); }
+  .sp-preview { max-height: none; }
+}
+.advance-option .row:has(.skill-picker), .modal .row:has(> .skill-picker) { align-items: flex-start; }

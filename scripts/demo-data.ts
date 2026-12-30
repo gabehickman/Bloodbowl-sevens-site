@@ -256,6 +256,9 @@ export async function seedDemo(base: string, log: (s: string) => void = () => {}
   const alex = coach.Alex;
   await board(morgan, { type: 'auto_assign' });
   await board(alex, { type: 'auto_assign' });
+  // both coaches press Start the match
+  await board(morgan, { type: 'ready', ready: true });
+  await board(alex, { type: 'ready', ready: true });
   const state = async () => (await morgan.ok('GET', `/boards/${f}`)).state as { pieces: { id: string; side: string; x: number; y: number; dugout: string | null }[]; length: number; width: number };
   const nudge = async (who: Client, side: 'home' | 'away', moves: number) => {
     const st = await state();

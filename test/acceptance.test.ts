@@ -1071,6 +1071,30 @@ describe('13. The virtual pitch', () => {
     refused(await bob.get('/boards/9999'), 404);
   });
 
+  it('starts the match only when both coaches press Start the match', async () => {
+    let s = await bob.ok('GET', `/boards/${match}`);
+    expect(s.needsReady).toBe(true);
+    expect(s.state).toMatchObject({ started: false, ready: { home: false, away: false } });
+    // before the start: set up and talk, but no dice, turns or ball
+    refused(await act(bob, { type: 'roll', kind: 'd6' }), 400, 'both coaches press Start the match');
+    await ok(bob, { type: 'note', text: 'Ready when you are.' });
+    refused(await act(bob, { type: 'force_start' }), 400, 'Only the commissioner');
+    s = await ok(bob, { type: 'ready', ready: true });
+    expect(s.state.ready).toEqual({ home: true, away: false });
+    expect(s.state.log.at(-1).text).toMatch(/Waiting for the away coach/);
+    refused(await act(bob, { type: 'end_turn' }), 400, 'the away coach presses Start the match');
+    // the fixture shows one coach is waiting
+    expect((await bob.ok('GET', `/matches/${match}`)).online).toBe('waiting');
+    // changing your mind, then both press it
+    expect((await ok(bob, { type: 'ready', ready: false })).state.ready.home).toBe(false);
+    await ok(bob, { type: 'ready', ready: true });
+    s = await ok(cat, { type: 'ready', ready: true });
+    expect(s.state.started).toBe(true);
+    expect(s.state.log.at(-1).text).toMatch(/Both coaches are ready: the match starts/);
+    refused(await act(cat, { type: 'ready', ready: true }), 400, 'already started');
+    expect((await bob.ok('GET', '/dashboard')).myMatches.find((m: any) => m.id === match).online).toBe('live');
+  });
+
   it('keeps spectators and the opponent\'s hands off your pieces', async () => {
     const s = await bob.ok('GET', `/boards/${match}`);
     const catPiece = mine(s, catSide)[0];

@@ -31,7 +31,7 @@ export function Modal({ title, onClose, children, wide }: { title: ReactNode; on
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && !e.defaultPrevented) onClose();
       // keep Tab inside the dialog
       if (e.key === 'Tab' && box.current) {
         const items = [...box.current.querySelectorAll<HTMLElement>('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')].filter((x) => !x.hasAttribute('disabled'));

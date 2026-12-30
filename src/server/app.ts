@@ -171,7 +171,22 @@ export function createApp(db: DB, opts: AppOptions = {}) {
   /** May the caller play (enter results, use game night and the pitch) for this side of the match? A lent team is played by the borrower. */
   const canPlay = (req: Request, m: MatchRow, side: Side) => req.coach!.is_admin === 1 || playerOfSide(m, side) === req.coach!.id;
   const coachName = (id: number) => (db.prepare('SELECT name FROM coaches WHERE id = ?').get(id) as { name: string } | undefined)?.name ?? 'a coach';
+  /** The coach a submitted report waits for: whoever plays the side that did not enter it. */
+  const confirmerOf = (m: MatchRow) => (playerOfSide(m, 'home') === m.submitted_by ? playerOfSide(m, 'away') : playerOfSide(m, 'home'));
 
+  /**
+   * How a fixture stands on the virtual pitch: 'live' once the match has started there, 'waiting' while one coach has
+   * pressed Start the match, null if nobody has (or the result is in).
+   */
+  const onlineState = (m: MatchRow): 'live' | 'waiting' | null => {
+    if (m.status !== 'scheduled') return null;
+    const b = db.prepare(`SELECT json_extract(state, '$.started') AS started, json_extract(state, '$.seq') AS seq,
+      json_extract(state, '$.ready.home') AS home, json_extract(state, '$.ready.away') AS away FROM boards WHERE match_id = ?`).get(m.id) as
+      { started: number | null; seq: number; home: number | null; away: number | null } | undefined;
+    if (!b) return null;
+    if (b.started === 1 || (b.started == null && b.seq > 0)) return 'live';
+    return b.home === 1 || b.away === 1 ? 'waiting' : null;
+  };
   const matchSummary = (m: MatchRow) => {
     const home = getTeamRow(m.home_team_id);
     const away = getTeamRow(m.away_team_id);
@@ -185,6 +200,8 @@ export function createApp(db: DB, opts: AppOptions = {}) {
       score: outcome ? outcome.score : null, cas: outcome ? outcome.cas : null, winnerId: outcome ? outcome.winner : null, playedAt: m.played_at, submittedBy: m.submitted_by,
       stage: m.stage ?? null, grp: m.grp ?? 0, tie: m.tie ?? null, game: m.game ?? 1,
       walkover: !!outcome?.walkover, bothLose: !!outcome?.bothLose,
+      online: onlineState(m),
+      waitingFor: m.status === 'submitted' ? { coachId: confirmerOf(m), coachName: coachName(confirmerOf(m)) } : null,
       loans: Object.fromEntries(Object.entries(loansOf(m)).map(([s, id]) => [s, { coachId: id, coachName: coachName(id!) }])) as Partial<Record<Side, { coachId: number; coachName: string }>>,
     };
   };
@@ -722,7 +739,11 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     const competitions = (db.prepare(`SELECT c.id, c.name, c.format, c.status, c.ruleset_id AS rulesetId, r.name AS rulesetName,
       (SELECT COUNT(*) FROM competition_teams ct WHERE ct.competition_id = c.id) AS teams
       FROM competitions c LEFT JOIN rulesets r ON r.id = c.ruleset_id WHERE c.status != 'finished' ORDER BY c.id DESC`).all());
-    res.json({ myTeams, myMatches: mine, recent, competitions });
+    // games under way on the virtual pitch, anywhere in the league (anyone can watch)
+    const live = (db.prepare(`SELECT m.* FROM matches m JOIN boards b ON b.match_id = m.id WHERE m.status = 'scheduled'
+      AND (json_extract(b.state, '$.started') = 1 OR (json_extract(b.state, '$.started') IS NULL AND json_extract(b.state, '$.seq') > 0))
+      ORDER BY b.updated_at DESC LIMIT 20`).all() as unknown as MatchRow[]).map(matchSummary);
+    res.json({ myTeams, myMatches: mine, recent, competitions, live });
   }));
 
   // ---------- league history ----------
@@ -923,9 +944,14 @@ export function createApp(db: DB, opts: AppOptions = {}) {
       });
       return res.json({ ok: true });
     }
-    const pending = db.prepare(`SELECT COUNT(*) AS n FROM matches WHERE status = 'submitted' AND (home_team_id = ? OR away_team_id = ?)`).get(row.id, row.id) as { n: number };
-    if (pending.n > 0 && !['rename_player', 'edit_player', 'notes', 'set_colors', 'set_crest', 'rename_team'].includes(action.type)) {
-      return res.status(409).json({ error: 'A match report for this team is awaiting confirmation. Confirm or reject it before changing the roster.' });
+    const pending = db.prepare(`SELECT * FROM matches WHERE status = 'submitted' AND (home_team_id = ? OR away_team_id = ?) ORDER BY id LIMIT 1`).get(row.id, row.id) as MatchRow | undefined;
+    if (pending && !['rename_player', 'edit_player', 'notes', 'set_colors', 'set_crest', 'rename_team'].includes(action.type)) {
+      const other = getTeamRow(pending.home_team_id === row.id ? pending.away_team_id : pending.home_team_id)!;
+      const who = confirmerOf(pending);
+      return res.status(409).json({
+        error: `The report of ${row.name}'s game against ${other.name} is awaiting confirmation by ${who === req.coach!.id ? 'you' : coachName(who)}. The roster is locked until it is confirmed or rejected.`,
+        matchId: pending.id,
+      });
     }
     const rules = rulesFor(row);
     const { team, message } = applyTeamAction(parseTeam(row), action, rules);
@@ -1946,6 +1972,8 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     homeId: number; awayId: number; sides: Side[]; readOnly: boolean; rules: Ruleset; rulesFrom: string;
     match: ReturnType<typeof matchSummary> | null; practice: { id: number; ownerId: number } | null;
     state: BoardState; version: number;
+    /** Two different coaches play the sides, so both press Start the match before it begins. */
+    needsReady: boolean;
     save: (state: BoardState) => number;
   }
   type PracticeRow = { id: number; coach_id: number; home_team_id: number; away_team_id: number; ruleset_id: number | null; state: string; version: number; updated_at: string };
@@ -1997,6 +2025,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     return {
       homeId: m.home_team_id, awayId: m.away_team_id, sides: boardSides(req, m), readOnly,
       rules, rulesFrom: matchRulesFrom(m), match: matchSummary(m), practice: null, state, version,
+      needsReady: playerOfSide(m, 'home') !== playerOfSide(m, 'away'),
       save: (next) => {
         db.prepare(`UPDATE boards SET state = ?, version = version + 1, updated_at = datetime('now') WHERE match_id = ?`).run(JSON.stringify(next), m.id);
         return (db.prepare('SELECT version FROM boards WHERE match_id = ?').get(m.id) as { version: number }).version;
@@ -2008,7 +2037,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     homeId: row.home_team_id, awayId: row.away_team_id,
     sides: row.coach_id === req.coach!.id || req.coach!.is_admin === 1 ? ['home', 'away'] : [], readOnly: false,
     rules: practiceRules(row), rulesFrom: row.ruleset_id && getRuleset(row.ruleset_id) ? 'the ruleset picked for this practice pitch' : "the home team's ruleset",
-    match: null, practice: { id: row.id, ownerId: row.coach_id },
+    match: null, practice: { id: row.id, ownerId: row.coach_id }, needsReady: false,
     state: loadBoard(row.state, row.home_team_id, row.away_team_id), version: row.version,
     save: (next) => {
       db.prepare(`UPDATE practice_boards SET state = ?, version = version + 1, updated_at = datetime('now') WHERE id = ?`).run(JSON.stringify(next), row.id);
@@ -2019,7 +2048,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     const { undo, ...rest } = b.state;
     return {
       version: b.version, now: new Date().toISOString(), state: { ...rest, undoSide: undo.length ? undo[undo.length - 1].side : null },
-      match: b.match, practice: b.practice,
+      match: b.match, practice: b.practice, needsReady: b.needsReady,
       homeTeam: parseTeam(getTeamRow(b.homeId)!), awayTeam: parseTeam(getTeamRow(b.awayId)!),
       sides: b.sides, readOnly: b.readOnly,
       rules: { name: b.rules.name, playersOnPitch: b.rules.playersOnPitch, sppAwards: b.rules.sppAwards, injuries: b.rules.injuries, from: b.rulesFrom },
@@ -2065,6 +2094,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
       const next = applyBoardAction(b.state, action, {
         side, who: req.coach!.name, roster: { home: roster(b.homeId), away: roster(b.awayId) },
         profiles, injuries: b.rules.injuries === 'sevens' ? 'sevens' : 'core', playersOnPitch: b.rules.playersOnPitch,
+        needsReady: b.needsReady, admin: req.coach!.is_admin === 1,
       });
       return { ...b, state: next, version: b.save(next) };
     });

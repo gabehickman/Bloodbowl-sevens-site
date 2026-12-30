@@ -1,6 +1,6 @@
 /** Coaches flag rules problems on the virtual pitch; the commissioner sees them with a copy of the board. */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { Coach, HYBRID, lineman, refused, teamBody, TestServer, times } from './helpers.ts';
+import { Coach, HYBRID, lineman, refused, teamBody, TestServer, startMatch, times } from './helpers.ts';
 
 describe('reporting a rules problem from the pitch', () => {
   const srv = new TestServer();
@@ -23,6 +23,7 @@ describe('reporting a rules problem from the pitch', () => {
 
   it('saves the note, the roll flagged and a copy of the pitch', async () => {
     await bob.ok('POST', `/boards/${match}/action`, { action: { type: 'auto_assign' } });
+    await startMatch(bob, ana, match);
     const rolled = await bob.ok('POST', `/boards/${match}/action`, { action: { type: 'weather' } });
     const n = rolled.state.log[rolled.state.log.length - 1].n;
     refused(await bob.post(`/boards/${match}/report`, { message: '  ' }), 400, 'what the pitch got wrong');

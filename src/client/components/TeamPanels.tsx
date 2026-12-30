@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Modal, gp } from '../util.tsx';
-import { getRoster, categoryName } from '../../shared/rules.ts';
+import { getRoster, categoryName, skillInfo } from '../../shared/rules.ts';
+import { SkillPicker, SkillText } from './SkillPicker.tsx';
 import { SEVENS_ADVANCEMENT } from '../../shared/config.ts';
 import {
   activePlayers, callUpCandidates, eligibleSkills, isLinemanType, offseasonRollsDue, playerValue, redraftBreakdown, rehireCost, rerollDraftCost,
@@ -115,12 +116,9 @@ export function SevensPanel({ team, rules, act }: { team: Team; rules: Ruleset; 
           {player && ['Your pick', "Opponent's pick", 'Your second pick'].map((label, i) => (
             <div key={i} className="field" style={{ margin: 0 }}>
               <label>{label}</label>
-              <select value={picks[i]} onChange={(e) => setPicks(picks.map((x, j) => (j === i ? e.target.value : i === 0 ? '' : x)))}>
-                <option value="">— skill —</option>
-                {primaryPool
-                  .filter((s) => (i === 0 || s.category === firstCat) && !picks.some((x, j) => j !== i && x === s.name))
-                  .map((s) => <option key={s.name} value={s.name}>{s.name} ({categoryName(s.category)})</option>)}
-              </select>
+              <SkillPicker label={label} value={picks[i]}
+                options={primaryPool.filter((s) => (i === 0 || s.category === firstCat) && !picks.some((x, j) => j !== i && x === s.name))}
+                onChange={(v) => setPicks(picks.map((x, j) => (j === i ? v : i === 0 ? '' : x)))} />
             </div>
           ))}
           <div className="btn-row">
@@ -155,9 +153,10 @@ export function SevensPanel({ team, rules, act }: { team: Team; rules: Ruleset; 
               <span><strong>#{secPlayer.number} {secPlayer.name}</strong>: keep one.</span>
               <div className="btn-row">
                 {t.secondaryOptions.map((s) => (
-                  <button key={s} className="primary" onClick={() => act({ type: 'sevens_secondary_pick', skill: s })}>{s}</button>
+                  <button key={s} className="primary" title={skillInfo(s)?.summary} onClick={() => act({ type: 'sevens_secondary_pick', skill: s })}>{s}</button>
                 ))}
               </div>
+              <div className="skill-texts">{t.secondaryOptions.map((s) => <SkillText key={s} name={s} />)}</div>
             </div>
           )}
         </div>

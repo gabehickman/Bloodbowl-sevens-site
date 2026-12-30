@@ -268,6 +268,9 @@ describe('team images, teams per coach and the virtual pitch', () => {
     const outsider = new Client();
     await outsider.call('POST', '/auth/register', { name: 'Eve', pin: '3333' });
     expect((await outsider.call('POST', `/boards/${m}/action`, { action: { type: 'end_turn' } })).status).toBe(403);
+    expect((await dan.call('POST', `/boards/${m}/action`, { action: { type: 'end_turn' } })).data.error).toMatch(/Start the match/);
+    await cara.call('POST', `/boards/${m}/action`, { action: { type: 'ready', ready: true } });
+    await dan.call('POST', `/boards/${m}/action`, { action: { type: 'ready', ready: true } });
     expect((await dan.call('POST', `/boards/${m}/action`, { action: { type: 'end_turn' } })).data.error).toMatch(/your turn/);
     const filled = await cara.call('POST', `/boards/${m}/action`, { action: { type: 'auto_assign' } });
     expect(filled.data.state.pieces.filter((p: { side: string; playerId: string | null }) => p.side === 'home' && p.playerId)).toHaveLength(7);

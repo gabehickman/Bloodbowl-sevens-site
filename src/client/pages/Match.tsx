@@ -149,16 +149,18 @@ export function MatchPage() {
         <div className="pitch-cta">
           <IconPitch size={36} />
           <div style={{ minWidth: 0, flex: '1 1 220px' }}>
-            <b>{data.status === 'scheduled' ? "Can't meet in person?" : 'Virtual pitch'}</b>
+            <b>{data.online === 'live' ? <><span className="live-pill">Live</span> Being played online</> : data.status === 'scheduled' ? "Can't meet in person?" : 'Virtual pitch'}</b>
             <div className="muted">
-              {data.status === 'scheduled'
-                ? 'Play this match on the shared online pitch: move your pieces, roll dice and track turns together. Enter the result here afterwards.'
+              {data.online === 'live' ? 'Both coaches started this match on the virtual pitch. Anyone can watch.'
+                : data.online === 'waiting' ? 'One coach has pressed Start the match on the virtual pitch: it begins when the other one does too.'
+                : data.status === 'scheduled'
+                ? 'Play this match on the shared online pitch: move your pieces, roll dice and track turns together. Both coaches press Start the match there to begin. Enter the result here afterwards.'
                 : 'Look back at the online pitch for this match.'}
             </div>
           </div>
           <div className="btn-row">
             {data.status === 'scheduled' && <Link className="btn ghost" to="/practice">Practise first</Link>}
-            <Link className="btn primary" to={`/matches/${id}/board`}>{data.status === 'scheduled' ? 'Play online' : 'Open pitch'}</Link>
+            <Link className="btn primary" to={`/matches/${id}/board`}>{data.online === 'live' ? 'Go to the pitch' : data.status === 'scheduled' ? 'Play online' : 'Open pitch'}</Link>
           </div>
         </div>
       )}
@@ -166,7 +168,7 @@ export function MatchPage() {
       {data.status === 'submitted' && data.report && (
         <>
           <div className="alert warn">
-            Result submitted — waiting for {data.submittedBy === me?.id ? 'your opponent' : 'you'} to confirm. Nothing changes on the rosters until it is confirmed.
+            Result submitted — waiting for {data.waitingFor ? (data.waitingFor.coachId === me?.id ? 'you' : data.waitingFor.coachName) : data.submittedBy === me?.id ? 'your opponent' : 'you'} to confirm. Nothing changes on the rosters until it is confirmed, and both rosters are locked meanwhile.
           </div>
           <div className="row" style={{ marginBottom: '1rem' }}>
             {data.canConfirm && <button className="primary" onClick={() => run(() => api.post(`/matches/${id}/confirm`), 'Result confirmed and applied to both rosters.')}>Confirm result</button>}

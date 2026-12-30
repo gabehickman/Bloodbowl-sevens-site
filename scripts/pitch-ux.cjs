@@ -68,6 +68,9 @@ async function setup() {
   const match = (await hana.call('POST', '/matches', { homeTeamId: humans, awayTeamId: orcs })).id;
   const bigMatch = (await hana.call('POST', '/matches', { homeTeamId: bigHumans, awayTeamId: bigOrcs })).id;
   const practice = (await hana.call('POST', '/practice', { homeTeamId: humans, awayTeamId: orcs })).id;
+  // the 11-a-side match is started straight away; the Sevens one is started on the screens
+  await hana.call('POST', `/boards/${bigMatch}/action`, { action: { type: 'ready', ready: true } });
+  await ari.call('POST', `/boards/${bigMatch}/action`, { action: { type: 'ready', ready: true } });
   return { match, bigMatch, practice };
 }
 
@@ -198,6 +201,30 @@ async function inView(page, locator, what) {
   await a.goto(url(M));
   await h.waitForSelector('.pitch .piece');
   await a.waitForSelector('.pitch .piece');
+
+  await step('both coaches press Start the match before the dice unlock', async () => {
+    await h.waitForSelector('.start-gate');
+    check(!(await h.locator('.dice-buttons button:has-text("2 Block")').count()), 'laptop: the dice work before the match has started');
+    check(!(await a.locator('.start-gate button:has-text("Start without waiting")').count()), 'desktop: an ordinary coach is offered the commissioner\'s start');
+    await inView(h, h.locator('.start-gate button:has-text("Start the match")'), 'laptop: the Start the match button');
+    await h.click('.start-gate button:has-text("Start the match")');
+    await a.waitForSelector('.sg-side.is-ready', { timeout: 6000 });
+    check((await a.locator('.start-gate').innerText()).includes('Ready'), 'desktop: the away coach does not see that the home coach is ready');
+    await review(a, 'desktop: waiting for the away coach');
+    await snap(a, 'start-gate');
+    await a.click('.start-gate button:has-text("Start the match")');
+    await h.waitForSelector('.start-gate', { state: 'detached', timeout: 6000 });
+    await a.waitForSelector('.start-gate', { state: 'detached', timeout: 6000 });
+    await h.waitForSelector('.dice-buttons button:has-text("2 Block")');
+    check(!!(await board('hana', M)).state.started, 'the match did not start after both coaches pressed Start');
+  });
+  // (with ONLY set the step above may be skipped: start the match anyway)
+  if (!(await board('hana', M)).state.started) {
+    await API.hana.call('POST', `/boards/${M}/action`, { action: { type: 'ready', ready: true } });
+    await API.ari.call('POST', `/boards/${M}/action`, { action: { type: 'ready', ready: true } });
+    await h.reload(); await a.reload();
+    await h.waitForSelector('.pitch .piece'); await a.waitForSelector('.pitch .piece');
+  }
 
   await step('the pitch and the dice fit the screen', async () => {
     for (const [p, n] of [[h, 'laptop'], [a, 'desktop']]) {

@@ -108,7 +108,14 @@ export interface BoardState {
   argueBanned?: Record<Side, boolean>;
   /** A block result being applied: where the pushed player goes, then whether the blocker follows up. */
   push?: PendingPush | null;
+  /** The match has started: both coaches pressed Start the match (or one coach plays both sides). */
+  started?: boolean;
+  /** Which coaches have pressed Start the match. */
+  ready?: Record<Side, boolean>;
 }
+
+/** What coaches may do on the pitch before the match starts: line up, set up, talk, and say they are ready. */
+export const BEFORE_START: BoardAction['type'][] = ['assign', 'auto_assign', 'add_piece', 'remove_piece', 'move', 'reset_positions', 'note', 'undo', 'ready', 'force_start', 'refit'];
 
 /**
  * A Push Back in progress. `stage: 'square'`: the chooser picks where `current` is pushed (one of `options`,
@@ -163,6 +170,8 @@ export type BoardAction =
   | { type: 'reset_positions' }
   | { type: 'note'; text: string }
   | { type: 'undo' }
+  | { type: 'ready'; ready: boolean }
+  | { type: 'force_start' }
   | { type: 'award'; pieceId: string; kind: AwardKind }
   | { type: 'unaward'; eventId: number }
   | { type: 'moved'; pieceId: string; moved: boolean }
@@ -269,6 +278,7 @@ export function newBoard(playersOnPitch: number, rerolls: Record<Side, number>, 
     score: [0, 0], rerolls: { ...rerolls }, log: [], seq: 0, undo: [],
     events: [], eventSeq: 0, timer: { seconds: DEFAULT_TURN_SECONDS, force: false, startedAt: null }, ruler: null,
     weather: null, startRerolls: { ...rerolls }, apothecaries: { ...apothecaries }, kickoff: null,
+    started: false, ready: { home: false, away: false },
   };
 }
 
@@ -287,6 +297,9 @@ export function normalizeBoard(s: BoardState): BoardState {
   s.kickoff ??= null;
   s.veteranUsed ??= { home: false, away: false };
   s.argueBanned ??= { home: false, away: false };
+  s.ready ??= { home: false, away: false };
+  // a pitch from before the start check that had been used is a game already under way
+  s.started ??= s.seq > 0;
   return s;
 }
 
@@ -451,6 +464,13 @@ export interface ActContext {
   injuries?: 'core' | 'sevens';
   /** Players a side fields, from the match's ruleset: 7 means the Sevens rules (Spike! Journal 22). */
   playersOnPitch?: number;
+  /**
+   * Two different coaches play the sides, so the match only starts once both press Start the match.
+   * Off for a practice pitch, or when one coach plays both teams.
+   */
+  needsReady?: boolean;
+  /** The coach acting is the commissioner, who can start a match without waiting. */
+  admin?: boolean;
 }
 
 const inside = (s: BoardState, x: number, y: number) => Number.isInteger(x) && Number.isInteger(y) && x >= 0 && y >= 0 && x < s.length && y < s.width;
@@ -725,7 +745,33 @@ export function applyBoardAction(input: BoardState, action: BoardAction, ctx: Ac
     return `It lands in ${sq({ x, y })}${on ? `, on ${label(on)}` : ''}.`;
   };
 
+  if (!s.started && !BEFORE_START.includes(action.type)) {
+    if (ctx.needsReady) {
+      const waiting = (['home', 'away'] as const).filter((x) => !s.ready![x]);
+      throw new BoardError(`The match has not started yet: ${waiting.length === 2 ? 'both coaches press' : `the ${waiting[0]} coach presses`} Start the match first. Until then you can line up, set up and talk.`);
+    }
+    s.started = true; // one coach plays both sides: the first move of the game starts it
+  }
+
   switch (action.type) {
+    case 'ready': {
+      if (s.started) throw new BoardError('The match has already started.');
+      if (!ctx.needsReady) throw new BoardError('No need to wait here: just start playing.');
+      s.ready![side] = !!action.ready;
+      const other: Side = side === 'home' ? 'away' : 'home';
+      if (s.ready!.home && s.ready!.away) {
+        s.started = true;
+        say('is ready too. Both coaches are ready: the match starts!');
+      } else say(action.ready ? `is ready to start the match. Waiting for the ${other} coach.` : 'is not ready after all.');
+      return s;
+    }
+    case 'force_start': {
+      if (s.started) throw new BoardError('The match has already started.');
+      if (!ctx.admin) throw new BoardError('Only the commissioner can start a match without both coaches.');
+      s.started = true;
+      say('started the match without waiting for both coaches (commissioner).');
+      return s;
+    }
     case 'assign': {
       const p = piece(action.pieceId);
       if (action.playerId != null) {
@@ -1542,7 +1588,8 @@ export function applyBoardAction(input: BoardState, action: BoardAction, ctx: Ac
       if (!last) throw new BoardError('Nothing to undo.');
       if (last.side !== side) throw new BoardError('The last change was made by your opponent.');
       const restored = JSON.parse(last.snapshot) as Omit<BoardState, 'undo' | 'log'>;
-      const next: BoardState = { ...restored, log: s.log, undo: s.undo.slice(0, -1), seq: s.seq };
+      // undo never takes back the start of the match
+      const next: BoardState = { ...restored, log: s.log, undo: s.undo.slice(0, -1), seq: s.seq, started: s.started, ready: s.ready };
       const msg = { n: next.seq + 1, at, side, who: ctx.who, text: 'undid their last change.' };
       next.seq++;
       next.log = [...next.log, msg].slice(-LOG_LIMIT);

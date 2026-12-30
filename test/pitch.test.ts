@@ -4,7 +4,7 @@
  * one coach plays both sides.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { Coach, HYBRID, TestServer, lineman, refused, teamBody, times } from './helpers.ts';
+import { Coach, HYBRID, TestServer, lineman, refused, teamBody, startMatch, times } from './helpers.ts';
 
 describe('virtual pitch tools', () => {
   const srv = new TestServer();
@@ -31,6 +31,7 @@ describe('virtual pitch tools', () => {
   });
 
   it('sends Star Player Points credited on the pitch to the match page', async () => {
+    await startMatch(bob, cat, match);
     await act(bob, { type: 'auto_assign' });
     await act(cat, { type: 'auto_assign' });
     const s = await bob.ok('GET', `/boards/${match}`);

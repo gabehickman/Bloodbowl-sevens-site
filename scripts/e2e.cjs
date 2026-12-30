@@ -98,6 +98,24 @@ const pick = async (scope, re) => {
 };
 
 /** After "Roll <category>" (a random Primary skill): keep the first of the two rolled skills (the same one twice is gained at once). */
+/** Opens a skill picker, hovers a skill to check its rule text shows in the list, and takes it. */
+async function pickSkill(picker, shotName) {
+  const page = picker.page();
+  await picker.locator('.sp-trigger').click();
+  const opts = picker.locator('.sp-opt');
+  await opts.first().waitFor();
+  const target = (await opts.count()) > 1 ? opts.nth(1) : opts.first();
+  const name = (await target.locator('span').first().innerText()).trim();
+  await target.hover();
+  const preview = picker.locator('.sp-preview');
+  const text = (await preview.innerText()).trim();
+  if (!text.startsWith(name) || text.length < name.length + 15) errors.push(`Skill picker: hovering ${name} shows "${text.slice(0, 60)}" instead of its rule text`);
+  if (shotName) await snap(page, shotName, false);
+  await target.click();
+  await picker.locator('.sp-chosen').waitFor();
+  return name;
+}
+
 async function keepRolledSkill(page, shotName) {
   const take = page.locator('.modal button', { hasText: /^Take [A-Z]/ }).first();
   for (let i = 0; i < 40; i++) {
@@ -406,13 +424,22 @@ let browser;
   await a.waitForSelector('.hover-card table.stat-table');
   if ((await a.locator('.hover-card .stat-table th').count()) !== 5) errors.push('Pitch hover card has no MA ST AG PA AV table');
   await snap(a, 'board-hover', false);
-  await a.click('.dice-buttons button:has-text("2 Block")');
-  await a.click('.dice-buttons button:has-text("D6") >> nth=0');
-  await a.waitForTimeout(300);
+  // two coaches: the dice and turns wait until both press Start the match
+  if (!(await a.locator('.start-gate').count())) errors.push('No start check on a pitch between two coaches');
+  if (await a.locator('.dice-buttons button:has-text("2 Block")').count()) errors.push('The dice work before both coaches started the match');
+  await a.click('.start-gate button:has-text("Start the match")');
+  await a.waitForSelector('.sg-side.is-ready');
+  await snap(a, 'board-start-gate', false);
   const b2 = await mk();
   await login(b2, 'Sam', '5678');
   await b2.goto(boardUrl);
   await b2.waitForSelector('.pitch .piece');
+  await b2.waitForSelector('.start-gate .sg-side.is-ready');
+  await b2.click('.start-gate button:has-text("Start the match")');
+  await a.waitForSelector('.start-gate', { state: 'detached', timeout: 6000 });
+  await a.click('.dice-buttons button:has-text("2 Block")');
+  await a.click('.dice-buttons button:has-text("D6") >> nth=0');
+  await a.waitForTimeout(300);
   if (await b2.locator('button:has-text("End turn")').count()) errors.push('Away coach can end the home turn');
   await a.click('button:has-text("End turn")');
   await b2.waitForSelector('button:has-text("End turn")', { timeout: 6000 });
@@ -462,7 +489,7 @@ let browser;
   if (await a.locator('button:has-text("Primary route")').count()) {
     await a.click('button:has-text("Primary route")');
     await a.locator('.level-panel select').first().selectOption({ index: 1 });
-    for (let i = 1; i <= 3; i++) await a.locator('.level-panel select').nth(i).selectOption({ index: 1 });
+    for (let i = 0; i < 3; i++) await pickSkill(a.locator('.level-panel .skill-picker').nth(i), i === 0 ? 'sevens-skill-text' : undefined);
     await snap(a, 'sevens-primary');
     await a.click('button:has-text("Roll D3")');
     await a.waitForTimeout(500);
@@ -1046,7 +1073,7 @@ let browser;
       await row1.locator('button.level-up').click();
     }
     const chosen = a.locator('.modal .advance-option', { hasText: 'Chosen Primary skill' });
-    await chosen.locator('select').selectOption({ index: 1 });
+    await pickSkill(chosen.locator('.skill-picker'), 'level-up-skill-text');
     await chosen.locator('button:has-text("Take")').click();
     await a.waitForSelector('.modal', { state: 'detached' });
     await row1.locator('button.level-up').click();
@@ -1055,7 +1082,7 @@ let browser;
     await snap(a, 'characteristic-roll', false);
     const plus = a.locator('.modal button:has-text("+1")');
     if (await plus.count()) await plus.first().click();
-    else { await a.locator('.modal select').first().selectOption({ index: 1 }); await a.click('.modal button:has-text("Take primary")'); }
+    else { await pickSkill(a.locator('.modal .skill-picker').first()); await a.click('.modal button:has-text("Take primary")'); }
     await a.waitForSelector('.modal', { state: 'detached' });
     // undo that advancement from the commissioner panel
     await a.click('button:has-text("Adjust")');

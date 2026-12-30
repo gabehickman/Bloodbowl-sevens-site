@@ -108,6 +108,10 @@ export interface MatchSummary {
   walkover?: boolean; bothLose?: boolean;
   /** Teams lent to another coach for this match: that coach plays the side. */
   loans?: Partial<Record<'home' | 'away', { coachId: number; coachName: string }>>;
+  /** On the virtual pitch: 'live' once both coaches started it, 'waiting' while one has pressed Start the match. */
+  online?: 'live' | 'waiting' | null;
+  /** A submitted report: the coach who has to confirm it. */
+  waitingFor?: { coachId: number; coachName: string } | null;
 }
 
 /** Today as YYYY-MM-DD in the viewer's own time zone. */
@@ -117,7 +121,7 @@ export const fmtDay = (s: string) => new Date(`${s}T12:00:00`).toLocaleDateStrin
 // a scheduled game already shows a big "vs": nothing to add
 const STATUS_LABEL: Record<string, string> = { scheduled: '', submitted: 'awaiting confirmation', confirmed: 'full time', void: 'void', forfeit: 'walkover' };
 
-export function Fixture({ m, showComp = false, label }: { m: MatchSummary; showComp?: boolean; label?: string }) {
+export function Fixture({ m, showComp = false, label, to }: { m: MatchSummary; showComp?: boolean; label?: string; to?: string }) {
   const side = (s: MatchSide | null, away = false) => {
     const loan = m.loans?.[away ? 'away' : 'home'];
     return (
@@ -132,14 +136,17 @@ export function Fixture({ m, showComp = false, label }: { m: MatchSummary; showC
     );
   };
   return (
-    <Link to={`/matches/${m.id}`} className="fixture">
+    <Link to={to ?? `/matches/${m.id}`} className="fixture">
       {side(m.home)}
       <div className="mid">
         {m.score ? `${m.score[0]} – ${m.score[1]}` : <span style={{ fontSize: '0.9rem' }}>VS</span>}
         <small className={m.status === 'submitted' ? '' : 'muted'} style={m.status === 'submitted' ? { color: 'var(--warn-ink, var(--warn))' } : undefined}>
           {label ?? (showComp && m.competitionName ? `${m.competitionName}${m.round ? ` · R${m.round}` : ''}` : m.round ? `Round ${m.round}` : m.competitionName ? '' : 'Friendly')}
           {m.status !== 'confirmed' && (m.bothLose || STATUS_LABEL[m.status] !== '') ? ` ${m.bothLose ? 'not played' : STATUS_LABEL[m.status] ?? m.status}` : ''}
+          {m.status === 'submitted' && m.waitingFor ? ` by ${m.waitingFor.coachName}` : ''}
         </small>
+        {m.online === 'live' && <span className="live-pill" title="Being played on the virtual pitch right now">Live online</span>}
+        {m.online === 'waiting' && <span className="live-pill waiting" title="One coach has pressed Start the match on the virtual pitch">Waiting to kick off</span>}
         {m.playBy && m.status === 'scheduled' && (
           <small className={localToday() > m.playBy ? 'overdue' : 'muted'}>{localToday() > m.playBy ? 'overdue · ' : ''}play by {fmtDay(m.playBy)}</small>
         )}

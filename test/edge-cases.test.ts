@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { hashPin } from '../src/server/auth.ts';
 import { buildNewTeam } from '../src/shared/engine.ts';
 import { PRESETS } from '../src/shared/ruleset.ts';
-import { CLASSIC, Coach, HYBRID, lineman, OFFICIAL, PNG_1PX, refused, report, teamBody, TestServer, times } from './helpers.ts';
+import { CLASSIC, Coach, HYBRID, lineman, OFFICIAL, PNG_1PX, refused, report, teamBody, TestServer, startMatch, times } from './helpers.ts';
 import type { Team } from '../src/shared/types.ts';
 
 vi.setConfig({ testTimeout: 60_000 });
@@ -217,6 +217,7 @@ describe('more of the virtual pitch', () => {
 
   it('handles both coaches acting at the same moment without losing anything', async () => {
     match = (await bob.ok('POST', '/matches', { homeTeamId: ids.bob, awayTeamId: ids.dan })).id;
+    await startMatch(bob, dan, match);
     const v0 = (await bob.ok('GET', `/boards/${match}`)).version;
     const results = await Promise.all(Array.from({ length: 20 }, (_, i) => act(i % 2 ? dan : bob, { type: 'roll', kind: 'd6' })));
     expect(results.every((r) => r.status === 200)).toBe(true);
