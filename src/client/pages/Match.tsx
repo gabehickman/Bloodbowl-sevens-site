@@ -6,7 +6,7 @@ import { Errors, Loading, fmtDate, gp, roll, rollDice, useApi } from '../util.ts
 import { getRoster } from '../../shared/rules.ts';
 import { POSTGAME } from '../../shared/config.ts';
 import type { Ruleset } from '../../shared/ruleset.ts';
-import { activePlayers, type TeamValue } from '../../shared/engine.ts';
+import { activePlayers, compareNumbers, type TeamValue } from '../../shared/engine.ts';
 import {
   ALL_INJURIES, computeWinnings, finalScore, rollExpensiveMistakes, injuryOptions, mvpAllowance, sideScore, sppFor, teamAwards, validateReport,
   type MatchReport, type PlayerLine, type SideReport,
@@ -394,7 +394,7 @@ function SideForm({ team, side, setSide, rules, options, title, mvpMax }: {
   team: Team; side: SideReport; setSide: (s: SideReport) => void; rules: Ruleset; options: ReturnType<typeof injuryOptions>; title: string; mvpMax: number;
 }) {
   const roster = getRoster(team.rosterId)!;
-  const players = activePlayers(team).sort((a, b) => a.number - b.number);
+  const players = activePlayers(team).sort((a, b) => compareNumbers(a.number, b.number));
   const line = (pid: string) => side.players[pid] ?? {};
   const set = (pid: string, patch: Partial<PlayerLine>) => {
     let players2 = { ...side.players, [pid]: { ...line(pid), ...patch } };

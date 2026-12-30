@@ -8,6 +8,8 @@ import { cleanCrest } from './crest.ts';
 import type { PitchProfile } from './pitchRules.ts';
 import { baseSkillName, categoryName, getPosition, getRoster, SKILLS } from './rules.ts';
 import { emptyCareer, STATS, type Advancement, type Player, type Position, type SkillDef, type StatKey, type Team, type TeamRoster } from './types.ts';
+import { SHIRT_NUMBER, compareNumbers, shirtNumber } from './numbers.ts';
+export { SHIRT_NUMBER, compareNumbers, shirtNumber };
 
 export class RuleError extends Error {
   constructor(message: string, public details: string[] = []) {
@@ -167,7 +169,7 @@ export function compositionErrors(team: Team, rules: Ruleset = DEFAULT_RULESET):
   if (team.assistantCoaches > rules.maxAssistantCoaches) errors.push(`At most ${rules.maxAssistantCoaches} Assistant Coaches.`);
   if (team.cheerleaders > rules.maxCheerleaders) errors.push(`At most ${rules.maxCheerleaders} Cheerleaders.`);
   if (team.dedicatedFans < 1 || team.dedicatedFans > rules.dedicatedFansMax) errors.push(`Dedicated Fans must stay between 1 and ${rules.dedicatedFansMax}.`);
-  const numbers = active.map((p) => p.number);
+  const numbers = active.map((p) => shirtNumber(p.number));
   const dupes = numbers.filter((n, i) => numbers.indexOf(n) !== i);
   if (dupes.length) errors.push(`Duplicate shirt numbers: ${[...new Set(dupes)].join(', ')}.`);
   if (team.treasury < 0) errors.push('Treasury cannot go below 0 gp.');
@@ -177,7 +179,7 @@ export function compositionErrors(team: Team, rules: Ruleset = DEFAULT_RULESET):
 export interface NewTeamRequest {
   name: string;
   rosterId: string;
-  players: { positionId: string; name?: string; number?: number }[];
+  players: { positionId: string; name?: string; number?: string | number }[];
   /** Index into players of the team's Veteran. */
   veteranIndex: number | null;
   rerolls: number;
@@ -202,11 +204,24 @@ export function creationCost(req: NewTeamRequest, rules: Ruleset = DEFAULT_RULES
   return { players, rerolls, staff, fans, total, remaining: rules.budget - total };
 }
 
-export function newPlayer(team: Team, positionId: string, name: string | undefined, number: number | undefined, cost: number): Player {
+/** Why a shirt number cannot be used for this player, or null when it can. */
+export function shirtNumberProblem(team: Team, number: unknown, playerId?: string): string | null {
+  const n = shirtNumber(number);
+  if (!n) return 'Give the player a shirt number.';
+  if (!SHIRT_NUMBER.test(n)) return `Shirt numbers are one or two digits (0–99, or 00); "${n.slice(0, 6)}" isn't one.`;
+  if (activePlayers(team).some((x) => x.id !== playerId && shirtNumber(x.number) === n)) return `Number ${n} is already taken on this team.`;
+  return null;
+}
+
+export function newPlayer(team: Team, positionId: string, name: string | undefined, number: string | number | undefined, cost: number): Player {
   team.seq += 1;
-  const used = new Set(activePlayers(team).map((p) => p.number));
-  let n = number && number > 0 && number < 100 && !used.has(number) ? number : 1;
-  while (used.has(n)) n++;
+  const used = new Set(activePlayers(team).map((p) => shirtNumber(p.number)));
+  let n = shirtNumber(number);
+  if (!SHIRT_NUMBER.test(n) || used.has(n)) {
+    let i = 1;
+    while (used.has(String(i)) && i < 99) i++;
+    n = String(i);
+  }
   return {
     id: `p${team.seq}`,
     number: n,
@@ -240,6 +255,11 @@ export function buildNewTeam(req: NewTeamRequest, rules: Ruleset = DEFAULT_RULES
   }
   if (!Array.isArray(req.players)) throw new RuleError('Invalid roster.', ['No players given.']);
   for (const p of req.players) if (!getPosition(roster.id, p.positionId)) errors.push(`Unknown position ${p.positionId}.`);
+  // shirt numbers chosen at the draft: one or two digits each, no two the same (names may repeat)
+  const chosen = req.players.map((p) => (p.number === undefined || p.number === null ? '' : shirtNumber(p.number)));
+  chosen.forEach((n, i) => { if (n && !SHIRT_NUMBER.test(n)) errors.push(`Player ${i + 1}: shirt numbers are one or two digits (0–99, or 00).`); });
+  const taken = chosen.filter((n, i) => n && chosen.indexOf(n) !== i);
+  if (taken.length) errors.push(`Two players can't share a number: ${[...new Set(taken)].join(', ')}.`);
   if (req.players.length < rules.minPlayers) errors.push(`You need at least ${rules.minPlayers} players (have ${req.players.length}).`);
   if (rules.veteranRequired && req.players.length) {
     const v = req.veteranIndex != null ? req.players[req.veteranIndex] : undefined;
@@ -267,9 +287,19 @@ export function buildNewTeam(req: NewTeamRequest, rules: Ruleset = DEFAULT_RULES
     season: 1,
     rulesetId: rules.id,
   };
+  // numbers chosen at the draft come first; a player without one gets the lowest number nobody chose
+  const wanted = new Set(req.players.map((p) => shirtNumber(p.number)).filter((n) => SHIRT_NUMBER.test(n)));
+  const numbers = req.players.map((p) => {
+    const n = shirtNumber(p.number);
+    if (SHIRT_NUMBER.test(n)) return n;
+    let i = 1;
+    while (wanted.has(String(i)) && i < 99) i++;
+    wanted.add(String(i));
+    return String(i);
+  });
   req.players.forEach((p, i) => {
     const pos = getPosition(roster.id, p.positionId)!;
-    const np = newPlayer(team, pos.id, p.name, p.number, pos.cost);
+    const np = newPlayer(team, pos.id, p.name, numbers[i], pos.cost);
     team.players.push(np);
     if (rules.veteranRequired && i === req.veteranIndex) team.veteranId = np.id;
   });
@@ -370,7 +400,7 @@ export const offseasonRollsDue = (team: Team, rules: Ruleset = DEFAULT_RULESET) 
 type Staff = 'apothecary' | 'assistantCoaches' | 'cheerleaders';
 
 export type TeamAction =
-  | { type: 'hire'; positionId: string; name?: string; number?: number }
+  | { type: 'hire'; positionId: string; name?: string; number?: string | number }
   | { type: 'fire'; playerId: string }
   | { type: 'buy_reroll' }
   | { type: 'buy_staff'; staff: Staff }
@@ -389,8 +419,8 @@ export type TeamAction =
   | { type: 'sevens_forfeit' }
   | { type: 'pro_offer'; playerId: string; keep: boolean }
   // misc
-  | { type: 'edit_player'; playerId: string; name?: string; number?: number }
-  | { type: 'rename_player'; playerId: string; name?: string; number?: number }
+  | { type: 'edit_player'; playerId: string; name?: string; number?: string | number }
+  | { type: 'rename_player'; playerId: string; name?: string; number?: string | number }
   | { type: 'rename_team'; name: string }
   | { type: 'set_colors'; primary: string; secondary: string }
   | { type: 'set_crest'; crest: unknown }
@@ -474,10 +504,9 @@ export function applyTeamAction(
     case 'hire': {
       const pos = getPosition(team.rosterId, action.positionId);
       if (!pos) throw new RuleError('Unknown position.');
-      if (action.number != null) {
-        const n = Math.trunc(Number(action.number));
-        if (!(n >= 1 && n <= 99)) throw new RuleError('Shirt numbers run from 1 to 99.');
-        if (activePlayers(team).some((x) => x.number === n)) throw new RuleError(`Number ${n} is already taken.`);
+      if (action.number != null && shirtNumber(action.number) !== '') {
+        const problem = shirtNumberProblem(team, action.number);
+        if (problem) throw new RuleError(problem);
       }
       spend(pos.cost, pos.name);
       const p = newPlayer(team, pos.id, action.name, action.number, pos.cost);
@@ -711,10 +740,9 @@ export function applyTeamAction(
       const before = `#${p.number} ${p.name}`;
       if (action.name !== undefined) p.name = String(action.name).trim().slice(0, 40) || p.name;
       if (action.number !== undefined) {
-        const n = Math.trunc(Number(action.number));
-        if (!(n >= 1 && n <= 99)) throw new RuleError('Shirt numbers run from 1 to 99.');
-        if (activePlayers(team).some((x) => x.id !== p.id && x.number === n)) throw new RuleError(`Number ${n} is already taken.`);
-        p.number = n;
+        const problem = shirtNumberProblem(team, action.number, p.id);
+        if (problem) throw new RuleError(problem);
+        p.number = shirtNumber(action.number);
       }
       const after = `#${p.number} ${p.name}`;
       return { team, message: after === before ? '' : `${before} is now ${after}.` };

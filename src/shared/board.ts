@@ -11,6 +11,7 @@ import {
   freeAround, planFoul, profileKey, planTest, pushChoice, pushSquares, scrimmage, setupProblems, testOutcome, turnsPerHalf,
   type ActivationTrait, type CatchSource, type PitchProfile, type SpecialKind, type TestKind, type TestPlan, type Weather,
 } from './pitchRules.ts';
+import { compareNumbers } from './numbers.ts';
 
 export type Side = 'home' | 'away';
 export type PieceStatus = 'standing' | 'prone' | 'stunned';
@@ -57,7 +58,13 @@ export const AWARDS: { kind: AwardKind; label: string; spp: 'td' | 'cas' | 'cmp'
   { kind: 'int', label: 'Interception', spp: 'int' },
   { kind: 'ttm', label: 'Landed team-mate throw', spp: 'ttm' },
 ];
-export interface SppEvent { id: number; side: Side; playerId: string; kind: AwardKind; half: number; turn: number }
+export interface SppEvent {
+  id: number; side: Side; playerId: string; kind: AwardKind; half: number; turn: number;
+  /** Credited by one coach and not yet confirmed by the other: it counts for nothing (not even the score) until then. */
+  pending?: boolean;
+  /** Who entered a pending entry: anyone but them can confirm it (the commissioner can act for either team, but never confirms their own entry). */
+  by?: string;
+}
 
 export interface Square { x: number; y: number }
 
@@ -112,10 +119,14 @@ export interface BoardState {
   started?: boolean;
   /** Which coaches have pressed Start the match. */
   ready?: Record<Side, boolean>;
+  /** A drive is being set up (after a touchdown): both teams line up again and `kicking` kicks off. Cleared by the kick-off roll. */
+  setup?: { kicking: Side } | null;
 }
 
 /** What coaches may do on the pitch before the match starts: line up, set up, talk, and say they are ready. */
 export const BEFORE_START: BoardAction['type'][] = ['assign', 'auto_assign', 'add_piece', 'remove_piece', 'move', 'reset_positions', 'note', 'undo', 'ready', 'force_start', 'refit'];
+/** What coaches may do while a touchdown waits for the other coach to confirm it: the drive is over until then. */
+export const WHILE_TD_PENDING: BoardAction['type'][] = ['confirm_award', 'reject_award', 'unaward', 'note', 'undo', 'ruler', 'ruler_clear', 'timer'];
 
 /**
  * A Push Back in progress. `stage: 'square'`: the chooser picks where `current` is pushed (one of `options`,
@@ -174,6 +185,8 @@ export type BoardAction =
   | { type: 'force_start' }
   | { type: 'award'; pieceId: string; kind: AwardKind }
   | { type: 'unaward'; eventId: number }
+  | { type: 'confirm_award'; eventId: number }
+  | { type: 'reject_award'; eventId: number }
   | { type: 'moved'; pieceId: string; moved: boolean }
   | { type: 'timer'; seconds: number; force: boolean }
   | { type: 'timer_start' }
@@ -243,7 +256,7 @@ export function formation(side: Side, count: number, length: number, width: numb
 }
 
 /** A player as the automatic line-up sees them. */
-export interface LineupCandidate { id: string; number: number; value: number; st: number; ma: number }
+export interface LineupCandidate { id: string; number: string; value: number; st: number; ma: number }
 
 /**
  * The automatic line-up: the most valuable players start (ties to the lower shirt number), the rest wait in Reserves.
@@ -251,9 +264,9 @@ export interface LineupCandidate { id: string; number: number; value: number; st
  * Returns the player ids in circle order: starters first, in formation order, then the reserves.
  */
 export function lineupOrder(players: LineupCandidate[], onPitch: number): string[] {
-  const byValue = [...players].sort((a, b) => b.value - a.value || a.number - b.number);
-  const starters = byValue.slice(0, onPitch).sort((a, b) => b.st - a.st || a.ma - b.ma || a.number - b.number);
-  const reserves = byValue.slice(onPitch).sort((a, b) => a.number - b.number);
+  const byValue = [...players].sort((a, b) => b.value - a.value || compareNumbers(a.number, b.number));
+  const starters = byValue.slice(0, onPitch).sort((a, b) => b.st - a.st || a.ma - b.ma || compareNumbers(a.number, b.number));
+  const reserves = byValue.slice(onPitch).sort((a, b) => compareNumbers(a.number, b.number));
   return [...starters, ...reserves].map((p) => p.id);
 }
 
@@ -300,6 +313,7 @@ export function normalizeBoard(s: BoardState): BoardState {
   s.ready ??= { home: false, away: false };
   // a pitch from before the start check that had been used is a game already under way
   s.started ??= s.seq > 0;
+  s.setup ??= null;
   return s;
 }
 
@@ -396,12 +410,13 @@ export function pitchTally(state: Pick<BoardState, 'events' | 'score'> & { piece
   type Line = { td: number; cas: number; kills: number; cmp: number; int: number; ttm: number };
   const players: Record<Side, Record<string, Line>> = { home: {}, away: {} };
   for (const e of state.events) {
+    if (e.pending) continue; // not confirmed by the other coach: it doesn't count
     const l = (players[e.side][e.playerId] ??= { td: 0, cas: 0, kills: 0, cmp: 0, int: 0, ttm: 0 });
     if (e.kind === 'kill') { l.cas++; l.kills++; } else l[e.kind]++;
   }
   const injuries: Record<Side, Record<string, InjuryCode>> = { home: {}, away: {} };
   for (const p of state.pieces ?? []) if (p.playerId && p.injury) injuries[p.side][p.playerId] = p.injury.code;
-  return { score: [...state.score] as [number, number], players, events: state.events.length, injuries };
+  return { score: [...state.score] as [number, number], players, events: state.events.filter((e) => !e.pending).length, injuries };
 }
 
 /** If the turn clock is set to end turns and has run out, end the turn. Returns null when nothing changes. */
@@ -471,6 +486,11 @@ export interface ActContext {
   needsReady?: boolean;
   /** The coach acting is the commissioner, who can start a match without waiting. */
   admin?: boolean;
+  /**
+   * The sides the acting coach plays themselves. A coach who entered a Star Player Point action can't confirm it
+   * by acting for the other side (a commissioner may act for either side, but not to confirm their own entry).
+   */
+  ownSides?: Side[];
 }
 
 const inside = (s: BoardState, x: number, y: number) => Number.isInteger(x) && Number.isInteger(y) && x >= 0 && y >= 0 && x < s.length && y < s.width;
@@ -752,6 +772,43 @@ export function applyBoardAction(input: BoardState, action: BoardAction, ctx: Ac
     }
     s.started = true; // one coach plays both sides: the first move of the game starts it
   }
+  const pendingTd = s.events.find((e) => e.pending && e.kind === 'td');
+  if (pendingTd && !WHILE_TD_PENDING.includes(action.type)) {
+    throw new BoardError(`A touchdown is waiting for the ${pendingTd.side === 'home' ? 'away' : 'home'} coach to confirm it: the drive is over until then.`);
+  }
+  const awardLabel = (e: SppEvent) => AWARDS.find((a) => a.kind === e.kind)!.label;
+  const eventPlayer = (e: SppEvent) => ctx.roster[e.side].find((r) => r.id === e.playerId)?.label ?? 'a player';
+  /**
+   * A touchdown counts: the score goes up, the turn ends and both teams set up again for a new drive, the scoring
+   * team kicking off. Players on the pitch go back to their formation, standing; the ball comes off.
+   */
+  const touchdown = (scorer: Side) => {
+    const i = scorer === 'home' ? 0 : 1;
+    s.score[i]++;
+    s.turns[s.active]++;
+    const last = turnsPerHalf(players);
+    const halfOver = s.half <= 2 && s.turns.home >= last && s.turns.away >= last;
+    const receiver: Side = scorer === 'home' ? 'away' : 'home';
+    s.ball = null; s.carrier = null; s.kickoff = null;
+    for (const t of ['home', 'away'] as const) {
+      const onPitch = s.pieces.filter((p) => p.side === t && p.dugout === null);
+      for (const p of onPitch) { p.x = null; p.y = null; }
+      // as many as may play line up again; anyone beyond that goes to Reserves
+      const spots = formation(t, Math.min(onPitch.length, players), s.length, s.width);
+      onPitch.forEach((p, k) => {
+        const spot = spots[k];
+        if (spot) { p.x = spot.x; p.y = spot.y; } else { p.dugout = 'reserves'; }
+        p.status = 'standing';
+        delete p.moved; delete p.from; delete p.used; delete p.distracted; delete p.rooted; delete p.stunnedOwnTurn;
+      });
+    }
+    turnChanged(s, receiver, at);
+    s.setup = { kicking: scorer };
+    return `Touchdown for the ${scorer} team: ${s.score[0]}–${s.score[1]}! `
+      + (halfOver ? (s.half === 1 ? 'That was the last turn of the half: start the second half, then set up. ' : 'That was the last turn of the game. ')
+        : '')
+      + `New drive: both teams are back in formation to set up (any KO'd players roll to recover first), and the ${scorer} team kicks off to the ${receiver} team.`;
+  };
 
   switch (action.type) {
     case 'ready': {
@@ -945,20 +1002,41 @@ export function applyBoardAction(input: BoardState, action: BoardAction, ctx: Ac
       if (!award) throw new BoardError('Unknown Star Player Point action.');
       if (!p.playerId) throw new BoardError('Assign a player to this circle first.');
       remember();
-      s.events.push({ id: ++s.eventSeq, side, playerId: p.playerId, kind: award.kind, half: s.half, turn: s.turns[s.active] + 1 });
-      if (award.kind === 'td') s.score[side === 'home' ? 0 : 1]++;
-      say(`credited ${label(p)} with a ${award.label}${award.kind === 'td' ? ` (${s.score[0]}–${s.score[1]})` : ''}.`);
+      // with two coaches the other one confirms it happened; until then it counts for nothing
+      const pending = !!ctx.needsReady;
+      const e: SppEvent = { id: ++s.eventSeq, side, playerId: p.playerId, kind: award.kind, half: s.half, turn: s.turns[s.active] + 1, ...(pending ? { pending: true, by: ctx.who } : {}) };
+      s.events.push(e);
+      if (pending) say(`credited ${label(p)} with a ${award.label}. Waiting for the ${side === 'home' ? 'away' : 'home'} coach to confirm it${award.kind === 'td' ? ': play stops until then' : ''}.`);
+      else say(award.kind === 'td' ? `credited ${label(p)} with a Touchdown. ${touchdown(side)}` : `credited ${label(p)} with a ${award.label}.`);
+      return s;
+    }
+    case 'confirm_award':
+    case 'reject_award': {
+      const e = s.events.find((x) => x.id === action.eventId);
+      if (!e) throw new BoardError('That Star Player Point entry is gone.');
+      if (!e.pending) throw new BoardError('That entry is already confirmed.');
+      // someone other than whoever entered it; an entry from before entries named who made them goes to the other team's coach
+      if (e.by ? e.by === ctx.who : e.side === side || (ctx.needsReady && ctx.ownSides?.includes(e.side))) {
+        throw new BoardError(`The ${e.side === 'home' ? 'away' : 'home'} coach confirms it, not the coach who entered it.`);
+      }
+      remember();
+      if (action.type === 'reject_award') {
+        s.events = s.events.filter((x) => x.id !== e.id);
+        say(`says the ${awardLabel(e)} for ${eventPlayer(e)} didn't happen: it is removed. Talk it over, and the ${e.side} coach can enter it again.`);
+        return s;
+      }
+      delete e.pending;
+      say(e.kind === 'td' ? `confirmed the Touchdown by ${eventPlayer(e)}. ${touchdown(e.side)}` : `confirmed the ${awardLabel(e)} for ${eventPlayer(e)}.`);
       return s;
     }
     case 'unaward': {
       const e = s.events.find((x) => x.id === action.eventId);
       if (!e) throw new BoardError('That Star Player Point entry is gone.');
-      if (e.side !== side) throw new BoardError("Only that player's coach can remove it.");
+      if (e.side !== side && !(e.pending && e.by === ctx.who)) throw new BoardError("Only that player's coach can remove it.");
       remember();
       s.events = s.events.filter((x) => x.id !== e.id);
-      if (e.kind === 'td') { const i = side === 'home' ? 0 : 1; s.score[i] = Math.max(0, s.score[i] - 1); }
-      const who = ctx.roster[side].find((r) => r.id === e.playerId)?.label ?? 'a player';
-      say(`removed a ${AWARDS.find((a) => a.kind === e.kind)!.label} from ${who}.`);
+      if (e.kind === 'td' && !e.pending) { const i = side === 'home' ? 0 : 1; s.score[i] = Math.max(0, s.score[i] - 1); }
+      say(`${e.pending ? 'withdrew' : 'removed'} a ${awardLabel(e)} ${e.pending ? 'for' : 'from'} ${eventPlayer(e)}.`);
       return s;
     }
     case 'moved': {
@@ -1055,6 +1133,7 @@ export function applyBoardAction(input: BoardState, action: BoardAction, ctx: Ac
     }
     case 'kickoff': {
       remember();
+      s.setup = null; // the drive is set up: play on
       // a new drive: Distracted and Rooted end
       for (const p of s.pieces) { delete p.distracted; delete p.rooted; }
       for (const t of ['home', 'away'] as const) {

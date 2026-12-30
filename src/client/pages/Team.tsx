@@ -5,10 +5,11 @@ import { useAuth } from '../main.tsx';
 import { Loading, Modal, fmtDate, gp, useApi } from '../util.tsx';
 import { ROSTERS, getRoster, categoryName, skillInfo } from '../../shared/rules.ts';
 import { SkillPicker, SkillText } from '../components/SkillPicker.tsx';
+import { NumberInput } from '../components/NumberInput.tsx';
 import { MAX_ADVANCEMENTS } from '../../shared/config.ts';
 import {
   HATRED_BANNED, advancementCost, activePlayers, canLevelUp, eligibleSkills, isLinemanType, nextAdvancementAt, playerProfile, positionMax,
-  rerollPurchaseCost, type TeamAction, type TeamValue,
+  rerollPurchaseCost, compareNumbers, SHIRT_NUMBER, type TeamAction, type TeamValue,
 } from '../../shared/engine.ts';
 import type { Ruleset } from '../../shared/ruleset.ts';
 import { randomPlayerName } from '../../shared/names.ts';
@@ -74,7 +75,7 @@ export function TeamPage() {
 
   const players = team.players
     .filter((p) => showGone || p.status === 'active')
-    .sort((a, b) => (a.status === 'active' ? 0 : 1) - (b.status === 'active' ? 0 : 1) || a.number - b.number);
+    .sort((a, b) => (a.status === 'active' ? 0 : 1) - (b.status === 'active' ? 0 : 1) || compareNumbers(a.number, b.number));
   const active = activePlayers(team);
   const posName = (pid: string) => roster.positions.find((x) => x.id === pid)?.name ?? pid;
   const levelUps = active.filter((p) => canLevelUp(p, rules));
@@ -560,7 +561,9 @@ function EditPlayerModal({ team, player, onClose, act, canRelease, rulesName, co
   const roster = getRoster(team.rosterId)!;
   const [hatred, setHatred] = useState('');
   const [name, setName] = useState(player.name);
-  const [number, setNumber] = useState(player.number);
+  const [number, setNumber] = useState(String(player.number));
+  const taken = activePlayers(team).filter((p) => p.id !== player.id).map((p) => String(p.number));
+  const numberOk = SHIRT_NUMBER.test(number) && !taken.includes(number);
   const posName = roster.positions.find((p) => p.id === player.positionId)?.name ?? '';
   return (
     <Modal title={`Edit #${player.number} ${player.name}`} onClose={onClose}>
@@ -572,10 +575,13 @@ function EditPlayerModal({ team, player, onClose, act, canRelease, rulesName, co
             <button className="icon ghost" title="Random name" aria-label="Random name" onClick={() => setName(randomPlayerName(team.rosterId, posName))}><IconDice size={16} /></button>
           </div>
         </div>
-        <div className="field"><label>Number</label><input className="num" type="number" min={1} max={99} value={number} onChange={(e) => setNumber(+e.target.value)} /></div>
+        <div className="field"><label>Number</label><NumberInput value={number} onChange={setNumber} taken={taken} /></div>
       </div>
+      <p className="muted" style={{ margin: '-0.2rem 0 0.6rem', fontSize: '0.85rem' }}>
+        One or two digits (0 and 00 both work). Names and numbers can be changed at any time: match reports, the pitch and the history follow the player, not the number.
+      </p>
       <div className="row between">
-        <button className="primary" onClick={async () => { if (await act({ type: 'edit_player', playerId: player.id, name, number }, 'Player updated.')) onClose(); }}>Save</button>
+        <button className="primary" disabled={!numberOk} onClick={async () => { if (await act({ type: 'edit_player', playerId: player.id, name, number }, 'Player updated.')) onClose(); }}>Save</button>
         {canRelease ? (
           <button className="danger" onClick={async () => {
             if (confirm(`Release ${player.name}? There is no refund.`) && await act({ type: 'fire', playerId: player.id })) onClose();

@@ -37,10 +37,33 @@ describe('virtual pitch tools', () => {
     const s = await bob.ok('GET', `/boards/${match}`);
     const home = s.state.pieces.filter((p: any) => p.side === 'home');
     const away = s.state.pieces.filter((p: any) => p.side === 'away');
+    // each entry waits for the other coach: until then it counts for nothing, and a touchdown stops play
+    const pendingId = async () => (await bob.ok('GET', `/boards/${match}`)).state.events.find((e: any) => e.pending).id as number;
+    const first = await act(bob, { type: 'award', pieceId: home[0].id, kind: 'td' });
+    expect(first.state.score).toEqual([0, 0]);
+    expect(first.state.events[0]).toMatchObject({ kind: 'td', pending: true });
+    expect((await cat.ok('GET', `/matches/${match}`)).pitch).toBeNull();
+    refused(await bob.post(`/boards/${match}/action`, { action: { type: 'roll', kind: 'd6' } }), 400, 'waiting for the away coach to confirm');
+    refused(await bob.post(`/boards/${match}/action`, { action: { type: 'confirm_award', eventId: await pendingId() } }), 400, 'away coach confirms it');
+    const scored = await act(cat, { type: 'confirm_award', eventId: await pendingId() });
+    expect(scored.state.score).toEqual([1, 0]);
+    expect(scored.state.setup).toEqual({ kicking: 'home' });
+    expect(scored.state.active).toBe('away');
+    expect(scored.state.log.at(-1).text).toMatch(/confirmed the Touchdown .* New drive/);
+    // a second touchdown, a kill and a completion, each confirmed by the other coach
     await act(bob, { type: 'award', pieceId: home[0].id, kind: 'td' });
-    await act(bob, { type: 'award', pieceId: home[0].id, kind: 'td' });
+    await act(cat, { type: 'confirm_award', eventId: await pendingId() });
     await act(bob, { type: 'award', pieceId: home[1].id, kind: 'kill' });
+    await act(cat, { type: 'confirm_award', eventId: await pendingId() });
     await act(cat, { type: 'award', pieceId: away[2].id, kind: 'cmp' });
+    await act(bob, { type: 'confirm_award', eventId: await pendingId() });
+    // turned down: the entry goes
+    await act(cat, { type: 'award', pieceId: away[2].id, kind: 'int' });
+    const no = await act(bob, { type: 'reject_award', eventId: await pendingId() });
+    expect(no.state.events.some((e: any) => e.kind === 'int')).toBe(false);
+    expect(no.state.log.at(-1).text).toMatch(/didn't happen/);
+    // the kick-off ends the set-up
+    expect((await act(bob, { type: 'kickoff' })).state.setup).toBeNull();
     const m = await cat.ok('GET', `/matches/${match}`);
     expect(m.pitch.score).toEqual([2, 0]);
     expect(m.pitch.events).toBe(4);
@@ -52,11 +75,12 @@ describe('virtual pitch tools', () => {
   });
 
   it('ends a turn when a forced turn clock runs out', async () => {
+    const before = (await bob.ok('GET', `/boards/${match}`)).state.active;
     await act(bob, { type: 'timer', seconds: 1, force: true });
     await act(bob, { type: 'timer_start' });
     await new Promise((r) => setTimeout(r, 1100));
     const s = await cat.ok('GET', `/boards/${match}`);
-    expect(s.state.active).toBe('away');
+    expect(s.state.active).toBe(before === 'home' ? 'away' : 'home');
     expect(s.state.log.at(-1)).toMatchObject({ who: 'Turn clock' });
     expect(typeof s.now).toBe('string');
     // a finished match leaves the clock alone

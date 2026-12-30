@@ -1,5 +1,5 @@
 import { getRoster } from '../../shared/rules.ts';
-import { activePlayers, nextAdvancementAt, playerProfile, type TeamValue } from '../../shared/engine.ts';
+import { activePlayers, compareNumbers, nextAdvancementAt, playerProfile, type TeamValue } from '../../shared/engine.ts';
 import type { Ruleset } from '../../shared/ruleset.ts';
 import type { Team } from '../../shared/types.ts';
 import { gp } from '../util.tsx';
@@ -12,7 +12,7 @@ import { gp } from '../util.tsx';
 export function TeamSheet({ team, value, rules, coach, ruleset }: { team: Team; value: TeamValue; rules: Ruleset; coach: string; ruleset: string }) {
   const roster = getRoster(team.rosterId);
   const sppMode = rules.progression === 'spp';
-  const players = activePlayers(team).sort((a, b) => a.number - b.number);
+  const players = activePlayers(team).sort((a, b) => compareNumbers(a.number, b.number));
   const posName = (pid: string) => roster?.positions.find((x) => x.id === pid)?.name ?? pid;
   const blank = Math.max(0, rules.maxPlayers - players.length);
   return (

@@ -9,7 +9,7 @@ import { stage } from '../src/shared/stages.ts';
 import { Coach, HYBRID, lineman, position, teamBody, TestServer, times } from './helpers.ts';
 
 describe('the automatic line-up', () => {
-  const c = (id: string, number: number, value: number, st: number, ma: number) => ({ id, number, value, st, ma });
+  const c = (id: string, number: number, value: number, st: number, ma: number) => ({ id, number: String(number), value, st, ma });
 
   it('starts the most valuable players, strongest at the front, and keeps the rest in Reserves by shirt number', () => {
     const players = [

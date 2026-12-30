@@ -287,12 +287,12 @@ describe('4. Roster management follows the rules', () => {
     refused(await ana.act(ids.anaOrcs, { type: 'hire', positionId: position('orc', 'big un') }), 400, 'without the Lineman keyword');
     await ana.ok('POST', `/teams/${ids.anaOrcs}/action`, { type: 'hire', positionId: lineman('orc'), name: 'Grukk', number: 42 });
     refused(await ana.act(ids.anaOrcs, { type: 'hire', positionId: lineman('orc'), number: 42 }), 400, 'Number 42 is already taken');
-    refused(await ana.act(ids.anaOrcs, { type: 'hire', positionId: lineman('orc'), number: 100 }), 400, '1 to 99');
+    refused(await ana.act(ids.anaOrcs, { type: 'hire', positionId: lineman('orc'), number: 100 }), 400, 'one or two digits');
     await ana.ok('POST', `/teams/${ids.anaOrcs}/action`, { type: 'hire', positionId: lineman('orc') });
     refused(await ana.act(ids.anaOrcs, { type: 'hire', positionId: lineman('orc') }), 400, 'at most 11');
     const t = await ana.team(ids.anaOrcs);
     expect(t.team.players).toHaveLength(11);
-    expect(t.team.players.find((p) => p.number === 42)?.name).toBe('Grukk');
+    expect(t.team.players.find((p) => p.number === '42')?.name).toBe('Grukk');
     expect(t.team.treasury).toBe(1_600_000 - anaOrcsCost - 115_000 - 95_000 - 2 * 50_000);
   });
 
@@ -333,9 +333,17 @@ describe('4. Roster management follows the rules', () => {
   it('protects the Veteran, shirt numbers, names and colours', async () => {
     const t = (await ana.team(ids.anaOrcs)).team;
     refused(await ana.act(ids.anaOrcs, { type: 'set_veteran', playerId: t.players[3].id }), 400, 'already the Veteran');
-    refused(await ana.act(ids.anaOrcs, { type: 'edit_player', playerId: t.players[0].id, number: 0 }), 400, '1 to 99');
-    refused(await ana.act(ids.anaOrcs, { type: 'edit_player', playerId: t.players[0].id, number: 100 }), 400, '1 to 99');
+    // shirt numbers: one or two digits, never blank, never worn twice; 0 and 00 are both numbers, and different
+    refused(await ana.act(ids.anaOrcs, { type: 'edit_player', playerId: t.players[0].id, number: '' }), 400, 'Give the player a shirt number');
+    refused(await ana.act(ids.anaOrcs, { type: 'edit_player', playerId: t.players[0].id, number: 100 }), 400, 'one or two digits');
+    refused(await ana.act(ids.anaOrcs, { type: 'edit_player', playerId: t.players[0].id, number: '7a' }), 400, 'one or two digits');
     refused(await ana.act(ids.anaOrcs, { type: 'edit_player', playerId: t.players[0].id, number: t.players[1].number }), 400, 'already taken');
+    await ana.ok('POST', `/teams/${ids.anaOrcs}/action`, { type: 'edit_player', playerId: t.players[0].id, number: '0' });
+    await ana.ok('POST', `/teams/${ids.anaOrcs}/action`, { type: 'edit_player', playerId: t.players[1].id, number: '00' });
+    refused(await ana.act(ids.anaOrcs, { type: 'edit_player', playerId: t.players[2].id, number: '00' }), 400, 'Number 00 is already taken');
+    expect((await ana.team(ids.anaOrcs)).team.players.slice(0, 2).map((p) => p.number)).toEqual(['0', '00']);
+    // names may repeat, and a name and number change keeps the player (everything links by the internal id)
+    await ana.ok('POST', `/teams/${ids.anaOrcs}/action`, { type: 'edit_player', playerId: t.players[1].id, number: t.players[1].number, name: t.players[2].name });
     await ana.ok('POST', `/teams/${ids.anaOrcs}/action`, { type: 'edit_player', playerId: t.players[0].id, number: 99, name: 'Gorbag the Bold' });
     refused(await ana.act(ids.anaOrcs, { type: 'edit_player', playerId: 'nobody', name: 'x' }), 400, 'Player not found');
     refused(await ana.act(ids.anaOrcs, { type: 'rename_team', name: '' }), 400, '1–48');
@@ -344,7 +352,8 @@ describe('4. Roster management follows the rules', () => {
     await ana.ok('POST', `/teams/${ids.anaOrcs}/action`, { type: 'set_colors', primary: '#1b5e20', secondary: '#f5f5f5' });
     await ana.ok('POST', `/teams/${ids.anaOrcs}/action`, { type: 'notes', notes: 'Bring the troll snacks.' });
     const after = await ana.team(ids.anaOrcs);
-    expect(after.team.players[0]).toMatchObject({ number: 99, name: 'Gorbag the Bold' });
+    expect(after.team.players[0]).toMatchObject({ id: t.players[0].id, number: '99', name: 'Gorbag the Bold' });
+    expect(after.team.players[1]).toMatchObject({ id: t.players[1].id, name: t.players[2].name });
     expect(after.team.colors).toEqual({ primary: '#1b5e20', secondary: '#f5f5f5' });
     expect(after.team.notes).toBe('Bring the troll snacks.');
   });

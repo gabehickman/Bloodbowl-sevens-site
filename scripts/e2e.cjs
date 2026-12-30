@@ -116,6 +116,15 @@ async function pickSkill(picker, shotName) {
   return name;
 }
 
+/** Moves the selected player: a click on the square shows the move, a second click on it confirms (like a double-click). */
+async function moveTo(page, square) {
+  const sq = page.locator(`.sq[aria-label="Square ${square}"]`);
+  await sq.click({ force: true });
+  await page.waitForSelector('.confirm-bar:has-text("Confirm move")', { timeout: 4000 }).catch(() => {});
+  await sq.click({ force: true });
+  await page.waitForTimeout(250);
+}
+
 async function keepRolledSkill(page, shotName) {
   const take = page.locator('.modal button', { hasText: /^Take [A-Z]/ }).first();
   for (let i = 0; i < 40; i++) {
@@ -344,6 +353,11 @@ let browser;
   await a.click('.modal button[aria-label="Close"]');
   await a.click('button:has-text("Edit") >> nth=0');
   await a.click('.modal button[aria-label="Random name"]');
+  // the number box takes one or two digits, and says when one is blank or taken
+  await a.fill('.modal input[aria-label="Shirt number"]', '');
+  await a.waitForSelector('.modal .number-problem:has-text("Needs a number")');
+  if (!(await a.locator('.modal button:has-text("Save")').isDisabled())) errors.push('A player can be saved without a number');
+  await a.fill('.modal input[aria-label="Shirt number"]', '00');
   await snap(a, 'edit-player', false);
   await a.click('.modal button:has-text("Save")');
   await a.waitForTimeout(300);
@@ -418,8 +432,21 @@ let browser;
   await a.locator('.piece.mine').first().click();
   await a.waitForSelector('.piece-panel');
   await snap(a, 'board-selected', false);
+  // a move waits for Confirm: the player shows where they would go, and nothing is sent yet
+  const before = await a.locator('.piece.selected').getAttribute('style');
   await a.locator('.sq[aria-label="Square 9, 6"]').click({ force: true });
-  await a.waitForTimeout(400);
+  await a.waitForSelector('.ghost-piece');
+  await a.waitForSelector('.confirm-bar:has-text("Confirm move")');
+  await snap(a, 'board-confirm-move', false);
+  if ((await a.locator('.piece.selected').getAttribute('style')) !== before) errors.push('A move happened before it was confirmed');
+  await a.click('.confirm-bar button:has-text("Confirm move")');
+  // then a quick Undo for a few seconds: it takes the move back
+  await a.waitForSelector('.confirm-bar:has-text("Moved")');
+  await snap(a, 'board-quick-undo', false);
+  await a.click('.confirm-bar button:has-text("Undo")');
+  await a.waitForSelector('.log-list li:has-text("undid their last change")');
+  await a.locator('.piece.mine').first().click();
+  await moveTo(a, '9, 6');
   await a.locator('.piece.mine').first().hover();
   await a.waitForSelector('.hover-card table.stat-table');
   if ((await a.locator('.hover-card .stat-table th').count()) !== 5) errors.push('Pitch hover card has no MA ST AG PA AV table');
@@ -457,7 +484,23 @@ let browser;
   await a.locator('.piece.mine').nth(3).click();
   await a.click('.piece-panel button:has-text("Give ball")');
   await a.waitForSelector('.piece .carry');
-  await a.locator('.sq[aria-label="Square 8, 2"]').click({ force: true });
+  await moveTo(a, '8, 2');
+  // a touchdown: the scoring coach confirms it, then the other coach confirms it happened; the board resets for a new drive
+  await a.locator('.piece .carry').locator('xpath=..').click({ button: 'right' });
+  await a.click('.piece-menu button:has-text("Touchdown")');
+  await a.waitForSelector('.confirm-bar.td');
+  await snap(a, 'board-confirm-td', false);
+  await a.click('.confirm-bar button:has-text("Touchdown!")');
+  await a.waitForSelector('.ac-row:has-text("waiting for")');
+  await b2.waitForSelector('.ac-row button:has-text("Confirm")', { timeout: 6000 });
+  await snap(b2, 'board-opponent-confirms', false);
+  if (await a.locator('.ac-row button:has-text("Confirm")').count()) errors.push('The scoring coach can confirm their own touchdown');
+  await b2.click('.ac-row button:has-text("Confirm")');
+  await a.waitForSelector('.drive-setup', { timeout: 6000 });
+  await snap(a, 'board-new-drive', false);
+  if (await a.locator('.piece .carry').count()) errors.push('The ball is still held after a touchdown');
+  await b2.click('.drive-setup button:has-text("Roll the kick-off")');
+  await a.waitForSelector('.drive-setup', { state: 'detached', timeout: 6000 });
   await a.click('button[aria-label="Home touchdown"]');
   await a.click('button[aria-label="Use a home re-roll"]');
   await a.waitForTimeout(1800);
@@ -465,8 +508,17 @@ let browser;
   await b2.waitForTimeout(1800);
   await snap(b2, 'board-away');
   const score = await b2.locator('.bh-score span').innerText();
-  if (!score.replace(/\s/g, '').startsWith('1')) errors.push(`Away coach does not see the home TD (score "${score}")`);
+  // two touchdowns: the confirmed one (for whichever team carried the ball) and the home one from the score button
+  if ((score.match(/\d+/g) ?? []).reduce((n, d) => n + Number(d), 0) !== 2) errors.push(`Away coach does not see both touchdowns (score "${score}")`);
   if (!(await b2.locator('.log-list li', { hasText: 'Your Blitzer is going down' }).count())) errors.push('Chat message missing');
+  // the open-match bar: on every page but the pitch, and it leads back to the pitch
+  await a.goto(`${B}/teams`);
+  const boardPath = new URL(boardUrl).pathname;
+  await a.waitForSelector(`.live-bar a[href="${boardPath}"]:has-text("Your match is live")`, { timeout: 25000 });
+  await snap(a, 'live-bar', false);
+  await a.click(`.live-bar a[href="${boardPath}"]`);
+  await a.waitForSelector('.pitch .piece');
+  if (await a.locator('.live-bar').count()) errors.push('The open-match bar shows on the pitch itself');
   // phone view of the pitch
   const ph = await mk({ ...devices['iPhone 13'] });
   await login(ph, 'Sam', '5678');
@@ -539,10 +591,21 @@ let browser;
     await a.click('button[aria-label="More Team re-rolls"]');
     await a.click('button[aria-label="Fewer Team re-rolls"]');
     await a.fill('input[aria-label="Name of player 1"]', 'Skritt Quicktail');
+    // shirt numbers at the draft: 0 and 00 are both fine; a clash shows at once and blocks founding the team
+    await a.fill('input[aria-label="Number of player 1"]', '0');
+    await a.fill('input[aria-label="Number of player 2"]', '0');
+    await a.waitForSelector('.squad-row .number-problem:has-text("Taken")');
+    if (!(await a.locator('button:has-text("Found the team")').isDisabled())) errors.push('A team with two players wearing the same number can be founded');
+    await snap(a, 'draft-number-clash', false);
+    await a.fill('input[aria-label="Number of player 2"]', '00');
+    await a.waitForFunction(() => !document.querySelector('.squad-row .number-problem'));
     if (await a.locator('input[name=veteran]').count()) await a.locator('input[name=veteran]').last().check();
     await a.click('button:has-text("Found the team")');
     await a.waitForURL(/\/teams\/\d+$/);
     gRats = Number(a.url().split('/').pop());
+    await a.waitForSelector('table.roster');
+    const nums = await a.locator('table.roster tbody td.rc-num').allInnerTexts();
+    if (!nums.includes('0') || !nums.includes('00')) errors.push(`The draft's numbers 0 and 00 did not reach the roster (${nums.join(', ')})`);
     await a.waitForSelector('text=Team value');
     if (!(await a.locator('text=Skritt Quicktail').count())) errors.push('Typed player name not saved');
   });
@@ -576,11 +639,10 @@ let browser;
     await a.click('.piece-panel button:has-text("Standing")');
     await a.click('.piece-panel button:has-text("To Reserves")');
     await a.click('.piece-panel button:has-text("To Casualties")');
-    await a.locator('.sq[aria-label="Square 3, 2"]').click({ force: true });
-    await a.waitForTimeout(300);
+    await moveTo(a, '3, 2');
     // move then undo, then reset formation
     await a.locator('.piece.mine').nth(1).click();
-    await a.locator('.sq[aria-label="Square 4, 2"]').click({ force: true });
+    await moveTo(a, '4, 2');
     await a.click('.piece-panel button[aria-label="Deselect"]');
     await a.click('button:text-is("Undo")');
     await a.click('button:has-text("Reset formation")');
@@ -654,7 +716,9 @@ let browser;
     await a.waitForSelector('.piece-menu');
     await snap(a, 'board-menu', false);
     await a.click('.piece-menu button:has-text("Touchdown")');
+    await a.click('.confirm-bar button:has-text("Touchdown!")');
     await a.waitForSelector('.spp-panel li');
+    await a.waitForSelector('.drive-setup');
     await home.nth(1).click({ button: 'right' });
     await a.click('.piece-menu button:has-text("Casualty (killed)")');
     await home.nth(2).click({ button: 'right' });
@@ -669,7 +733,7 @@ let browser;
     // moved: locked in place and drawn lighter, until the turn changes
     await a.click('.piece-panel button:has-text("Mark as moved")');
     await a.waitForSelector('.piece.moved');
-    await refusal(a, () => a.locator('.sq[aria-label="Square 2, 9"]').click({ force: true }), /already moved/);
+    await refusal(a, () => moveTo(a, '2, 9'), /already moved/);
     await a.click('.piece-panel button[aria-label="Deselect"]');
     // a push: on your own turn you may move an opposing player
     const opp = a.locator('.piece:not(.mine)').first();
@@ -742,6 +806,7 @@ let browser;
     await a.waitForSelector('.bh-side.away.active');
     await a.locator('.piece.mine').first().click({ button: 'right' });
     await a.click('.piece-menu button:has-text("Touchdown")');
+    await a.click('.confirm-bar button:has-text("Touchdown!")');
     await a.waitForSelector('.bh-score span:has-text("1")');
     await snap(a, 'practice-board');
     // a second pitch, deleted again from the list (the first stays for the phone pass)

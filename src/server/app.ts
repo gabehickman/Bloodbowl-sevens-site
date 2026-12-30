@@ -7,7 +7,7 @@ import {
 import type { Player, Team, TeamRoster } from '../shared/types.ts';
 import {
   RuleError, buildNewTeam, applyTeamAction, teamValue, pendingAdvancements, positionFor, compositionErrors, type TeamAction, type NewTeamRequest,
-  pitchProfile, playerValue,
+  pitchProfile, playerValue, shirtNumber,
 } from '../shared/engine.ts';
 import { DEFAULT_TIER_LISTS, cleanTierLists, entryRefusal, kickoffTvRefusal, setTierLists, tierLists } from '../shared/tiers.ts';
 import { changeProblems, checkRuleset, competitionEntryProblems } from '../shared/rulesetCheck.ts';
@@ -138,7 +138,12 @@ export function createApp(db: DB, opts: AppOptions = {}) {
   const rulesFor = (row: { ruleset_id: number | null }): Ruleset => getRuleset(row.ruleset_id) ?? DEFAULT_RULESET;
   const getTeamRow = (id: number) =>
     db.prepare('SELECT t.*, c.name AS coach_name FROM teams t JOIN coaches c ON c.id = t.coach_id WHERE t.id = ?').get(id) as TeamRow | undefined;
-  const parseTeam = (row: TeamRow): Team => ({ ...JSON.parse(row.data), rulesetId: row.ruleset_id ?? undefined });
+  const parseTeam = (row: TeamRow): Team => {
+    const t = JSON.parse(row.data) as Team;
+    // older saves stored shirt numbers as integers; they are text now (so 0 and 00 can both be used)
+    for (const p of t.players ?? []) p.number = shirtNumber(p.number);
+    return { ...t, rulesetId: row.ruleset_id ?? undefined };
+  };
   const saveTeam = (id: number, team: Team, status?: string) => {
     db.prepare(`UPDATE teams SET data = ?, name = ?, status = COALESCE(?, status), updated_at = datetime('now') WHERE id = ?`)
       .run(JSON.stringify(team), team.name, status ?? null, id);
@@ -187,6 +192,11 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     if (b.started === 1 || (b.started == null && b.seq > 0)) return 'live';
     return b.home === 1 || b.away === 1 ? 'waiting' : null;
   };
+  /** Scheduled matches open on the virtual pitch: started, or with a coach who has pressed Start the match. Most recently used first. */
+  const openMatches = () => db.prepare(`SELECT m.* FROM matches m JOIN boards b ON b.match_id = m.id WHERE m.status = 'scheduled'
+      AND (json_extract(b.state, '$.started') = 1 OR (json_extract(b.state, '$.started') IS NULL AND json_extract(b.state, '$.seq') > 0)
+        OR json_extract(b.state, '$.ready.home') = 1 OR json_extract(b.state, '$.ready.away') = 1)
+      ORDER BY b.updated_at DESC LIMIT 20`).all() as unknown as MatchRow[];
   const matchSummary = (m: MatchRow) => {
     const home = getTeamRow(m.home_team_id);
     const away = getTeamRow(m.away_team_id);
@@ -441,7 +451,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
 
   /** Player leaderboards for a competition, from confirmed match reports. */
   const leaders = (compId: number, rules: Ruleset) => {
-    type Row = { teamId: number; teamName: string; playerId: string; name: string; number: number; td: number; cas: number; cmp: number; int: number; mvp: number; kills: number; spp: number };
+    type Row = { teamId: number; teamName: string; playerId: string; name: string; number: string; td: number; cas: number; cmp: number; int: number; mvp: number; kills: number; spp: number };
     const acc = new Map<string, Row>();
     const ms = db.prepare(`SELECT * FROM matches WHERE competition_id = ? AND status = 'confirmed'`).all(compId) as unknown as MatchRow[];
     for (const m of ms) {
@@ -739,11 +749,19 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     const competitions = (db.prepare(`SELECT c.id, c.name, c.format, c.status, c.ruleset_id AS rulesetId, r.name AS rulesetName,
       (SELECT COUNT(*) FROM competition_teams ct WHERE ct.competition_id = c.id) AS teams
       FROM competitions c LEFT JOIN rulesets r ON r.id = c.ruleset_id WHERE c.status != 'finished' ORDER BY c.id DESC`).all());
-    // games under way on the virtual pitch, anywhere in the league (anyone can watch)
-    const live = (db.prepare(`SELECT m.* FROM matches m JOIN boards b ON b.match_id = m.id WHERE m.status = 'scheduled'
-      AND (json_extract(b.state, '$.started') = 1 OR (json_extract(b.state, '$.started') IS NULL AND json_extract(b.state, '$.seq') > 0))
-      ORDER BY b.updated_at DESC LIMIT 20`).all() as unknown as MatchRow[]).map(matchSummary);
+    // games under way on the virtual pitch, anywhere in the league (anyone can watch), and ones waiting to kick off
+    const live = openMatches().map(matchSummary);
     res.json({ myTeams, myMatches: mine, recent, competitions, live });
+  }));
+
+  // The open online matches, for the bar along the top of every page: live, or with one coach waiting at Start the match.
+  api.get('/live', wrap((req, res) => {
+    const me = req.coach!.id;
+    res.json(openMatches().map((m) => {
+      const r = db.prepare(`SELECT json_extract(state, '$.ready.home') AS home, json_extract(state, '$.ready.away') AS away FROM boards WHERE match_id = ?`).get(m.id) as { home: number | null; away: number | null };
+      const mySide = (['home', 'away'] as const).find((x) => playerOfSide(m, x) === me) ?? null;
+      return { ...matchSummary(m), mySide, ready: { home: r.home === 1, away: r.away === 1 } };
+    }));
   }));
 
   // ---------- league history ----------
@@ -771,7 +789,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     const blank = (): Rec => ({ played: 0, won: 0, drawn: 0, lost: 0, tdFor: 0, tdAgainst: 0, casFor: 0, casAgainst: 0, titles: 0 });
     const teamRec = new Map<number, Rec>();
     const games: { id: number; home: ReturnType<typeof info>; away: ReturnType<typeof info>; score: [number, number]; cas: [number, number]; playedAt: string | null }[] = [];
-    const fallen: { teamId: number; teamName: string; playerId: string; name: string; number: number; position: string; career: Player['career']; matchId: number | null; opponent: string | null; diedOn: string | null }[] = [];
+    const fallen: { teamId: number; teamName: string; playerId: string; name: string; number: string; position: string; career: Player['career']; matchId: number | null; opponent: string | null; diedOn: string | null }[] = [];
     const ms = db.prepare(`SELECT * FROM matches WHERE status = 'confirmed' ORDER BY played_at, id`).all() as unknown as MatchRow[];
     const deaths = new Map<string, { matchId: number; opponent: string | null; diedOn: string | null }>();
     for (const m of ms) {
@@ -809,7 +827,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     const order = (a: Rec, b: Rec) => b.titles - a.titles || b.won - a.won || rate(b) - rate(a) || b.tdFor - a.tdFor;
 
     // Players: career leaders (the living, the retired and the dead) and the fallen
-    type P = { teamId: number; teamName: string; playerId: string; name: string; number: number; status: string; td: number; cas: number; kills: number; cmp: number; int: number; mvp: number; games: number; spp: number };
+    type P = { teamId: number; teamName: string; playerId: string; name: string; number: string; status: string; td: number; cas: number; kills: number; cmp: number; int: number; mvp: number; games: number; spp: number };
     const players: P[] = [];
     for (const [id, t] of teams) {
       const row = byId.get(id)!;
@@ -1974,6 +1992,8 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     state: BoardState; version: number;
     /** Two different coaches play the sides, so both press Start the match before it begins. */
     needsReady: boolean;
+    /** The sides this coach plays themselves (not as the commissioner): they can't confirm their own Star Player Points. */
+    ownSides: Side[];
     save: (state: BoardState) => number;
   }
   type PracticeRow = { id: number; coach_id: number; home_team_id: number; away_team_id: number; ruleset_id: number | null; state: string; version: number; updated_at: string };
@@ -2026,6 +2046,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
       homeId: m.home_team_id, awayId: m.away_team_id, sides: boardSides(req, m), readOnly,
       rules, rulesFrom: matchRulesFrom(m), match: matchSummary(m), practice: null, state, version,
       needsReady: playerOfSide(m, 'home') !== playerOfSide(m, 'away'),
+      ownSides: (['home', 'away'] as const).filter((x) => playerOfSide(m, x) === req.coach!.id),
       save: (next) => {
         db.prepare(`UPDATE boards SET state = ?, version = version + 1, updated_at = datetime('now') WHERE match_id = ?`).run(JSON.stringify(next), m.id);
         return (db.prepare('SELECT version FROM boards WHERE match_id = ?').get(m.id) as { version: number }).version;
@@ -2037,7 +2058,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     homeId: row.home_team_id, awayId: row.away_team_id,
     sides: row.coach_id === req.coach!.id || req.coach!.is_admin === 1 ? ['home', 'away'] : [], readOnly: false,
     rules: practiceRules(row), rulesFrom: row.ruleset_id && getRuleset(row.ruleset_id) ? 'the ruleset picked for this practice pitch' : "the home team's ruleset",
-    match: null, practice: { id: row.id, ownerId: row.coach_id }, needsReady: false,
+    match: null, practice: { id: row.id, ownerId: row.coach_id }, needsReady: false, ownSides: row.coach_id === req.coach!.id ? ['home', 'away'] : [],
     state: loadBoard(row.state, row.home_team_id, row.away_team_id), version: row.version,
     save: (next) => {
       db.prepare(`UPDATE practice_boards SET state = ?, version = version + 1, updated_at = datetime('now') WHERE id = ?`).run(JSON.stringify(next), row.id);
@@ -2048,7 +2069,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
     const { undo, ...rest } = b.state;
     return {
       version: b.version, now: new Date().toISOString(), state: { ...rest, undoSide: undo.length ? undo[undo.length - 1].side : null },
-      match: b.match, practice: b.practice, needsReady: b.needsReady,
+      match: b.match, practice: b.practice, needsReady: b.needsReady, ownSides: b.ownSides,
       homeTeam: parseTeam(getTeamRow(b.homeId)!), awayTeam: parseTeam(getTeamRow(b.awayId)!),
       sides: b.sides, readOnly: b.readOnly,
       rules: { name: b.rules.name, playersOnPitch: b.rules.playersOnPitch, sppAwards: b.rules.sppAwards, injuries: b.rules.injuries, from: b.rulesFrom },
@@ -2094,7 +2115,7 @@ export function createApp(db: DB, opts: AppOptions = {}) {
       const next = applyBoardAction(b.state, action, {
         side, who: req.coach!.name, roster: { home: roster(b.homeId), away: roster(b.awayId) },
         profiles, injuries: b.rules.injuries === 'sevens' ? 'sevens' : 'core', playersOnPitch: b.rules.playersOnPitch,
-        needsReady: b.needsReady, admin: req.coach!.is_admin === 1,
+        needsReady: b.needsReady, admin: req.coach!.is_admin === 1, ownSides: b.ownSides,
       });
       return { ...b, state: next, version: b.save(next) };
     });

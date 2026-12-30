@@ -1,5 +1,6 @@
 import { useMemo, useState, type CSSProperties } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { NumberInput } from '../components/NumberInput.tsx';
 import { api, ApiError } from '../api.ts';
 import { Errors, Loading, gp, useRulesets, type RulesetInfo } from '../util.tsx';
 import { allRosters, getRoster } from '../../shared/rules.ts';
@@ -13,7 +14,7 @@ import { PageHeader, PriceTag, TeamCrest, teamColors } from '../components/Ui.ts
 import { RulesetFacts } from './Rulesets.tsx';
 import { IconDice, IconScroll } from '../art/Icons.tsx';
 
-interface Pick { positionId: string; name: string }
+interface Pick { positionId: string; name: string; number: string }
 
 export function TeamBuilder() {
   const rulesets = useRulesets();
@@ -113,7 +114,9 @@ function Draft({ rules, rosterId, onBack }: { rules: RulesetInfo; rosterId: stri
   const pos = (id: string) => roster.positions.find((x) => x.id === id)!;
   const count = (pid: string) => picks.filter((p) => p.positionId === pid).length;
   const nonLine = picks.filter((p) => !isLinemanType(pos(p.positionId))).length;
-  const add = (pid: string) => setPicks([...picks, { positionId: pid, name: randomPlayerName(rosterId, pos(pid).name) }]);
+  // a new player wears the lowest number nobody has yet; coaches can change it (one or two digits, 0 and 00 included)
+  const freeNumber = () => { let n = 1; while (picks.some((p) => p.number === String(n)) && n < 99) n++; return String(n); };
+  const add = (pid: string) => setPicks([...picks, { positionId: pid, name: randomPlayerName(rosterId, pos(pid).name), number: freeNumber() }]);
   const remove = (pid: string) => {
     const i = picks.map((p) => p.positionId).lastIndexOf(pid);
     if (i < 0) return;
@@ -127,7 +130,7 @@ function Draft({ rules, rosterId, onBack }: { rules: RulesetInfo; rosterId: stri
     setBusy(true);
     setServerErrors([]);
     try {
-      const r = await api.post<{ id: number }>('/teams', { ...req, name, rulesetId: rules.id, colors, players: picks.map((p, i) => ({ ...p, number: i + 1 })) });
+      const r = await api.post<{ id: number }>('/teams', { ...req, name, rulesetId: rules.id, colors, players: picks });
       nav(`/teams/${r.id}`);
     } catch (e) {
       setServerErrors(e instanceof ApiError && Array.isArray(e.details) ? (e.details as string[]) : [(e as Error).message]);
@@ -202,7 +205,7 @@ function Draft({ rules, rosterId, onBack }: { rules: RulesetInfo; rosterId: stri
             <section className="panel">
               <h2>Your squad</h2>
               <p className="muted" style={{ marginTop: 0 }}>
-                Names are pre-filled at random — change them or roll again.
+                Names are pre-filled at random — change them or roll again. Shirt numbers are one or two digits (0 and 00 both work), each worn by one player; names may repeat.
                 {rules.veteranRequired ? ' Pick one player with the Lineman keyword as your team Veteran.' : ''}
               </p>
               <div className="stack" style={{ gap: '0.4rem' }}>
@@ -210,7 +213,9 @@ function Draft({ rules, rosterId, onBack }: { rules: RulesetInfo; rosterId: stri
                   const pp = pos(p.positionId);
                   return (
                     <div key={i} className="squad-row">
-                      <span className="badge dark" style={{ minWidth: '2.4rem', justifyContent: 'center' }}>#{i + 1}</span>
+                      <NumberInput value={p.number} label={`Number of player ${i + 1}`} className="squad-num"
+                        taken={picks.filter((_, j) => j !== i).map((x) => x.number)}
+                        onChange={(v) => setPicks(picks.map((x, j) => (j === i ? { ...x, number: v } : x)))} />
                       <input value={p.name} placeholder={pp.name} aria-label={`Name of player ${i + 1}`}
                         onChange={(e) => setPicks(picks.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} />
                       <button className="icon" title="Random name" aria-label={`Random name for player ${i + 1}`}

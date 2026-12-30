@@ -4,14 +4,14 @@ import { api } from '../api.ts';
 import { useAuth } from '../main.tsx';
 import { Loading, Modal } from '../util.tsx';
 import { getRoster } from '../../shared/rules.ts';
-import { activePlayers, pitchProfile, playerProfile } from '../../shared/engine.ts';
+import { activePlayers, compareNumbers, pitchProfile, playerProfile } from '../../shared/engine.ts';
 import {
   activationPlan, activationTraits, CATCH_SOURCE_LABEL, has, hasZone, lonerTarget, planBlock, planFoul, planTest, profileKey, SKILLS_APPLIED, SPECIAL_LABEL, specialsFor,
   scrimmage, TEST_LABEL, turnsPerHalf, type CatchSource, type PitchProfile, type TestKind,
 } from '../../shared/pitchRules.ts';
 import {
   AWARDS, BLOCK_FACES, DICE_LABEL, type BlockFace, PASS_BANDS, REROLL_LABEL, passRange, pieceColors, squaresUnder, tackleZones,
-  type BoardAction, type RerollSource, type BoardState, type DiceKind, type DugoutBox, type Piece, type Side, type Square,
+  type BoardAction, type RerollSource, type BoardState, type DiceKind, type DugoutBox, type Piece, type Side, type SppEvent, type Square,
 } from '../../shared/board.ts';
 import type { Player, Team } from '../../shared/types.ts';
 import { Skill, Skills, StatTable } from '../components/Bits.tsx';
@@ -36,12 +36,35 @@ interface BoardResp {
   mismatch?: string | null;
   /** Two different coaches play the sides: both press Start the match before it begins. */
   needsReady?: boolean;
+  /** The sides this coach plays themselves (a commissioner acting for a side doesn't count). */
+  ownSides?: Side[];
 }
 type Sel = { kind: 'piece'; id: string } | { kind: 'ball' } | null;
 type Act = (a: BoardAction, as?: Side | null) => Promise<boolean>;
 type Profiles = Record<string, PitchProfile>;
 /** touch: opened by holding a finger on the player, which is still on the screen */
 type Menu = { pieceId: string; x: number; y: number; touch?: boolean } | null;
+/** A move or a touchdown shown first, sent only when the coach confirms it. */
+type Pending = { kind: 'move' | 'td'; action: BoardAction; as: Side | null; text: string } | null;
+/** How long the one-click undo stays up after a change. */
+const QUICK_UNDO_MS = 12_000;
+
+/** What the quick undo button says it takes back: moves, and Star Player Points entered or confirmed (null: no offer). */
+function undoText(action: BoardAction, data: BoardResp, _as: Side | null): string | null {
+  const who = (pieceId: string) => {
+    const p = data.state.pieces.find((x) => x.id === pieceId);
+    const pl = p?.playerId ? (p.side === 'home' ? data.homeTeam : data.awayTeam).players.find((x) => x.id === p.playerId) : null;
+    return pl ? `#${pl.number} ${pl.name}` : 'the player';
+  };
+  switch (action.type) {
+    case 'move': return `Moved ${who(action.pieceId)} to square ${action.x + 1}-${action.y + 1}`;
+    case 'award': return `${AWARDS.find((a) => a.kind === action.kind)?.label ?? 'Star Player Points'} for ${who(action.pieceId)}${data.needsReady ? ' (sent to the other coach)' : ''}`;
+    case 'confirm_award': return 'Confirmed the other coach\'s entry';
+    case 'reject_award': return 'Turned down the other coach\'s entry';
+    case 'dugout': return `Moved ${who(action.pieceId)} to the dugout`;
+    default: return null;
+  }
+}
 
 const BOXES: { box: DugoutBox; label: string }[] = [
   { box: 'reserves', label: 'Reserves' }, { box: 'ko', label: "KO'd" }, { box: 'cas', label: 'Casualties' },
@@ -116,6 +139,10 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
   const [help, setHelp] = useState(false);
   const [rulesInfo, setRulesInfo] = useState<'counts' | 'report' | null>(null);
   const [sheet, setSheet] = useState<Sheet>(null);
+  /** A move or touchdown waiting for this coach's Confirm. */
+  const [pending, setPending] = useState<Pending>(null);
+  /** The change just made, offered for a one-click undo for a few seconds. */
+  const [quickUndo, setQuickUndo] = useState<{ text: string; as: Side | null; t: number; seq: number } | null>(null);
   const narrow = useNarrow();
   const size = usePitchSize(data?.state.length ?? 20, data?.state.width ?? 11);
   const version = useRef(0);
@@ -169,7 +196,8 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
 
   const me: Side | null = data ? (actingAs && data.sides.includes(actingAs) ? actingAs : data.sides.length === 2 ? data.state.active : data.sides[0] ?? null) : null;
 
-  const act: Act = async (action, as) => {
+  /** Sends an action to the server as it is (no confirmation step). */
+  const send: Act = async (action, as) => {
     inflight.current += 1;
     busy.current = true;
     setFlash('');
@@ -183,6 +211,9 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
       skew.current = Date.parse(r.now) - Date.now();
       // while later changes are on their way, this answer is already out of date
       if (inflight.current === 1 && current.current === base && r.version >= shown.current) { shown.current = r.version; setData(r); }
+      const text = data ? undoText(action, data, as ?? me) : null;
+      // offered only while this change is still the last thing that happened on the board
+      setQuickUndo(text ? { text, as: as ?? me, t: Date.now(), seq: r.state.seq } : null);
       return true;
     } catch (e) {
       setFlash((e as Error).message);
@@ -195,6 +226,33 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
       if (!busy.current && version.current === 0) void load();
     }
   };
+
+  /** Every action goes through here: a touchdown asks first (it ends the drive), everything else goes straight to the server. */
+  const act: Act = async (action, as) => {
+    if (action.type === 'award' && action.kind === 'td' && data) {
+      const p = data.state.pieces.find((x) => x.id === action.pieceId);
+      const pl = p?.playerId ? (p.side === 'home' ? data.homeTeam : data.awayTeam).players.find((x) => x.id === p.playerId) : null;
+      setPending({ kind: 'td', action, as: as ?? me, text: `Touchdown for ${pl ? `#${pl.number} ${pl.name}` : 'this player'}? The drive ends and both teams set up again${data.needsReady ? ' once the other coach confirms it' : ''}.` });
+      return true;
+    }
+    return send(action, as);
+  };
+  const confirmPending = async () => {
+    if (!pending) return;
+    const p = pending;
+    setPending(null);
+    await send(p.action, p.as);
+  };
+  // the turn changing, or another player being picked, drops a move that was waiting to be confirmed
+  useEffect(() => {
+    if (pending?.kind === 'move' && (sel?.kind !== 'piece' || sel.id !== (pending.action as { pieceId: string }).pieceId)) setPending(null);
+  }, [sel]); // eslint-disable-line react-hooks/exhaustive-deps
+  // the quick undo goes away by itself
+  useEffect(() => {
+    if (!quickUndo) return;
+    const t = setTimeout(() => setQuickUndo(null), QUICK_UNDO_MS);
+    return () => clearTimeout(t);
+  }, [quickUndo]);
 
   const profiles = useMemo(() => {
     const out: Profiles = {};
@@ -237,17 +295,31 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
       return;
     }
     if (selected && !occ && sideFor(selected)) {
-      await act({ type: 'move', pieceId: selected.id, x, y }, sideFor(selected));
+      // a move waits for Confirm: clicking the same square again (or Enter) confirms it
+      const target = pending?.kind === 'move' && pending.action.type === 'move' ? pending.action : null;
+      if (target && target.pieceId === selected.id && target.x === x && target.y === y) { await confirmPending(); return; }
+      askMove(selected, x, y);
       return;
     }
     if (occ) setSel(sel?.kind === 'piece' && sel.id === occ.id ? null : { kind: 'piece', id: occ.id });
     else setSel(null);
   };
 
+  /** Shows where a player would go and waits for Confirm. */
+  const askMove = (p: Piece, x: number, y: number) => {
+    const pl = playerOf(p);
+    const who = pl ? `#${pl.number} ${pl.name}` : 'this player';
+    setPending({ kind: 'move', action: { type: 'move', pieceId: p.id, x, y }, as: sideFor(p),
+      text: `${p.dugout ? `Put ${who} on the pitch at` : `Move ${who} to`} square ${x + 1}-${y + 1}?` });
+  };
+
   // ---- keyboard shortcuts (not while typing, and not with Ctrl/Alt/Cmd except Ctrl+Z)
   onKey.current = (e: KeyboardEvent) => {
     const t = e.target as HTMLElement | null;
     if (t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return;
+    // Enter confirms, unless it would press some other button (a focused pitch square is fine)
+    if (pending && e.key === 'Enter' && !(t && t.tagName === 'BUTTON' && !t.closest('.pitch'))) { e.preventDefault(); void confirmPending(); return; }
+    if (pending && e.key === 'Escape') { setPending(null); return; }
     if (e.key === 'Escape') { setSel(null); setRuler(null); setMenu(null); setHelp(false); setSheet(null); return; }
     if (e.key === '?') { e.preventDefault(); setHelp((h) => !h); return; }
     // no pitch shortcuts while a dialog is open (E would end the turn behind it)
@@ -257,17 +329,24 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
     const run = (fn: () => unknown) => { e.preventDefault(); void fn(); };
     if (e.key.toLowerCase() === 'z' && !undo) return run(() => { setShowZones(!showZones); localStorage.setItem('pitch-zones', showZones ? '0' : '1'); });
     if (!canAct) return;
-    if (undo) return state.undoSide === me ? run(() => act({ type: 'undo' })) : undefined;
+    if (undo) {
+      const last = state.undoSide;
+      return last && data.sides.includes(last) ? run(() => { setQuickUndo(null); return send({ type: 'undo' }, last); }) : undefined;
+    }
     const step = SCREEN_STEP[e.code] ?? SCREEN_STEP[e.key];
     if (step) {
       if (!selected || selected.dugout !== null || !sideFor(selected)) return;
       e.preventDefault();
       const [sx, sy] = step;
       const [dx, dy] = size.vertical ? [sy, sx] : [sx, sy];
-      const x = selected.x! + dx; const y = selected.y! + dy;
+      // the arrows move the square the player would go to; Enter confirms the move
+      const from = pending?.kind === 'move' && pending.action.type === 'move' && pending.action.pieceId === selected.id ? pending.action : { x: selected.x!, y: selected.y! };
+      const x = from.x + dx; const y = from.y + dy;
       if (x < 0 || y < 0 || x >= state.length || y >= state.width) return setFlash('That would take the player off the pitch. To send them to a dugout box, press K or C, or right-click them.');
-      if (occupied(x, y)) return setFlash('That square is taken. Move the other player first, or pick another direction.');
-      void act({ type: 'move', pieceId: selected.id, x, y }, sideFor(selected));
+      const occ = occupied(x, y);
+      if (occ && occ.id !== selected.id) return setFlash('That square is taken. Move the other player first, or pick another direction.');
+      if (x === selected.x && y === selected.y) { setPending(null); return; }
+      askMove(selected, x, y);
       return;
     }
     if (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3') return run(() => act({ type: 'roll', kind: 'block', count: Number(e.code.slice(5)) }));
@@ -278,7 +357,7 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
     if (k === 'b') return state.ball && !state.carrier ? run(() => act({ type: 'scatter', mode: 'bounce' })) : undefined;
     if (k === 'n') {
       const mine = state.pieces.filter((p) => p.side === me && p.dugout === null)
-        .sort((a, b) => (playerOf(a)?.number ?? 99) - (playerOf(b)?.number ?? 99) || a.id.localeCompare(b.id));
+        .sort((a, b) => compareNumbers(playerOf(a)?.number ?? '999', playerOf(b)?.number ?? '999') || a.id.localeCompare(b.id));
       if (!mine.length) return;
       const i = selected ? mine.findIndex((p) => p.id === selected.id) : -1;
       const next = mine[(i + (e.shiftKey ? -1 : 1) + mine.length + (i < 0 && e.shiftKey ? 1 : 0)) % mine.length];
@@ -354,6 +433,12 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
         </div>
       )}
       {waiting && <StartGate data={data} admin={!!auth.me?.is_admin} meId={auth.me?.id} act={act} />}
+      <AwardConfirm data={data} act={send} myName={auth.me?.name ?? ''} />
+      {state.setup && !data.readOnly && <DriveSetup data={data} canPlay={canPlay} act={send} />}
+      {(pending || quickUndo) && (
+        <ConfirmBar pending={pending} confirm={confirmPending} cancel={() => setPending(null)} narrow={narrow}
+          undo={quickUndo && state.undoSide && state.undoSide === quickUndo.as && state.seq === quickUndo.seq ? { text: quickUndo.text, run: async () => { setQuickUndo(null); await send({ type: 'undo' }, quickUndo.as); } } : null} />
+      )}
       {flash && <div className="alert error board-flash" role="alert">{flash}<button className="tiny ghost" aria-label="Dismiss" onClick={() => setFlash('')}>✕</button></div>}
 
       <div className="board-layout">
@@ -373,6 +458,7 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
               ruler={ruler} setRuler={(r) => { setRuler(r); setSel(null); }} onHelp={narrow ? undefined : () => setHelp(true)} />
           </div>
           <Pitch size={size} state={state} colors={colors} sel={sel} me={me} hover={hover} setHover={setHover} showZones={showZones}
+            ghost={pending?.kind === 'move' && pending.action.type === 'move' ? pending.action : null}
             ruler={ruler?.from ? { from: ruler.from, to: hoverSq } : state.ruler ? { from: state.ruler.from, to: state.ruler.to } : null}
             setHoverSq={setHoverSq} onMenu={(p, x, y, touch) => setMenu({ pieceId: p.id, x, y, touch })}
             playerOf={playerOf} teams={teams} onSquare={clickSquare} onBall={() => canAct && !ruler && setSel(sel?.kind === 'ball' ? null : { kind: 'ball' })} />
@@ -419,6 +505,103 @@ export function BoardPage({ practice = false }: { practice?: boolean }) {
       {rulesInfo === 'counts' && <RulesCounted rules={data.rules} close={() => setRulesInfo(null)} report={() => setRulesInfo('report')} />}
       {rulesInfo === 'report' && <RulesReport base={base} log={state.log} close={() => setRulesInfo(null)} />}
     </div>
+  );
+}
+
+/**
+ * The bar over the pitch: a move or touchdown waiting for Confirm (Enter, or the same square again), and after a
+ * change a one-click Undo for a few seconds.
+ */
+function ConfirmBar({ pending, confirm, cancel, undo, narrow }: {
+  pending: Pending; confirm: () => void; cancel: () => void; narrow: boolean;
+  undo: { text: string; run: () => void } | null;
+}) {
+  if (!pending && !undo) return null;
+  return (
+    <div className={`confirm-bar${narrow ? ' narrow' : ''}${pending?.kind === 'td' ? ' td' : ''}`} role={pending ? 'alertdialog' : 'status'} aria-live="polite"
+      aria-label={pending ? (pending.kind === 'td' ? 'Confirm the touchdown' : 'Confirm the move') : 'Undo'}>
+      {pending ? (
+        <>
+          <span className="cb-text">{pending.text}</span>
+          <span className="cb-buttons">
+            <button className="small primary" autoFocus={pending.kind === 'td'} onClick={confirm}>{pending.kind === 'td' ? 'Touchdown!' : 'Confirm move'}{!narrow && <> {kbd('Enter')}</>}</button>
+            <button className="small ghost" onClick={cancel}>Cancel{!narrow && <> {kbd('Esc')}</>}</button>
+          </span>
+        </>
+      ) : undo && (
+        <>
+          <span className="cb-text"><span className="cb-done" aria-hidden="true">✓</span> {undo.text}</span>
+          <span className="cb-buttons"><button className="small" onClick={undo.run}>Undo{!narrow && <> {kbd('Ctrl Z')}</>}</button></span>
+        </>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Star Player Points entered by one coach wait for the other to confirm them. The other coach sees Confirm and
+ * "Didn't happen"; the coach who entered them sees that they are waiting, and can withdraw them.
+ */
+function AwardConfirm({ data, act, myName }: { data: BoardResp; act: Act; myName: string }) {
+  const list = data.state.events.filter((e) => e.pending);
+  if (!list.length || data.readOnly) return null;
+  const own = data.ownSides ?? data.sides;
+  const other = (s: Side): Side => (s === 'home' ? 'away' : 'home');
+  const team = (s: Side) => (s === 'home' ? data.homeTeam : data.awayTeam);
+  const coach = (x: Side) => data.match?.loans?.[x]?.coachName ?? data.match?.[x]?.coachName;
+  // normally the other team's coach; when that coach entered it themselves (acting for both teams), the team's own coach
+  const waitingFor = (e: SppEvent) => {
+    const x = e.by && coach(other(e.side)) === e.by ? e.side : other(e.side);
+    return coach(x) ?? `the ${team(x).name} coach`;
+  };
+  const who = (e: SppEvent) => { const pl = team(e.side).players.find((p) => p.id === e.playerId); return pl ? `#${pl.number} ${pl.name}` : 'a player'; };
+  return (
+    <section className="award-confirm" aria-label="Star Player Points waiting for confirmation">
+      {list.map((e) => {
+        // anyone but the coach who entered it confirms it, normally the other team's coach
+        const canConfirm = e.by ? e.by !== myName && data.sides.length > 0 : data.sides.includes(other(e.side)) && !own.includes(e.side);
+        const entered = e.by ? e.by === myName : own.includes(e.side) || (data.sides.includes(e.side) && !canConfirm);
+        const as: Side = data.sides.includes(other(e.side)) ? other(e.side) : e.side;
+        return (
+          <div key={e.id} className={`ac-row${e.kind === 'td' ? ' td' : ''}`}>
+            <span className="ac-text">
+              <b>{AWARDS.find((a) => a.kind === e.kind)!.label}</b> for {who(e)} <span className="muted">({team(e.side).name})</span>
+              {canConfirm ? <> — did it happen?</> : <> — waiting for {waitingFor(e)} to confirm{e.kind === 'td' ? '; play stops until then' : ''}.</>}
+            </span>
+            <span className="ac-buttons">
+              {canConfirm && <button className="small primary" onClick={() => act({ type: 'confirm_award', eventId: e.id }, as)}>Confirm</button>}
+              {canConfirm && <button className="small ghost" onClick={() => act({ type: 'reject_award', eventId: e.id }, as)}>Didn't happen</button>}
+              {entered && !canConfirm && <button className="small ghost" onClick={() => act({ type: 'unaward', eventId: e.id }, e.side)}>Withdraw</button>}
+            </span>
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+
+/** After a touchdown: both teams are back in formation; they adjust their set-up, then the kicking team kicks off. */
+function DriveSetup({ data, canPlay, act }: { data: BoardResp; canPlay: boolean; act: Act }) {
+  const kicking = data.state.setup!.kicking;
+  const team = (s: Side) => (s === 'home' ? data.homeTeam : data.awayTeam).name;
+  const receiving: Side = kicking === 'home' ? 'away' : 'home';
+  const ko = data.state.pieces.some((p) => p.dugout === 'ko');
+  return (
+    <section className="drive-setup" role="status" aria-label="Set up for the next drive">
+      <div>
+        <b>New drive: set up</b>
+        <div className="muted">
+          Both teams are back in formation. {team(kicking)} kick off to {team(receiving)}: the kicking team sets up first, then the receiving team.
+          Move players as usual (each move asks to confirm). {ko ? 'Roll KO recovery first for the players in the KO box. ' : ''}When both are set, roll the kick-off.
+        </div>
+      </div>
+      {canPlay && (
+        <div className="btn-row">
+          {ko && <button className="small" onClick={() => act({ type: 'ko_recovery' })}>KO recovery</button>}
+          <button className="small primary" onClick={() => act({ type: 'kickoff' })}>Roll the kick-off</button>
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -699,8 +882,10 @@ function usePitchSize(length: number, width: number): PitchSize {
   return { ref: setEl, vertical, sq };
 }
 
-function Pitch({ size, state, colors, sel, me, hover, setHover, playerOf, teams, onSquare, onBall, showZones, ruler, setHoverSq, onMenu }: {
+function Pitch({ size, state, colors, sel, me, hover, setHover, playerOf, teams, onSquare, onBall, showZones, ruler, setHoverSq, onMenu, ghost }: {
   size: PitchSize; state: BoardResp['state']; colors: ReturnType<typeof pieceColors>; sel: Sel; me: Side | null; hover: string | null;
+  /** A move waiting for Confirm: where the player would go. */
+  ghost?: { pieceId: string; x: number; y: number } | null;
   setHover: (id: string | null) => void; playerOf: (p: Piece) => Player | null; teams: Record<Side, Team>;
   onSquare: (x: number, y: number) => void; onBall: () => void;
   showZones: boolean; ruler: { from: Square; to: Square | null } | null; setHoverSq: (s: Square | null) => void;
@@ -811,6 +996,27 @@ function Pitch({ size, state, colors, sel, me, hover, setHover, playerOf, teams,
             </button>
           );
         })}
+        {ghost && (() => {
+          // a move waiting for Confirm: a dashed circle where the player would go, and a line from where they are
+          const p = state.pieces.find((x) => x.id === ghost.pieceId);
+          if (!p) return null;
+          const pl = playerOf(p);
+          const from = p.dugout === null && p.x != null && p.y != null ? centre({ x: p.x, y: p.y }) : null;
+          const to = centre(ghost);
+          return (
+            <>
+              {from && (
+                <svg className="move-path" width={cols * sq} height={rows * sq} aria-hidden="true">
+                  <line x1={from.x} y1={from.y} x2={to.x} y2={to.y} strokeWidth={Math.max(3, sq * 0.1)} />
+                </svg>
+              )}
+              <div className="ghost-piece" aria-hidden="true"
+                style={{ ...pos(ghost.x, ghost.y), width: sq, height: sq, '--d': `${Math.round(sq * 0.8)}px`, '--fill': colors[p.side].fill, '--ring': colors[p.side].ring, fontSize: Math.max(13, sq * 0.38) } as CSSProperties}>
+                <span>{pl ? pl.number : '?'}</span>
+              </div>
+            </>
+          );
+        })()}
         {hovered && (
           <HoverCard piece={hovered} player={playerOf(hovered)} team={teams[hovered.side]} sq={sq}
             at={pos(hovered.x!, hovered.y!)} pitchW={cols * sq} pitchH={rows * sq} />
@@ -872,7 +1078,7 @@ function PiecePanel({ piece, team, state, mine, canAct, act, onClose, color, spp
   const player = piece.playerId ? team.players.find((p) => p.id === piece.playerId) ?? null : null;
   const roster = getRoster(team.rosterId);
   const used = new Set(state.pieces.filter((p) => p.side === piece.side && p.id !== piece.id).map((p) => p.playerId));
-  const options = activePlayers(team).sort((a, b) => a.number - b.number);
+  const options = activePlayers(team).sort((a, b) => compareNumbers(a.number, b.number));
   return (
     <section className="panel piece-panel">
       <h2><span className="dot" style={{ background: color }} /> {mine ? 'Your player' : 'Opponent'}<button className="tiny ghost" style={{ marginLeft: 'auto' }} onClick={onClose} aria-label="Deselect">✕</button></h2>
@@ -953,7 +1159,7 @@ function LineUp({ side, team, state, act, select, swapOpen, setSwapOpen }: {
   const mine = state.pieces.filter((p) => p.side === side);
   const empty = mine.filter((p) => !p.playerId).length;
   const roster = getRoster(team.rosterId);
-  const options = activePlayers(team).sort((a, b) => a.number - b.number);
+  const options = activePlayers(team).sort((a, b) => compareNumbers(a.number, b.number));
   return (
     <section className="panel">
       <h2><IconUsers size={18} /> Your team</h2>
@@ -1116,7 +1322,7 @@ function EventList({ state, side, playerId, act, canRemove }: {
     <ul className="event-list">
       {list.map((e) => (
         <li key={e.id}>
-          {awardLabel(e.kind)} <span className="muted">· half {e.half}, turn {e.turn}</span>
+          {awardLabel(e.kind)} <span className="muted">· half {e.half}, turn {e.turn}</span>{e.pending && <span className="event-pending">awaiting confirmation</span>}
           {canRemove && <button className="tiny ghost" aria-label={`Remove ${awardLabel(e.kind)}`} onClick={() => act({ type: 'unaward', eventId: e.id })}>✕</button>}
         </li>
       ))}
@@ -1133,12 +1339,12 @@ function SppPanel({ state, teams, sides, act, spp, practice }: {
     <section className="panel spp-panel">
       <h2><IconStar size={18} /> Star Player Points</h2>
       {!state.events.length ? (
-        <p className="muted" style={{ margin: 0 }}>Right-click a player (or select them) to credit a touchdown, casualty, completion or interception.{practice ? '' : ' They fill in the match report for you; the other coach still confirms it.'}</p>
+        <p className="muted" style={{ margin: 0 }}>Right-click a player (or select them) to credit a touchdown, casualty, completion or interception.{practice ? '' : ' The other coach confirms each one on the pitch, and they fill in the match report for you.'}</p>
       ) : (['home', 'away'] as const).map((side) => {
         const list = state.events.filter((e) => e.side === side);
         if (!list.length) return null;
         const team = teams[side];
-        const total = list.reduce((n, e) => n + (spp[AWARDS.find((a) => a.kind === e.kind)!.spp] ?? 0), 0);
+        const total = list.filter((e) => !e.pending).reduce((n, e) => n + (spp[AWARDS.find((a) => a.kind === e.kind)!.spp] ?? 0), 0);
         return (
           <div key={side} className="spp-side">
             <div className="spp-team">{team.name} <span className="muted">· {total} SPP</span></div>
@@ -1147,7 +1353,7 @@ function SppPanel({ state, teams, sides, act, spp, practice }: {
                 const pl = team.players.find((p) => p.id === e.playerId);
                 return (
                   <li key={e.id}>
-                    <b>{pl ? `#${pl.number} ${pl.name}` : 'A player'}</b> {awardLabel(e.kind)}
+                    <b>{pl ? `#${pl.number} ${pl.name}` : 'A player'}</b> {awardLabel(e.kind)}{e.pending && <span className="event-pending">awaiting confirmation</span>}
                     {sides.includes(side) && <button className="tiny ghost" aria-label={`Remove ${awardLabel(e.kind)}`} onClick={() => act({ type: 'unaward', eventId: e.id }, side)}>✕</button>}
                   </li>
                 );

@@ -22,6 +22,7 @@ import { CompetitionPage } from './pages/Competition.tsx';
 import { MatchPage } from './pages/Match.tsx';
 import { PracticePage } from './pages/Practice.tsx';
 import { BoardPage } from './pages/Board.tsx';
+import { LiveBar } from './components/LiveBar.tsx';
 import { RulesPage } from './pages/Rules.tsx';
 import { AdminPage } from './pages/Admin.tsx';
 import { HistoryPage } from './pages/History.tsx';
@@ -128,6 +129,7 @@ function App() {
     <AuthCtx.Provider value={{ me, setMe }}>
       <BrowserRouter>
         <TopBar />
+        <LiveBar />
         <main>
           <Routes>
             <Route path="/login" element={me ? <BackFromLogin /> : <LoginPage />} />

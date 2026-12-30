@@ -99,6 +99,39 @@ describe('the start check, over the API', () => {
     expect(dash.myMatches.find((x: any) => x.id === m).online).toBe('live');
   });
 
+  it("doesn't let a commissioner who plays one side confirm their own Star Player Points as the other side", async () => {
+    const m = (await ana.ok('POST', '/matches', { homeTeamId: team.Ana, awayTeamId: team.Bob })).id;
+    await ana.ok('POST', `/boards/${m}/action`, { action: { type: 'ready', ready: true }, as: 'home' });
+    await bob.ok('POST', `/boards/${m}/action`, { action: { type: 'ready', ready: true } });
+    const s = await ana.ok('GET', `/boards/${m}`);
+    expect(s.ownSides).toEqual(['home']);
+    expect(s.sides).toEqual(['home', 'away']);
+    const p = s.state.pieces.find((x: any) => x.side === 'home' && x.playerId);
+    const e = (await ana.ok('POST', `/boards/${m}/action`, { action: { type: 'award', pieceId: p.id, kind: 'cmp' }, as: 'home' })).state.events[0];
+    expect(e.pending).toBe(true);
+    refused(await act(ana, m, { type: 'confirm_award', eventId: e.id }, 'away'), 400, 'not the coach who entered it');
+    // the coach who entered it can withdraw it
+    const gone = await ana.ok('POST', `/boards/${m}/action`, { action: { type: 'unaward', eventId: e.id }, as: 'home' });
+    expect(gone.state.events).toEqual([]);
+    expect(gone.state.log.at(-1).text).toMatch(/withdrew a Completed pass/);
+    // a pending touchdown can be withdrawn too, and play goes on
+    const td = (await ana.ok('POST', `/boards/${m}/action`, { action: { type: 'award', pieceId: p.id, kind: 'td' }, as: 'home' })).state.events[0];
+    const back = await ana.ok('POST', `/boards/${m}/action`, { action: { type: 'unaward', eventId: td.id }, as: 'home' });
+    expect(back.state.score).toEqual([0, 0]);
+    expect((await act(bob, m, { type: 'roll', kind: 'd6' })).status).toBe(200);
+    // the open-match bar lists it, with the side each coach plays
+    const open = await bob.ok('GET', '/live');
+    expect(open.find((x: any) => x.id === m)).toMatchObject({ online: 'live', mySide: 'away', ready: { home: true, away: true } });
+    expect((await cat.ok('GET', '/live')).find((x: any) => x.id === m).mySide).toBeNull();
+  });
+
+  it('lists a match waiting for one coach in the open-match bar', async () => {
+    const m = (await bob.ok('POST', '/matches', { homeTeamId: team.Bob, awayTeamId: team.Cat })).id;
+    await bob.ok('POST', `/boards/${m}/action`, { action: { type: 'ready', ready: true } });
+    const row = (await cat.ok('GET', '/live')).find((x: any) => x.id === m);
+    expect(row).toMatchObject({ online: 'waiting', mySide: 'away', ready: { home: true, away: false } });
+  });
+
   it('says which report locks the roster, and who has to confirm it', async () => {
     const m = (await bob.ok('POST', '/matches', { homeTeamId: team.Bob, awayTeamId: team.Cat })).id;
     await bob.ok('POST', `/matches/${m}/report`, { report: report({ home: { touchdowns: 1 } }) });

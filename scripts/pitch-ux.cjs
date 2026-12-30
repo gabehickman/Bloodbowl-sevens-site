@@ -137,6 +137,12 @@ async function hit(page, x, y, how = 'click') {
   await el.evaluate((e) => e.scrollIntoView({ block: 'center', inline: 'center' }));
   await el[how]({ force: true });
 }
+/** Moves the selected player: a click shows the move, a second click on the same square confirms it. */
+async function moveTo(page, x, y, how = 'click') {
+  await hit(page, x, y, how);
+  await page.waitForSelector('.confirm-bar:has-text("Confirm move")', { timeout: 4000 });
+  await hit(page, x, y, how);
+}
 const pieceEl = (page, side, num) => page.locator(`.piece[aria-label^="${side} #${num} "]`);
 /** Selects a player by clicking them (a click on the player already selected would deselect them). */
 async function pick(page, side, num) {
@@ -147,7 +153,7 @@ async function pick(page, side, num) {
 async function selectedInfo(page) {
   const label = await page.locator('.piece.selected').first().getAttribute('aria-label');
   const m = label.match(/^(home|away) #(\d+)/);
-  return { side: m[1], num: Number(m[2]) };
+  return { side: m[1], num: m[2] };
 }
 const logLength = async (who, id) => (await board(who, id)).state.log.length;
 const lastDice = async (who, id) => [...(await board(who, id)).state.log].reverse().find((l) => l.dice)?.dice;
@@ -281,6 +287,15 @@ async function inView(page, locator, what) {
       const pc = pieceOf(r, 'home', first.num);
       const [key, dx, dy] = set.find(([, x, y]) => free(r, pc.x + x, pc.y + y));
       await h.keyboard.press(key);
+      // the arrow only shows the move; nothing happens until Enter
+      await h.waitForSelector('.ghost-piece');
+      if (key === 'ArrowLeft' || key === 'ArrowUp' || key === 'ArrowDown' || key === 'ArrowRight') {
+        await inView(h, h.locator('.confirm-bar'), 'the move confirm bar');
+        await snap(h, 'confirm-move');
+      }
+      const still = pieceOf(await board('hana', M), 'home', first.num);
+      check(still.x === pc.x && still.y === pc.y, `${key} moved the player before the move was confirmed`);
+      await h.keyboard.press('Enter');
       await until(async () => { const p2 = pieceOf(await board('hana', M), 'home', first.num); return p2.x === pc.x + dx && p2.y === pc.y + dy; }, `${key} moves the player one square`);
     }
     // two quick presses move two squares (the second starts from where the first one went)
@@ -291,6 +306,7 @@ async function inView(page, locator, what) {
       if (two) {
         await h.keyboard.press(two[0]);
         await h.keyboard.press(two[0]);
+        await h.keyboard.press('Enter');
         await until(async () => { const q = pieceOf(await board('hana', M), 'home', first.num); return q.x === pc.x + 2 * two[1] && q.y === pc.y + 2 * two[2]; }, 'two quick presses of an arrow key move two squares');
       }
     }
@@ -305,8 +321,8 @@ async function inView(page, locator, what) {
       const [p1, p2] = r.state.pieces.filter((x) => x.side === 'home' && x.dugout === null);
       await pick(h, 'home', numberOf(r, p2));
       const spot = free(r, p1.x, p1.y + 1) ? { x: p1.x, y: p1.y + 1 } : { x: p1.x, y: p1.y - 1 };
-      await hit(h, spot.x, spot.y);
-      await until(async () => { const q = (await board('hana', M)).state.pieces.find((x) => x.id === p2.id); return q.x === spot.x && q.y === spot.y; }, 'a click on an empty square moves the selected player');
+      await moveTo(h, spot.x, spot.y);
+      await until(async () => { const q = (await board('hana', M)).state.pieces.find((x) => x.id === p2.id); return q.x === spot.x && q.y === spot.y; }, 'a second click on the square confirms the move');
       blocked = { p: p1, k: spot.y > p1.y ? 'ArrowDown' : 'ArrowUp' };
     }
     await pick(h, 'home', numberOf(r, blocked.p));
@@ -329,13 +345,39 @@ async function inView(page, locator, what) {
     await until(async () => !(await el.getAttribute('class')).includes('moved'), 'M again unlocks the player');
     await h.keyboard.press('g');
     await until(async () => (await el.locator('.carry').count()) === 1, 'G gives the ball to the player');
+    // a touchdown: the scorer confirms it, then the other coach does; until then it counts for nothing
     await h.keyboard.press('t');
-    await until(async () => (await board('hana', M)).state.score[0] === 1, 'T scores a touchdown');
-    await h.waitForSelector('.spp-panel li:has-text("Touchdown")');
+    await h.waitForSelector('.confirm-bar.td');
+    await inView(h, h.locator('.confirm-bar'), 'the touchdown confirm bar');
+    await h.keyboard.press('Enter');
+    await until(async () => (await board('hana', M)).state.events.some((e) => e.kind === 'td' && e.pending), 'T enters a touchdown for the other coach to confirm');
+    check((await board('hana', M)).state.score[0] === 0, 'a touchdown counted before the other coach confirmed it');
+    await h.waitForSelector('.spp-panel li:has-text("awaiting confirmation")');
+    await a.waitForSelector('.ac-row button:has-text("Confirm")', { timeout: 6000 });
+    await inView(a, a.locator('.ac-row').first(), "the opponent's confirm row");
+    await snap(a, 'opponent-confirms');
+    // turned down once, entered again, then confirmed: the score goes up and both teams set up for a new drive
+    await a.click('.ac-row button:has-text("Didn\'t happen")');
+    await until(async () => !(await board('hana', M)).state.events.length, '"Didn\'t happen" removes the touchdown');
+    await h.keyboard.press('t');
+    await h.keyboard.press('Enter');
+    await a.click('.ac-row button:has-text("Confirm")', { timeout: 6000 });
+    await until(async () => (await board('hana', M)).state.score[0] === 1, 'the other coach confirming scores the touchdown');
+    await h.waitForSelector('.drive-setup', { timeout: 6000 });
+    const r = await board('hana', M);
+    check(r.state.setup?.kicking === 'home' && !r.state.ball && r.state.active === 'away', 'a touchdown did not reset the board for a new drive');
+    check(r.state.pieces.filter((p) => p.dugout === null).every((p) => p.status === 'standing'), 'players are still down after the touchdown');
     await a.waitForFunction(() => document.querySelector('.bh-score span')?.textContent?.startsWith('1'), null, { timeout: 6000 });
     await snap(h, 'touchdown');
-    await h.click('.spp-panel button[aria-label="Remove Touchdown"]');
-    await until(async () => !(await board('hana', M)).state.events.length, 'the touchdown can be taken back');
+    // the new-drive banner fits, then the score comes back off (the away coach can undo their confirm)
+    await inView(h, h.locator('.drive-setup'), 'the new-drive banner');
+    await a.keyboard.press('Control+z');
+    await until(async () => (await board('hana', M)).state.score[0] === 0, 'Ctrl+Z takes back the confirmed touchdown');
+    await h.click('.ac-row button:has-text("Withdraw")');
+    await until(async () => !(await board('hana', M)).state.events.length, 'the touchdown can be withdrawn');
+    await h.click('summary:has-text("Turn & half controls")').catch(() => {});
+    if ((await board('hana', M)).state.active !== 'home') await h.click('button:has-text("Home team\'s turn")');
+    await until(async () => (await board('hana', M)).state.active === 'home', 'the turn is back with the home team');
   });
 
   await step('dice: keys and every button', async () => {
@@ -586,7 +628,7 @@ async function inView(page, locator, what) {
     await h.locator('.dugout').first().locator('.dbox.ko .mini-piece').waitFor();
     await h.locator('.dugout').first().locator('.dbox.ko .mini-piece').click();
     let spot = freeSquare(await board('hana', M), 3);
-    await hit(h, spot.x, spot.y);
+    await moveTo(h, spot.x, spot.y);
     await until(async () => pieceOf(await board('hana', M), 'home', num).dugout === null, 'a KO\'d player goes back on the pitch');
     // C sends to the Casualties box
     await pick(h, 'home', num);
@@ -596,7 +638,7 @@ async function inView(page, locator, what) {
     // the player stays selected in the box, ready to go back on (a click would deselect them)
     check((await cas.getAttribute('class')).includes('selected'), 'the player is no longer selected after C');
     spot = freeSquare(await board('hana', M), 3);
-    await hit(h, spot.x, spot.y);
+    await moveTo(h, spot.x, spot.y);
     await until(async () => pieceOf(await board('hana', M), 'home', num).dugout === null, 'a casualty goes back on the pitch');
     await h.keyboard.press('Escape');
   });
@@ -722,7 +764,7 @@ async function inView(page, locator, what) {
     const victim = r.state.pieces.find((p) => p.side === 'home' && p.dugout === null);
     await pick(a, 'home', numberOf(r, victim));
     const spot = freeSquare(r, 3);
-    await hit(a, spot.x, spot.y);
+    await moveTo(a, spot.x, spot.y);
     await until(async () => { const p = (await board('ari', M)).state.pieces.find((x) => x.id === victim.id); return p.x === spot.x && p.y === spot.y; }, 'the away coach pushes a home player on their turn');
     // moves one of theirs with the keyboard, then undoes it
     await a.keyboard.press('Escape');
@@ -732,7 +774,11 @@ async function inView(page, locator, what) {
     const pc = pieceOf(r, 'away', sel.num);
     const [key, dx, dy] = [['ArrowRight', 1, 0], ['ArrowUp', 0, -1], ['ArrowDown', 0, 1], ['ArrowLeft', -1, 0]].find(([, x, y]) => free(r, pc.x + x, pc.y + y));
     await a.keyboard.press(key);
+    await a.keyboard.press('Enter');
     await until(async () => pieceOf(await board('ari', M), 'away', sel.num).x === pc.x + dx, 'the away coach moves by keyboard');
+    // the quick-undo bar shows the move, then its button (or Ctrl+Z) takes it back
+    await a.waitForSelector('.confirm-bar:has-text("Undo")');
+    await inView(a, a.locator('.confirm-bar'), 'the quick-undo bar');
     await a.keyboard.press('Control+z');
     await until(async () => { const p = pieceOf(await board('ari', M), 'away', sel.num); return p.x === pc.x && p.y === pc.y; }, 'Ctrl+Z undoes the move');
     await review(a, 'desktop: away coach\'s turn');
@@ -837,6 +883,16 @@ async function inView(page, locator, what) {
     const pc = pieceOf(r, 'away', sel.num);
     const dest = [[1, 0], [0, 1], [0, -1], [-1, 0]].map(([dx, dy]) => ({ x: pc.x + dx, y: pc.y + dy })).find((s) => free(r, s.x, s.y));
     await hit(p, dest.x, dest.y, 'tap');
+    // on a phone the confirm bar sits at the top, clear of the quick bar and the dock (a second tap on the square confirms too)
+    const bar = p.locator('.confirm-bar');
+    await bar.waitFor();
+    await inView(p, bar, 'the move confirm bar on a phone');
+    const dock = await p.locator('.board-dock').boundingBox();
+    const bb = await bar.boundingBox();
+    if (dock) check(bb.y + bb.height <= dock.y + 1, 'the confirm bar is hidden under the phone dock');
+    await review(p, 'phone: confirm a move', { touch: true });
+    await snap(p, 'phone-confirm-move');
+    await bar.locator('button:has-text("Confirm move")').tap();
     await until(async () => { const q = pieceOf(await board('ari', M), 'away', sel.num); return q.x === dest.x && q.y === dest.y; }, 'tap a square to move the selected player');
     await qb.locator('button[aria-label="Deselect"]').tap();
     // hold a player for the menu

@@ -25,7 +25,7 @@ function teamWith(rosterId: string, pos: Position, rules: Ruleset): { team: Team
     name: 'Audit', rosterId, players: Array(7).fill({ positionId: line.id }), veteranIndex: 0,
     rerolls: 0, apothecary: false, assistantCoaches: 0, cheerleaders: 0, dedicatedFans: 1,
   }, rules);
-  const player: Player = { ...structuredClone(team.players[1]), id: 'under-test', number: 99, name: pos.name, positionId: pos.id, hiredCost: pos.cost };
+  const player: Player = { ...structuredClone(team.players[1]), id: 'under-test', number: '99', name: pos.name, positionId: pos.id, hiredCost: pos.cost };
   team.players.push(player);
   team.treasury = 5_000_000;
   return { team, player };

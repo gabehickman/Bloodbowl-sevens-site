@@ -78,8 +78,10 @@ export interface CareerStats {
 export type PlayerStatus = 'active' | 'dead' | 'retired';
 
 export interface Player {
+  /** Internal id: everything (match reports, the pitch, history) links to the player by this, never by name or number. */
   id: string;
-  number: number;
+  /** Shirt number: one or two digits, so "0" and "00" are different numbers. Unique within the team's active players. */
+  number: string;
   name: string;
   positionId: string;
   sppEarned: number;

@@ -108,11 +108,11 @@ describe('post-game fallbacks', async () => {
 
   it('will not hire a Journeyman onto a full roster or past the position limit', () => {
     const full = sevens();
-    while (full.players.length < HYBRID.maxPlayers) full.players.push({ ...full.players[3], id: `x${full.players.length}`, number: 50 + full.players.length });
+    while (full.players.length < HYBRID.maxPlayers) full.players.push({ ...full.players[3], id: `x${full.players.length}`, number: String(50 + full.players.length) });
     const r = applyMatch(full, sevens(), base({ players: {}, journeymen: 1, hireJourneymen: [{ spp: 0 }], winningsOverride: 100_000, ...quiet }), HYBRID, 1);
     expect(r.homeLog.join(' ')).toMatch(/Could not hire a Journeyman: the roster is full \(11\)/);
     const lots = { ...HYBRID, maxPlayers: 40 };
-    while (full.players.length < 30) full.players.push({ ...full.players[3], id: `x${full.players.length}`, number: 50 + full.players.length });
+    while (full.players.length < 30) full.players.push({ ...full.players[3], id: `x${full.players.length}`, number: String(50 + full.players.length) });
     const r2 = applyMatch(full, sevens(), base({ players: {}, journeymen: 1, hireJourneymen: [{ spp: 0 }], winningsOverride: 100_000, ...quiet }), lots, 1);
     expect(r2.homeLog.join(' ')).toMatch(/Could not hire a Journeyman: the team already has \d+ .*Linem[ae]n/);
   });

@@ -121,7 +121,7 @@ describe('virtual pitch', () => {
     b = applyBoardAction(b, { type: 'award', pieceId: 'a3', kind: 'ttm' }, A);
     b = applyBoardAction(b, { type: 'award', pieceId: 'a3', kind: 'cas' }, A);
     expect(b.score).toEqual([1, 0]);
-    expect(b.log.at(-6)!.text).toMatch(/Touchdown \(1–0\)/);
+    expect(b.log.at(-6)!.text).toMatch(/Touchdown for the home team: 1–0! New drive/);
     const t = pitchTally(b);
     expect(t.score).toEqual([1, 0]);
     expect(t.events).toBe(6);
